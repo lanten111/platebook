@@ -1,0 +1,160 @@
+# python
+import json
+from unittest.mock import patch, Mock, call
+import pytest
+
+from modules.mqtt import sender
+
+
+def test_publish_message_calls_publish_twice():
+    mqtt_client = Mock()
+    discovery_topic = "homeassistant/discovery"
+    state_topic = "homeassistant/state"
+    payload = {"k": "v"}
+    value = "VALUE"
+
+    sender.publish_message(None, discovery_topic, state_topic, payload, value, mqtt_client)
+
+    assert mqtt_client.publish.call_count == 2
+    mqtt_client.publish.assert_any_call(discovery_topic, json.dumps(payload), retain=True)
+    mqtt_client.publish.assert_any_call(state_topic, value, retain=True)
+
+
+@patch("modules.mqtt.sender.time.sleep")
+@patch("modules.mqtt.sender.logger")
+def test_reset_binary_sensor_state_after_delay_publishes_and_logs(mock_logger, mock_sleep):
+    mqtt_client = Mock()
+    config = None
+    key = "detected"
+    delay = 0
+    value = False
+
+    sender.reset_binary_sensor_state_after_delay(config, key, delay, value, mqtt_client)
+
+    expected_topic = f"homeassistant/binary_sensor/vehicle_data/{key}/state"
+    mqtt_client.publish.assert_called_once_with(expected_topic, value, retain=True)
+    # Ensure logger.info was invoked (message content not asserted)
+    assert mock_logger.info.called
+
+
+@patch("modules.mqtt.sender.threading.Timer")
+def test_reset_uses_timer_instead_of_sleeping_in_worker(mock_timer):
+    mqtt_client = Mock()
+    config = type("C", (), {"discovery_topic": "homeassistant"})()
+
+    sender.reset_binary_sensor_state_after_delay(config, "detected", 30, False, mqtt_client)
+
+    mock_timer.assert_called_once()
+    assert mock_timer.call_args.args[0] == 30
+    mock_timer.return_value.start.assert_called_once()
+    mqtt_client.publish.assert_not_called()  # deferred, not blocking a worker
+
+
+@patch("modules.mqtt.sender.append_timings")
+@patch("modules.mqtt.sender.open", create=True)
+def test_send_mqtt_message_submits_publish_for_values_and_snapshot(mock_open, mock_append_timings):
+    # Prepare config with executor mock and required attributes
+    executor = Mock()
+    config = type(
+        "Config",
+        (),
+        {
+            "manufacturer": "Maker",
+            "executor": executor,
+            "binary_sensor_reset_in_sec": 1,
+        },
+    )()
+
+    # Prepare mqtt client and matched_plate
+    mqtt_client = Mock()
+    matched_plate = {
+        "number": "PL123",
+        "vehicle_owner": "Owner",
+        "vehicle_brand": "Brand",
+        "vehicle_model": "Model",
+    }
+
+    # Configure open(...) to return bytes for image read
+    mock_file = mock_open = mock_open_return = mock_open
+    cm = mock_open.return_value.__enter__.return_value
+    cm.read.return_value = b"IMGBYTES"
+
+    # Call send_mqtt_message with several non-None values including image_path
+    sender.send_mqtt_message(
+        config=config,
+        frigate_event_id="fid",
+        mqtt_client=mqtt_client,
+        camera_name="cam1",
+        matched_plate=matched_plate,
+        detected_plate="abc",
+        fuzzy_score=0.5,
+        direction="N",
+        identified=True,
+        is_trigger_zone_reached=True,
+        trigger_zones=["zone1"],
+        entered_zones=["zoneA"],
+        image_path="/tmp/img.jpg",
+        detected_at="2020-01-01",
+        identified_at="2020-01-02",
+    )
+
+    # Ensure executor.submit was used to queue publish_message calls
+    assert executor.submit.called
+    calls = executor.submit.call_args_list
+
+    # Look for a camera publish (snapshot) submit: discovery topic for camera snapshot
+    expected_camera_discovery = "homeassistant/camera/vehicle_data/snapshot/config"
+    found_camera = any(
+        (call_args[0][2] == expected_camera_discovery) for call_args in calls
+    )
+    assert found_camera, "Expected a submit call for camera snapshot discovery"
+
+    # Look for a binary sensor submit for 'detected' (binary sensor discovery)
+    expected_detected_discovery = "homeassistant/binary_sensor/vehicle_data/detected/config"
+    found_detected = any((call_args[0][2] == expected_detected_discovery) for call_args in calls)
+    assert found_detected, "Expected a submit call for detected binary sensor discovery"
+
+    # append_timings should be called once
+    assert mock_append_timings.called
+
+
+def _send(mqtt_client, config):
+    # run submitted jobs immediately so publish calls hit the mock client
+    config.executor.submit = lambda fn, *a, **k: fn(*a, **k)
+    config.binary_sensor_reset_in_sec = 0
+    matched = {"number": "TEST123", "plate_id": "p1", "enabled": 1,
+               "vehicle_owner": "O", "vehicle_brand": "B", "vehicle_model": "M"}
+    with patch("modules.mqtt.sender.time.time", Mock(return_value=0)), \
+         patch("builtins.open", Mock(return_value=Mock(__enter__=Mock(return_value=Mock(read=Mock(return_value=b"img"))), __exit__=Mock(return_value=False)))):
+        sender.send_mqtt_message(
+            config, "evt1", mqtt_client, camera_name="test",
+            matched_plate=matched, detected_plate="TEST123", fuzzy_score=1.0,
+            identified=True, detected_at=Mock(), identified_at=Mock(),
+            image_path="/tmp/x.jpg",
+        )
+
+
+def test_send_mqtt_message_uses_destination_topic():
+    mqtt_client = Mock()
+    config = Mock()
+    config.discovery_topic = "custom/destination"
+    config.manufacturer = "PlateBook"
+
+    _send(mqtt_client, config)
+
+    topics = [c.args[0] for c in mqtt_client.publish.call_args_list]
+    assert any(t.startswith("custom/destination/binary_sensor/") for t in topics), topics
+    assert any(t.startswith("custom/destination/camera/") for t in topics), topics
+    assert not any(t.startswith("homeassistant/") for t in topics), topics
+
+
+def test_send_mqtt_message_falls_back_to_homeassistant():
+    mqtt_client = Mock()
+    config = Mock()
+    config.discovery_topic = None
+    config.manufacturer = "PlateBook"
+
+    _send(mqtt_client, config)
+
+    topics = [c.args[0] for c in mqtt_client.publish.call_args_list]
+    assert any(t.startswith("homeassistant/binary_sensor/") for t in topics), topics

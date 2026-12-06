@@ -1,0 +1,43 @@
+{% if not plates %}
+<p class="empty">No plates detected for this run.</p>
+{% else %}
+<div class="debug-plate-list">
+    {% for p in plates %}
+    {% set unknown = (not p.plate_id) or (p.vehicle_owner == 'Unknown') %}
+    <div class="debug-plate-row" x-data="{ open: false }" data-registered="{{ 0 if unknown else 1 }}">
+        <div class="debug-plate-head" @click="open = !open">
+            <button class="chev-btn" x-text="open ? '▼' : '▶'"></button>
+            <span class="plate-chip">{{ p.detected_plate or 'Unknown' }}</span>
+            {% if not unknown %}<span class="badge badge-green">✓ Registered</span>{% endif %}
+        </div>
+        <div class="debug-plate-details" x-show="open" x-cloak>
+            <img class="plate-thumb" style="width:120px; height:80px;"
+                 src="/plate-events/snapshot/{{ p.plate_event_id }}" alt="snapshot" loading="lazy">
+            <div class="kv-rows" style="flex:1;">
+                <div class="kv-row"><span class="kv-key">Plate read</span><span class="kv-val mono">{{ p.detected_plate or 'Unknown' }}</span></div>
+                <div class="kv-row"><span class="kv-key">Fuzzy score</span><span class="kv-val">{{ p.fuzzy_score if p.fuzzy_score is not none else 'N/A' }}</span></div>
+                <div class="kv-row"><span class="kv-key">Matched plate</span><span class="kv-val">{{ p.number or 'Not registered' }}</span></div>
+                <div class="kv-row"><span class="kv-key">Identified</span><span class="kv-val">{{ 'Yes' if p.identified == 1 else 'No' }}</span></div>
+                <div class="kv-row"><span class="kv-key">MQTT sent</span><span class="kv-val">{{ 'Yes' if p.mqtt_message_sent == 1 else 'No' }}</span></div>
+                {% if not unknown %}
+                <div class="kv-row"><span class="kv-key">Owner</span><span class="kv-val">{{ p.vehicle_owner or 'Unknown' }}</span></div>
+                <div class="kv-row"><span class="kv-key">Vehicle</span><span class="kv-val">{{ p.vehicle_brand or 'Unknown' }} {{ p.vehicle_model or '' }}</span></div>
+                {% endif %}
+                <div class="kv-row"><span class="kv-key">Direction</span><span class="kv-val">{{ p.direction or 'Unknown' }}</span></div>
+                <div class="kv-row"><span class="kv-key">Detected at</span><span class="kv-val">{{ (p.detected_at or p.created_at or 'N/A').split('.')[0] }}</span></div>
+                <div class="kv-row"><span class="kv-key">Event</span><span class="kv-val mono">{{ p.event_id }}</span></div>
+                <div class="kv-row"><span class="kv-key">Snapshot</span><span class="kv-val"><a class="mono" href="/plate-events/snapshot/{{ p.plate_event_id }}" target="_blank">open ↗</a></span></div>
+            </div>
+            {% if unknown and p.detected_plate %}
+            <div style="flex-basis:100%; display:flex; justify-content:flex-end;">
+                <button class="btn btn-success btn-sm"
+                        @click="$store.ui.openModal('add', { detected_plate: '{{ p.detected_plate }}' })">
+                    Register This Plate
+                </button>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}

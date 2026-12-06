@@ -1,0 +1,445 @@
+# python
+import os
+import tempfile
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from modules.configuration.settings import Config
+from modules.detection.pipeline import process_stream
+
+
+class FakeCapture:
+    """Readable 'video' of `frames` frames at the given fps."""
+
+    def __init__(self, frames, fps):
+        self.frames = frames
+        self.fps = fps
+        self.i = 0
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        self.i += 1
+        if self.i <= self.frames:
+            return True, np.zeros((4, 4, 3), np.uint8)
+        return False, None
+
+    def get(self, prop):
+        return self.fps
+
+    def set(self, prop, value):
+        return True
+
+    def release(self):
+        pass
+
+
+def _run(event_id, frames=20, fps=10):
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 10
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    # predict finds a registered plate every time
+    result = Mock()
+    result.ocr.text = "TEST123"
+    result.ocr.confidence = 0.99
+    result.detection.bounding_box.x1, y1, x2, y2 = 1, 2, 10, 20
+    config.alpr.predict.return_value = [result]
+    config.alpr.predict.return_value[0].detection.bounding_box.y1 = 2
+    config.alpr.predict.return_value[0].detection.bounding_box.x2 = 10
+    config.alpr.predict.return_value[0].detection.bounding_box.y2 = 20
+    config.alpr.predict.return_value[0].detection.bounding_box.x1 = 1
+
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+
+    stats = {}
+    with patch("modules.detection.pipeline.initialize_video", return_value=(FakeCapture(frames, fps), 4, 4, (4, 4))), \
+         patch("modules.detection.pipeline.get_event") as mock_get_event, \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[{"plate_id": "p1", "number": "TEST123", "enabled": 1}]), \
+         patch("modules.detection.pipeline.process_results", return_value=True) as mock_pr, \
+         patch("modules.detection.pipeline.update_event") as mock_update_event, \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        # Frigate keeps the vehicle in zone forever (end never arrives)
+        ev = Mock()
+        ev.vehicle_in_detection_zone = 1
+        mock_get_event.return_value = ev
+        process_stream(config, event_id, camera, "test", Mock(), 0.0, None, stats=stats)
+    return stats, mock_pr, mock_update_event
+
+
+def test_real_event_stops_on_identify():
+    stats, mock_pr, mock_update_event = _run("1757970016.964859-171")
+    # 20 frames, skip 5 -> first match at frame 5 ends the whole loop
+    assert stats["prediction_frames"] == 1  # detection stopped at the first match
+    # post-roll is bounded by the clip: the fake video ends at frame 20
+    assert stats["frames"] == 20
+    assert mock_pr.call_count == 1
+    # terminal state 2 prevents later Frigate messages from re-triggering
+    assert mock_update_event.call_args.kwargs["event_processing"] == 2
+
+
+def test_debug_event_keeps_predicting_after_identify():
+    stats, mock_pr, mock_update_event = _run("test-upload-123")
+    # full clip processed despite the match
+    assert stats["prediction_frames"] == 4  # frames 5, 10, 15, 20
+    assert stats["frames"] == 20  # entire clip processed
+    assert mock_pr.call_count == 4
+
+
+def test_detection_timeout_stops_endless_stream():
+    import time
+
+    class SlowCapture(FakeCapture):
+        def read(self):
+            time.sleep(0.02)
+            return super().read()
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 0.01
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    stats = {}
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    with patch("modules.detection.pipeline.initialize_video", return_value=(SlowCapture(1000, 20), 4, 4, (4, 4))), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "endless-event", camera, "test", Mock(), 0.0, None, stats=stats)
+
+    assert stats["frames"] == 1  # timeout broke the loop instead of running forever
+
+
+def test_episode_controller_reuses_capture_and_stops_when_controller_says():
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 0  # would stop immediately without the controller
+    controller = Mock()
+    controller.should_continue.side_effect = [True, False]
+    capture = FakeCapture(100, 20)
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=capture, episode_controller=controller)
+
+    assert controller.observe.called
+    assert capture.i == 1  # one frame read, then the controller stopped the loop
+
+
+def test_continuous_session_stays_open_after_identify_and_gates_alpr_by_motion():
+    class SessionController:
+        def __init__(self):
+            self.motion_detected = True
+            self.frames_seen = 0
+
+        def observe(self, frame):
+            self.frames_seen += 1
+            if self.frames_seen > 6:  # car stops; no more plate reading
+                self.motion_detected = False
+
+        def should_continue(self):
+            return self.frames_seen < 20  # but the event session stays open
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    result = Mock()
+    result.ocr.text = "TEST123"
+    result.ocr.confidence = 0.99
+    result.detection.bounding_box.x1, result.detection.bounding_box.y1 = 1, 2
+    result.detection.bounding_box.x2, result.detection.bounding_box.y2 = 10, 20
+    config.alpr.predict.return_value = [result]
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+    controller = SessionController()
+    stats = {}
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[{"plate_id": "p1", "number": "TEST123", "enabled": 1}]), \
+         patch("modules.detection.pipeline.process_results", return_value=True) as mock_results, \
+         patch("modules.detection.pipeline.update_event") as mock_update, \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=FakeCapture(50, 20), episode_controller=controller, stats=stats)
+
+    assert mock_results.call_count == 1  # stop after the first registered plate
+    assert stats["prediction_frames"] == 1
+    assert stats["frames"] > 10  # session remained open past the post-roll
+    assert mock_update.call_count == 1
+    assert mock_update.call_args.kwargs["event_processing"] == 2
+
+
+def test_trigger_frame_is_processed_and_motion_no_longer_suppresses_alpr():
+    controller = Mock()
+    controller.should_continue.side_effect = [True, False]
+    controller.motion_detected = False  # must NOT gate per-frame prediction anymore
+    trigger_frame = np.full((4, 4, 3), 77, dtype=np.uint8)
+    capture = FakeCapture(10, 20)
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 1
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    result = Mock()
+    result.ocr.text = "TEST123"
+    result.ocr.confidence = 0.99
+    result.detection.bounding_box.x1, result.detection.bounding_box.y1 = 1, 2
+    result.detection.bounding_box.x2, result.detection.bounding_box.y2 = 10, 20
+    config.alpr.predict.return_value = [result]
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+    seen = []
+
+    def fake_results(config, event_id, results, plates, frame, *args, **kwargs):
+        seen.append(int(frame[0, 0, 0]))
+        return False
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", side_effect=fake_results), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=capture, episode_controller=controller,
+                       initial_frame=trigger_frame)
+
+    assert seen == [77]          # the trigger frame itself reached ALPR
+    assert capture.i == 0        # no capture frame consumed before it
+
+
+def test_partial_session_does_not_finalize_or_clear_dedupe_state():
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+    controller = Mock()
+    controller.should_continue.side_effect = [True, False]
+    replay_track = {}
+    car_track = {}
+    stats = {}
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.update_event") as mock_update, \
+         patch("modules.detection.pipeline.plate_event_groups", {}) as groups, \
+         patch("modules.detection.pipeline.plate_identified_store", {"e1|ABC": True}) as store:
+        process_stream(config, "e1", camera, "test", Mock(), 0.0, None,
+                       capture=FakeCapture(10, 20), episode_controller=controller,
+                       finalize_event=False, replay_track=replay_track,
+                       car_track=car_track, stats=stats)
+
+    mock_update.assert_not_called()
+    assert "e1|ABC" in store
+    assert stats["car_track"] is car_track
+    assert stats["overlay_track"] is replay_track
+
+
+def test_car_boxes_scale_and_label_detections():
+    from types import SimpleNamespace
+    from modules.detection.pipeline import _car_boxes
+
+    detections = [SimpleNamespace(
+        label="car", confidence=0.87,
+        bounding_box=SimpleNamespace(x1=10, y1=20, x2=110, y2=120),
+    )]
+    boxes = _car_boxes(detections, (200, 200), (100, 100))
+    assert boxes == [(10, 55, 60, 5, "car 87%")]
+
+
+def test_real_event_car_overlay_tracks_and_clears():
+    from types import SimpleNamespace
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.snapshots_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = True  # car overlay tracking is only needed for replays
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+    controller = Mock()
+    controller.should_continue.side_effect = [True] * 12 + [False]
+    initial = [SimpleNamespace(
+        label="car", confidence=0.9,
+        bounding_box=SimpleNamespace(x1=0, y1=0, x2=2, y2=2),
+    )]
+    car_track = {}
+    stats = {}
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}), \
+         patch("modules.continuous.gates.VehicleGate") as gate_cls:
+        gate_cls.return_value.detect.return_value = []
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=FakeCapture(20, 10), episode_controller=controller,
+                       car_detections=initial, car_track=car_track, stats=stats)
+
+    assert car_track[1]  # initial car box from the confirming frame
+    assert 5 in car_track
+    assert car_track[5] == []  # overlay cleared when the car is no longer detected
+
+
+def test_no_vehicle_detector_when_replays_disabled():
+    from types import SimpleNamespace
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+    controller = Mock()
+    controller.should_continue.side_effect = [True] * 12 + [False]
+    initial = [SimpleNamespace(
+        label="car", confidence=0.9,
+        bounding_box=SimpleNamespace(x1=0, y1=0, x2=2, y2=2),
+    )]
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}), \
+         patch("modules.continuous.gates.VehicleGate") as gate_cls:
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=FakeCapture(20, 10), episode_controller=controller,
+                       car_detections=initial, car_track={}, stats={})
+
+    gate_cls.assert_not_called()
+
+
+def test_alpr_timing_logs_per_call_not_cumulative():
+    import time as wall_time
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 10
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+
+    def slow_predict(_frame):
+        wall_time.sleep(0.02)
+        return []
+
+    config.alpr.predict.side_effect = slow_predict
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    with patch("modules.detection.pipeline.initialize_video", return_value=(FakeCapture(20, 10), 4, 4, (4, 4))), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}), \
+         patch("modules.detection.pipeline.append_timings") as mock_append:
+        process_stream(config, "test-upload-timing", camera, "test", Mock(), 0.0, None, stats={})
+
+    values = [call.args[1] for call in mock_append.call_args_list if call.args[0] == "alpr_process"]
+    assert len(values) == 4  # frames 5, 10, 15, 20
+    # A cumulative total would grow by ~20ms per call; a per-call delta stays flat.
+    assert max(values) - min(values) < 0.03

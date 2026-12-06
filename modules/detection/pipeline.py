@@ -1,0 +1,644 @@
+import difflib
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime
+
+import cv2
+from platebook.video.helpers import (
+    frame_dimensions,
+    initialize_video,
+    draw_annotations,
+    resolve_resize_factor,
+    ocr_confidence_value,
+    find_similar_plate_group,
+)
+from platebook.logger import setup_logger
+from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
+from platebook.timing_logger import append_timings
+
+from modules.configuration.settings import Config
+from modules.mqtt.sender import send_mqtt_message
+from modules.services.event_service import get_event, update_event
+from modules.services.plate_event_service import (
+    create_plate_event,
+    get_plate_event,
+    get_plate_events_by_event,
+    update_plate_event,
+)
+from modules.services.plates_service import get_plates, update_plate
+
+logger = setup_logger(__name__)
+
+# Each live stream keeps several full-size frame buffers plus capture/writer
+# state. Without a cap, a burst of Frigate events (or several continuous
+# cameras) can push RSS into the GB range. Three concurrent episodes are plenty
+# for a typical CPU host.
+MAX_CONCURRENT_STREAMS = 3
+_stream_slots = threading.BoundedSemaphore(MAX_CONCURRENT_STREAMS)
+
+last_log_time = 0
+plate_identified_store = {}
+plate_found = 0
+plate_event_groups = {}  # event_id -> [{"anchor_id","text","score","identified","identified_at","plate_id","fuzzy_score"}]
+
+
+def _load_plate_event_groups(config, event_id):
+    """Seed the in-memory per-event plate groups from the DB (best read first)."""
+    def _score(pe):
+        try:
+            return float(str(pe.get("confidence") or "0").rstrip("%"))
+        except (TypeError, ValueError):
+            return 0.0
+
+    groups = []
+    for pe in sorted(get_plate_events_by_event(config, event_id) or [], key=_score, reverse=True):
+        groups.append({
+            "anchor_id": pe.get("plate_event_id"),
+            "text": pe.get("detected_plate") or "",
+            "score": _score(pe),
+            "identified": pe.get("identified") == 1,
+            "identified_at": None,
+            "plate_id": None,
+            "fuzzy_score": 0,
+        })
+    plate_event_groups[event_id] = groups
+    return groups
+
+
+def _scaled_resolution(width, height, factor):
+    """Detection resolution for a source size and resize factor."""
+    if factor < 1.0:
+        return int(width * factor), int(height * factor)
+    return width, height
+
+
+def _processing_resolution(config, capture):
+    """Derive detection resolution from CAP_PROP (used only for mismatch logging)."""
+    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    return width, height, _scaled_resolution(width, height, resolve_resize_factor(config))
+
+
+def _car_boxes(detections, source_resolution, processing_resolution):
+    """Convert DetectionResult objects into draw_annotation tuples."""
+    boxes = []
+    if not detections:
+        return boxes
+    sx = processing_resolution[0] / source_resolution[0] if source_resolution[0] else 1.0
+    sy = processing_resolution[1] / source_resolution[1] if source_resolution[1] else 1.0
+    for detection in detections:
+        box = getattr(detection, "bounding_box", None)
+        if box is None:
+            continue
+        boxes.append((
+            int(getattr(box, "y1", 0) * sy),
+            int(getattr(box, "x2", 0) * sx),
+            int(getattr(box, "y2", 0) * sy),
+            int(getattr(box, "x1", 0) * sx),
+            f"{getattr(detection, 'label', 'car')} {(getattr(detection, 'confidence', 0) or 0):.0%}",
+        ))
+    return boxes
+
+
+def _process_stream(config: Config, event_id,  current_camera, camera_name, detected_at, detection_start_time, mqtt_client, stats=None,
+                   capture=None, episode_controller=None, initial_frame=None,
+                   finalize_event=True, replay_track=None, car_track=None,
+                   car_detections=None, debug_mode=None, vehicle_gate=None):
+    """Run one plate-detection episode.
+
+    ``capture`` reuses a caller-owned VideoCapture (continuous mode); otherwise
+    the source is opened here and released in ``finally``. ``episode_controller``
+    (a MotionGate) replaces the Frigate zone flag as the loop keep-alive and is
+    fed every decoded frame via ``observe``. ``initial_frame`` is the frame that
+    triggered the episode (e.g. the one where a vehicle was confirmed) so it is
+    not discarded before ALPR runs.
+
+    Continuous sessions pass ``finalize_event=False`` and external track dicts:
+    the event stays open (and its dedupe state survives) until the sliding
+    window expires, at which point the watcher finalizes and burns the replay.
+    ``debug_mode='car'`` runs the vehicle detector on prediction frames and
+    adds its boxes to the car overlay track. ``vehicle_gate`` lets continuous
+    mode hand in its already-loaded detector instead of loading a second copy
+    of the same model.
+    """
+    append_timings("event_setup", time.time() - detection_start_time)
+
+    global plate_found
+
+    alpr = config.alpr
+    alpr_timing_start = snapshot_alpr(alpr)
+    plates = get_plates(config)
+
+    logger.debug(f"processing event: {event_id} ***********************")
+
+    last_event_check = time.time()
+
+    frame_skip = config.frame_skip
+    owns_capture = capture is None
+    if capture is None:
+        video_capture, cap_w, cap_h, _ = initialize_video(config, current_camera)
+    else:
+        video_capture = capture
+        cap_w, cap_h, _ = _processing_resolution(config, capture)
+    app_fps = video_capture.get(cv2.CAP_PROP_FPS) or 20.0
+
+    resize_factor = resolve_resize_factor(config)
+
+    # CAP_PROP_* dimensions are unreliable on many RTSP streams, so the real
+    # size and detection resolution are derived from the first decoded frame.
+    # The reported values are kept only to log a mismatch.
+    width = height = 0
+    processing_resolution = None
+    rec_res = None
+    rec_path = os.path.join(config.clips_path, f"{event_id}.mp4")
+    recorder = None
+    recording = False
+    rec_skip = 25  # skip the first ~1s: RTSP frames decoded mid-GOP are artifacts
+
+    frame_count = 0
+    predictions = 0
+    plate_found = 0
+    # real events stop the detection work after a match; debug/benchmark runs
+    # process the entire clip so the accuracy stats cover every frame
+    stop_on_identify = not event_id.startswith("test-")
+    identified_flag = False
+    post_roll_frames = 0
+    post_roll_limit = max(1, int((app_fps or 20.0) * 3))  # ~3s of video after the match
+    overlay_track = replay_track if replay_track is not None else {}  # frame -> plate boxes
+    car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
+    current_car_boxes = []
+    car_gate = vehicle_gate
+    car_interval = frame_skip
+    if car_gate is None and (debug_mode == "car"
+                             or (car_detections is not None and getattr(config, "overlay_replays", False))):
+        from modules.continuous.gates import VehicleGate
+        car_gate = VehicleGate(
+            model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
+            objects=getattr(config, "objects", None),
+        )
+        if debug_mode == "car":
+            car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
+    collect_reads = isinstance(stats, dict)
+    stats = stats if collect_reads else {}
+    raw_reads = []  # per-read tracking for the benchmark (only when stats requested)
+    t_read = t_resize = t_predict = t_record_resize = 0.0
+    resized_frames = 0
+    t_first_read = None  # wall time of the first decoded frame
+
+    def _detection_frame(source):
+        """Downscale to the detection resolution, but only for frames that need it."""
+        nonlocal t_resize, resized_frames
+        if resize_factor >= 1.0:
+            return source
+        t0 = time.perf_counter()
+        scaled = cv2.resize(source, processing_resolution, interpolation=cv2.INTER_AREA)
+        t_resize += time.perf_counter() - t0
+        resized_frames += 1
+        return scaled
+
+    def _ensure_recorder():
+        """Create the clip writer on the first frame worth recording."""
+        nonlocal recorder, recording, rec_res
+        if recorder is not None:
+            return
+        rec_w = min(processing_resolution[0], 960)
+        rec_res = (rec_w, int(processing_resolution[1] * rec_w / processing_resolution[0])) \
+            if processing_resolution[0] > rec_w else processing_resolution
+        recorder = cv2.VideoWriter(rec_path, cv2.VideoWriter_fourcc(*"mp4v"), app_fps, rec_res)
+        recording = recorder.isOpened()
+    try:
+        event = get_event(config, event_id)
+        vehicle_in_detection_zone = event.vehicle_in_detection_zone
+        _load_plate_event_groups(config, event_id)
+
+        frame_process_time = time.time()
+        pending_frame = initial_frame
+        while (episode_controller.should_continue() if episode_controller else vehicle_in_detection_zone == 1):
+            if time.time() - frame_process_time > config.detection_timeout_in_sec:
+                logger.warning(f"Detection timeout {config.detection_timeout_in_sec} reached for event {event_id}, with frame skipping {frame_skip}, stopping processing")
+                break
+
+            if not episode_controller and time.time() - last_event_check > 10:
+                last_event_check = time.time()
+                event = get_event(config, event_id)
+                vehicle_in_detection_zone = event.vehicle_in_detection_zone
+
+            if pending_frame is not None:
+                frame = pending_frame
+                pending_frame = None
+            else:
+                t0 = time.perf_counter()
+                ret, frame = video_capture.read()
+                t_read += time.perf_counter() - t0
+                if not ret:
+                    logger.info(f" [{event_id}] End of video stream reached.")
+                    break
+            if t_first_read is None:
+                t_first_read = time.time()
+            if episode_controller is not None:
+                episode_controller.observe(frame)
+
+            frame_count += 1
+            if frame_count == 1:
+                width, height = frame_dimensions(frame)
+                processing_resolution = _scaled_resolution(width, height, resize_factor)
+                if (cap_w, cap_h) != (width, height):
+                    logger.warning(
+                        f"[{event_id}] CAP_PROP reported {cap_w}x{cap_h} but frames are "
+                        f"{width}x{height} — using the decoded frame size"
+                    )
+            # Detection-sized copy is created only for frames that need it.
+            detect_frame = None
+
+            if car_detections is not None and frame_count == 1:
+                current_car_boxes = _car_boxes(car_detections, (width, height), processing_resolution)
+                car_overlay_track[frame_count] = current_car_boxes
+            if car_gate is not None and frame_count > 1 and frame_count % car_interval == 0:
+                if detect_frame is None:
+                    detect_frame = _detection_frame(frame)
+                detected = car_gate.detect(detect_frame)
+                current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
+                car_overlay_track[frame_count] = current_car_boxes
+                if collect_reads:
+                    stats.setdefault("car_reads", []).extend([
+                        {
+                            "frame": frame_count,
+                            "label": getattr(d, "label", "vehicle"),
+                            "confidence": round(float(getattr(d, "confidence", 0) or 0), 3),
+                            "box": [
+                                getattr(getattr(d, "bounding_box", None), "x1", 0),
+                                getattr(getattr(d, "bounding_box", None), "y1", 0),
+                                getattr(getattr(d, "bounding_box", None), "x2", 0),
+                                getattr(getattr(d, "bounding_box", None), "y2", 0),
+                            ],
+                        }
+                        for d in detected
+                    ])
+                if debug_mode == "car" and current_car_boxes:
+                    snapshot = os.path.join(config.snapshots_path, f"{event_id}-car-{frame_count}.jpg")
+                    cv2.imwrite(snapshot, detect_frame)
+            if current_car_boxes:
+                if detect_frame is None:
+                    detect_frame = _detection_frame(frame)
+                for top, right, bottom, left, label in current_car_boxes:
+                    draw_annotations(detect_frame, top, right, bottom, left, label,
+                                     processing_resolution, processing_resolution,
+                                     color=(0, 255, 255), draw_background=True)
+
+            if frame_count > rec_skip:
+                _ensure_recorder()
+            if recording and frame_count > rec_skip:
+                source = detect_frame if detect_frame is not None else frame
+                source_res = processing_resolution if detect_frame is not None else (width, height)
+                if source_res != rec_res:
+                    t0 = time.perf_counter()
+                    rec_frame = cv2.resize(source, rec_res, interpolation=cv2.INTER_AREA)
+                    t_record_resize += time.perf_counter() - t0
+                else:
+                    rec_frame = source
+                recorder.write(rec_frame)
+            if identified_flag and stop_on_identify:
+                # No more OCR/MQTT. Frigate events finish after the post-roll;
+                # a continuous session stays open until its inactivity window
+                # expires so one car visit remains a single event.
+                post_roll_frames += 1
+                if post_roll_frames >= post_roll_limit:
+                    logger.info(f"[{event_id}] post-roll complete — finishing event")
+                    break
+            if (not (identified_flag and stop_on_identify)
+                    and frame_count % frame_skip == 0):
+                predictions += 1
+                plate_detection_start = time.time()
+                if detect_frame is None:
+                    detect_frame = _detection_frame(frame)
+                t0 = time.perf_counter()
+                alpr_results = alpr.predict(detect_frame)
+                predict_elapsed = time.perf_counter() - t0
+                t_predict += predict_elapsed
+                append_timings("alpr_process", predict_elapsed)
+                results_process_start = time.time()
+                if alpr_results:
+                    plate_found = 1
+                    payloads = []
+                    frame_matched = False
+                    for result in alpr_results:
+                        score = ocr_confidence_value(result.ocr.confidence)
+                        label = f"{result.ocr.text} ({score * 100:.0f}%)"
+                        payloads.append((
+                            result.detection.bounding_box.y1,
+                            result.detection.bounding_box.x2,
+                            result.detection.bounding_box.y2,
+                            result.detection.bounding_box.x1,
+                            label,
+                        ))
+                        if collect_reads:
+                            matched_plate, fuzzy_score = match_detected_plates(config, event_id, result.ocr.text, plates)
+                            matched_number = None
+                            if matched_plate and fuzzy_score and fuzzy_score >= (config.fuzzy_match or 0):
+                                matched_number = matched_plate["number"]
+                                frame_matched = True
+                            raw_reads.append({
+                                "frame": frame_count, "text": result.ocr.text,
+                                "conf": f"{score * 100:.0f}%", "matched": matched_number,
+                            })
+                    overlay_track[frame_count] = payloads
+                    if collect_reads and frame_matched:
+                        stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
+                    identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
+                                                 event,  processing_resolution, processing_resolution, detected_at)
+                    if identified and stop_on_identify:
+                        # stop detection, but keep recording a short post-roll
+                        # so the clip actually shows the plate
+                        identified_flag = True
+                        if collect_reads:
+                            stats["identified"] = 1
+                        logger.info(f"[{event_id}] Registered plate identified — detection stopped, recording a {post_roll_limit}-frame post-roll")
+                append_timings("process_results", time.time() - results_process_start)
+    except Exception as e:
+        logger.error(f"Something went wrong processing stream: {e}")
+        raise RuntimeError(e)
+    finally:
+        if owns_capture and video_capture:
+            video_capture.release()
+
+        if finalize_event:
+            plate_event_groups.pop(event_id, None)
+            for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
+                plate_identified_store.pop(store_key, None)
+            # terminal state 2 = processed; never reset to 0, otherwise a later
+            # Frigate update/end message for the same id would re-trigger this event
+            update_event(config, event_id, event_processing=2, finished_at=datetime.now(), plate_found=plate_found)
+
+        # RTSP sources often misreport CAP_PROP_FPS (the recorded clip's
+        # duration then lies); measure the real rate from the read span
+        real_fps = app_fps
+        try:
+            if t_first_read and frame_count > rec_skip:
+                elapsed = time.time() - t_first_read
+                if elapsed > 0.5:
+                    real_fps = frame_count / elapsed
+        except Exception:
+            pass
+
+        if stats is not None:
+            stats.update({
+                "frames": frame_count,
+                "prediction_frames": predictions,
+                "t_read": t_read,
+                "t_resize": t_resize,
+                "resized_frames": resized_frames,
+                "t_record_resize": t_record_resize,
+                "t_predict": t_predict,
+                "raw_reads": raw_reads,
+                "plate_found": plate_found,
+                "overlay_track": overlay_track,
+                "car_track": car_overlay_track,
+                "real_fps": real_fps,
+                "app_fps": app_fps,
+                "proc_res": processing_resolution or (0, 0),
+                "source_res": (width, height),
+                "resize_factor": resize_factor,
+                "frame_skip": frame_skip,
+            })
+            stats.update(alpr_timing_deltas(alpr_timing_start, snapshot_alpr(alpr)))
+
+            try:
+                from platebook.benchmark import benchmark_summary
+                from platebook.metrics.store import save_event_metrics
+
+                bench_timings, bench_assessment = benchmark_summary(
+                    stats["app_fps"], stats["frames"], stats["prediction_frames"],
+                    stats["t_read"], stats["t_resize"], stats["t_predict"],
+                    time.time() - detection_start_time,
+                    stats["resize_factor"], stats["frame_skip"],
+                    stats["proc_res"], stats["source_res"],
+                    resized_frames=stats["resized_frames"],
+                    t_record_resize=stats["t_record_resize"],
+                    t_detector=stats.get("t_detector", 0.0),
+                    t_ocr=stats.get("t_ocr", 0.0),
+                    detector_calls=stats.get("detector_calls", 0),
+                    ocr_calls=stats.get("ocr_calls", 0),
+                )
+                fast_alpr = getattr(config, "fast_alpr", None)
+                if event_id.startswith("test-upload-"):
+                    event_type = "debug"
+                elif event_id.startswith("continuous-"):
+                    event_type = "continuous"
+                else:
+                    event_type = "frigate"
+                save_event_metrics(
+                    config, event_id,
+                    getattr(config, "detection_mode", "frigate") or "frigate",
+                    camera_name, detected_at, bench_timings, bench_assessment,
+                    event_type=event_type,
+                    models=getattr(config, "metrics_models_override", None) or {
+                        "plate_detector_model": getattr(fast_alpr, "plate_detector_model", None),
+                        "ocr_model": getattr(fast_alpr, "ocr_model", None),
+                        "vehicle_model": getattr(config, "continuous_vehicle_model", None),
+                    },
+                    settings={
+                        "debug_mode": debug_mode,
+                        "detection_mode": getattr(config, "detection_mode", None),
+                        "frame_skip": stats["frame_skip"],
+                        "resize_factor": stats["resize_factor"],
+                        "fuzzy_match": getattr(config, "fuzzy_match", None),
+                        "detection_timeout_in_sec": getattr(config, "detection_timeout_in_sec", None),
+                        "overlay_replays": getattr(config, "overlay_replays", None),
+                        "preload_models": getattr(config, "preload_models", None),
+                        "binary_sensor_reset_in_sec": getattr(config, "binary_sensor_reset_in_sec", None),
+                        "schedular_interval_in_minutes": getattr(config, "schedular_interval_in_minutes", None),
+                        "days_to_keep_media": getattr(config, "days_to_keep_media", None),
+                        "log_timings": getattr(config, "log_timings", None),
+                        "continuous_max_cameras": getattr(config, "continuous_max_cameras", None),
+                        "continuous_motion_threshold": getattr(config, "continuous_motion_threshold", None),
+                        "continuous_inactivity_sec": getattr(config, "continuous_inactivity_sec", None),
+                        "continuous_event_window_sec": getattr(config, "continuous_event_window_sec", None),
+                        "continuous_cooldown_sec": getattr(config, "continuous_cooldown_sec", None),
+                        "continuous_sweep_interval_sec": getattr(config, "continuous_sweep_interval_sec", None),
+                    },
+                    extra={
+                        "car_detections": stats.get("car_reads", []) if event_type == "debug" else [],
+                        "raw_reads": stats.get("raw_reads", []) if event_type == "debug" else [],
+                    },
+                )
+            except Exception as exc:
+                logger.warning(f"[{event_id}] could not store event benchmark: {exc}")
+        if recorder is not None:
+            recorder.release()
+
+        if finalize_event and getattr(config, "overlay_replays", False):
+            # offline job — never in the live path. With read/car overlays: burn
+            # the saved coordinates onto the LOCAL clip (frame-exact).
+            if overlay_track or car_overlay_track:
+                from modules.replay.overlay import burn_overlay_replay, burn_overlay_replay_local
+                if event_id.startswith("test-"):
+                    # synchronous: the debug result screen needs the replay ready
+                    burn_overlay_replay_local(
+                        config, event_id, overlay_track, real_fps, processing_resolution,
+                        frame_offset=rec_skip, car_track=car_overlay_track,
+                    )
+                else:
+                    pool = getattr(config, "replay_executor", None) or config.executor
+                    pool.submit(
+                        burn_overlay_replay_local, config, event_id, overlay_track,
+                        real_fps, processing_resolution, frame_offset=rec_skip,
+                        car_track=car_overlay_track,
+                    )
+            elif recording:
+                from modules.replay.overlay import convert_clip_to_webm
+                if event_id.startswith("test-"):
+                    convert_clip_to_webm(rec_path, out_fps=real_fps)
+                else:
+                    pool = getattr(config, "replay_executor", None) or config.executor
+                    pool.submit(convert_clip_to_webm, rec_path, real_fps)
+
+
+def process_stream(*args, **kwargs):
+    """Bounded entry point: only a few episodes may hold frame buffers at once."""
+    with _stream_slots:
+        return _process_stream(*args, **kwargs)
+
+
+def process_results(config: Config, event_id, results, plates, frame, mqtt_client, camera_name, event,
+                    processing_resolution, original_resolution, detected_at) -> bool:
+    """Store one plate_event per physical plate, keeping the best OCR read.
+
+    Similar reads (difflib >= 0.75) are treated as the same plate: the stored
+    row is updated whenever a higher-confidence read arrives. Whether a read
+    counts as a match against a registered plate is decided by config.fuzzy_match.
+    Returns True when a read matched a registered plate above the threshold —
+    the caller stops the stream loop at that point.
+    """
+    global plate_identified_store, plate_event_groups
+
+    identified_any = False
+    groups = plate_event_groups.get(event_id)
+    if groups is None:
+        groups = _load_plate_event_groups(config, event_id)
+
+    for result in results:
+        detected_plate = result.ocr.text
+        score = ocr_confidence_value(result.ocr.confidence)
+        confidence = f"{score * 100:.0f}%"
+        label = f"{detected_plate} ({confidence})"
+
+        left = result.detection.bounding_box.x1
+        top = result.detection.bounding_box.y1
+        right = result.detection.bounding_box.x2
+        bottom = result.detection.bounding_box.y2
+
+        matched_plate, fuzzy_score = match_detected_plates(config, event_id, detected_plate, plates)
+        eligible = matched_plate is not None and fuzzy_score is not None and fuzzy_score >= (config.fuzzy_match or 0)
+
+        group = find_similar_plate_group(groups, detected_plate)
+        is_new = group is None
+        if is_new:
+            anchor_id = f"{event_id}-{detected_plate}"
+            group = {"anchor_id": anchor_id, "text": detected_plate, "score": score,
+                     "identified": False, "identified_at": None, "plate_id": None, "fuzzy_score": 0}
+            groups.append(group)
+        else:
+            anchor_id = group["anchor_id"]
+        was_identified = group["identified"]
+        better = score > group["score"]
+
+        plate_snapshot_path = f"{config.snapshots_path}/{anchor_id}.jpg"
+        mqtt_message_sent = 0
+
+        if eligible:
+            identified_any = True
+            group["plate_id"] = matched_plate["plate_id"]
+            group["fuzzy_score"] = fuzzy_score
+            if not group["identified"]:
+                group["identified"] = True
+                group["identified_at"] = datetime.now()
+                logger.info(f"[{event_id}] Plate {detected_plate} matched registered plate {matched_plate['number']} (score {fuzzy_score})")
+                matched_number = matched_plate["number"]
+                # dedupe within THIS event only — every new event publishes again
+                store_key = f"{event_id}|{matched_number}"
+                if store_key not in plate_identified_store:
+                    if matched_plate["enabled"] == 1:
+                        plate_identified_store[store_key] = True
+                        mqtt_message_sent = 1
+                        logger.debug(f"[{event_id}] Sending MQTT message for matched plate {matched_number} with score {fuzzy_score}")
+                        draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
+                        cv2.imwrite(plate_snapshot_path, frame)
+                        config.executor.submit(
+                            send_mqtt_message, config, event_id, mqtt_client, camera_name=camera_name,
+                            detected_plate=detected_plate, matched_plate=matched_plate,
+                            fuzzy_score=fuzzy_score, identified=True,
+                            is_trigger_zone_reached=False, trigger_zones="",
+                            direction=None,
+                            entered_zones="", detected_at=detected_at,
+                            identified_at=group["identified_at"], image_path=plate_snapshot_path)
+                    else:
+                        logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping MQTT message")
+                else:
+                    logger.debug(f"[{event_id}] MQTT message already sent for plate {matched_number}, skipping...")
+            if better or is_new:
+                group["score"] = score
+                group["text"] = detected_plate
+                draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
+                cv2.imwrite(plate_snapshot_path, frame)
+            config.executor.submit(update_plate, config, plate_id=group["plate_id"], last_seen_at=detected_at)
+        elif (is_new or better) and not group["identified"]:
+            group["score"] = score
+            group["text"] = detected_plate
+            draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
+            cv2.imwrite(plate_snapshot_path, frame)
+            logger.info(f"[{event_id}] Unknown plate {detected_plate} (confidence: {confidence})")
+
+        if is_new:
+            try:
+                create_plate_event(
+                    config, anchor_id, event_id=event_id, plate_id=group["plate_id"],
+                    detected_plate=group["text"], fuzzy_score=group["fuzzy_score"],
+                    confidence=f"{group['score'] * 100:.0f}%",
+                    identified=1 if group["identified"] else 0,
+                    identified_at=group["identified_at"], detected_at=detected_at,
+                    mqtt_message_sent=mqtt_message_sent,
+                )
+            except sqlite3.IntegrityError:
+                # a converged variant chain still collided on the anchor id
+                logger.warning(f"[{event_id}] plate_event {anchor_id} already exists, updating instead")
+                update_plate_event(
+                    config, anchor_id, plate_id=group["plate_id"], detected_plate=group["text"],
+                    fuzzy_score=group["fuzzy_score"], confidence=f"{group['score'] * 100:.0f}%",
+                    identified=1 if group["identified"] else 0, identified_at=group["identified_at"],
+                    mqtt_message_sent=mqtt_message_sent or None,
+                )
+        elif better or (eligible and not was_identified):
+            update_plate_event(
+                config, anchor_id, plate_id=group["plate_id"], detected_plate=group["text"],
+                fuzzy_score=group["fuzzy_score"], confidence=f"{group['score'] * 100:.0f}%",
+                identified=1 if group["identified"] else 0, identified_at=group["identified_at"],
+                mqtt_message_sent=mqtt_message_sent or None,
+            )
+
+    return identified_any
+
+def match_detected_plates(config:Config, event_id, ocr_plate, plates):
+    match_detected_plate_start = time.time()
+    if not plates:
+        logger.info(f"[{event_id}] Skipping matching plates for {ocr_plate} because no saved Plates found")
+        return None, None
+
+    if not ocr_plate:
+        logger.info(f"[{event_id}] Skipping matching Plates because no plate detected")
+        return None, None
+
+    if config.fuzzy_match == 0:
+        logger.info(f"[{event_id}] Skipping fuzzy matching because fuzzy_match value not set in config")
+        return None, None
+
+    matched_plate, fuzzy_score = None, 0
+    for plate in plates:
+        seq = difflib.SequenceMatcher(a=str(ocr_plate).lower(), b=str(plate['number']).lower())
+        if seq.ratio() > fuzzy_score:
+            fuzzy_score = round(seq.ratio(), 2)
+            matched_plate = plate
+    logger.debug(f"[{event_id}] Best matched plate for detected plate {ocr_plate} is {matched_plate['number'] if matched_plate else None} with fuzzy score {fuzzy_score}")
+    append_timings("match_detected_plates", time.time() - match_detected_plate_start)
+    return matched_plate, fuzzy_score

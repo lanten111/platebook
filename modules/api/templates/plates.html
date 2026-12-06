@@ -1,0 +1,1144 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PlateBook</title>
+    <link rel="icon" type="image/png" href="/static/favicon-64.png">
+    <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/htmx.min.js"></script>
+    <script src="/static/alpine.min.js" defer></script>
+    <script>
+        window.PLATEBOOK = {
+            detectorModels: {{ detector_models|tojson }},
+            ocrModels: {{ ocr_models|tojson }},
+            vehicleDetectorModels: {{ vehicle_detector_models|default([])|tojson }},
+            currentDetector: {{ current_detector|tojson }},
+            currentOcr: {{ current_ocr|tojson }},
+            currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
+        };
+        document.addEventListener('alpine:init', () => {
+            window.configForm = function (data, vehicleObjects) {
+                const cfg = JSON.parse(JSON.stringify(data));
+                const VEHICLE_OBJECTS = vehicleObjects || ["car", "motorcycle", "bus", "truck", "van", "taxi", "bicycle", "license_plate"];
+                if (!Array.isArray(cfg.objects)) cfg.objects = [];
+                (cfg.cameras || []).forEach(cam => {
+                    cam.zones = (cam.zones || []).join(', ');
+                    cam.trigger_zones = (cam.trigger_zones || []).join(', ');
+                });
+                const savedCfg = JSON.parse(JSON.stringify(data));
+                return {
+                    cfg,
+                    savedCfg,
+                    changed(field) {
+                        const a = this.cfg[field];
+                        const b = this.savedCfg[field];
+                        return Array.isArray(a) || Array.isArray(b)
+                            ? JSON.stringify(a) !== JSON.stringify(b)
+                            : a !== b;
+                    },
+                    saving: false,
+                    openCameras: [],
+                    customObject: '',
+                    downloadingModels: false,
+                    modelDownloadStatus: '',
+                    allObjects: [...VEHICLE_OBJECTS, ...cfg.objects.filter(o => !VEHICLE_OBJECTS.includes(o))],
+                    NUMERIC: ['mqtt_port', 'frigate_port', 'server_port', 'days_to_keep_media', 'binary_sensor_reset_in_sec',
+                              'detection_timeout_in_sec', 'schedular_interval_in_minutes', 'frame_skip',
+                              'continuous_motion_threshold', 'continuous_inactivity_sec',
+                              'continuous_event_window_sec', 'continuous_cooldown_sec',
+                              'continuous_max_cameras', 'continuous_sweep_interval_sec'],
+                    FLOAT: ['fuzzy_match', 'detection_resize_factor'],
+                    toggleObject(obj) {
+                        const i = this.cfg.objects.indexOf(obj);
+                        if (i >= 0) this.cfg.objects.splice(i, 1);
+                        else this.cfg.objects.push(obj);
+                    },
+                    addCustomObject() {
+                        const val = (this.customObject || '').trim();
+                        if (val && !this.cfg.objects.includes(val)) {
+                            this.cfg.objects.push(val);
+                            if (!this.allObjects.includes(val)) this.allObjects.push(val);
+                        }
+                        this.customObject = '';
+                    },
+                    async preloadModels() {
+                        this.downloadingModels = true;
+                        this.modelDownloadStatus = 'Downloading configured models…';
+                        try {
+                            const resp = await fetch('/models/preload', { method: 'POST' });
+                            const data = await resp.json().catch(() => ({}));
+                            if (resp.ok && data.ok) {
+                                const results = data.results || [];
+                                const failed = results.filter(r => r.status !== 'ok').length;
+                                this.modelDownloadStatus = failed
+                                    ? `${results.length - failed} model(s) ready, ${failed} failed — see logs`
+                                    : `${results.length} model(s) ready`;
+                                Alpine.store('ui').notify(
+                                    failed ? 'Some models failed to download — see logs' : 'Models downloaded',
+                                    failed ? 'error' : 'success'
+                                );
+                            } else {
+                                this.modelDownloadStatus = 'Download failed — see logs';
+                                Alpine.store('ui').notify(data.error || 'Failed to download models', 'error');
+                            }
+                        } catch (e) {
+                            this.modelDownloadStatus = 'Network error';
+                            Alpine.store('ui').notify('Network error', 'error');
+                        }
+                        this.downloadingModels = false;
+                    },
+                    async save() {
+                        this.saving = true;
+                        const out = JSON.parse(JSON.stringify(this.cfg));
+                        out.objects = (out.objects || []).filter(Boolean);
+                        (out.cameras || []).forEach(cam => {
+                            cam.zones = String(cam.zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                            cam.trigger_zones = String(cam.trigger_zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                        });
+                        this.NUMERIC.forEach(k => { out[k] = Number(out[k]) || 0; });
+                        this.FLOAT.forEach(k => { const v = parseFloat(out[k]); out[k] = isNaN(v) ? 0 : v; });
+                        try {
+                            const resp = await fetch('/config', {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ plate_recogniser: out }),
+                            });
+                            if (resp.ok) {
+                                this.savedCfg = JSON.parse(JSON.stringify(out));
+                                Alpine.store('ui').notify('Configuration saved!');
+                                htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
+                                this.saving = false;
+                                return true;
+                            }
+                            const err = await resp.json().catch(() => ({}));
+                            Alpine.store('ui').notify(err.error || 'Failed to save configuration', 'error');
+                        } catch (e) {
+                            Alpine.store('ui').notify('Network error', 'error');
+                        }
+                        this.saving = false;
+                        return false;
+                    },
+                    async saveAndRestart() {
+                        const saved = await this.save();
+                        if (saved) await Alpine.store('ui').restartApp();
+                    },
+                    removeCamera(i) {
+                        if (!confirm('Remove camera ' + (this.cfg.cameras[i].name || i + 1) + '?')) return;
+                        this.cfg.cameras.splice(i, 1);
+                        this.openCameras = this.openCameras.filter(x => x !== i).map(x => x > i ? x - 1 : x);
+                    },
+                    isCameraOpen(i) { return this.openCameras.includes(i); },
+                    toggleCamera(i) {
+                        const idx = this.openCameras.indexOf(i);
+                        if (idx >= 0) this.openCameras.splice(idx, 1);
+                        else this.openCameras.push(i);
+                    },
+                    addCamera() {
+                        if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
+                        this.cfg.cameras.push({
+                            name: '', rtsp_url: '', video_file_name: '', enabled: true,
+                            zones: '', trigger_zones: '', first_zone: '', last_zone: '',
+                        });
+                        this.openCameras.push(this.cfg.cameras.length - 1);
+                    },
+                };
+            };
+
+            Alpine.store('ui', {
+                tab: 'events',
+                selectedType: null,
+                selected: null,
+                media: 'snapshot',
+                modalOpen: false,
+                modalMode: 'add',
+                modalData: { plate_id: '', number: '', vehicle_owner: '', vehicle_brand: '', vehicle_model: '' },
+                notif: { show: false, type: 'success', text: '' },
+                loading: false,
+                loadingText: '',
+                detectionStatus: { mode: 'frigate', running: false, status: 'starting', since: null },
+                refreshingEvents: false,
+                openEventIds: new Set(),
+                eventPlates: [],
+                selectedPlateId: null,
+                sidebarCollapsed: localStorage.getItem('platebook.sidebarCollapsed') === '1',
+                toggleSidebar() {
+                    this.sidebarCollapsed = !this.sidebarCollapsed;
+                    localStorage.setItem('platebook.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0');
+                },
+                markOpen(id, isOpen) {
+                    if (isOpen) this.openEventIds.add(id);
+                    else this.openEventIds.delete(id);
+                },
+                get detectionStatusLabel() {
+                    const s = this.detectionStatus || {};
+                    if (s.running) return s.mode === 'car' || s.mode === 'continuous' ? 'Detection running' : 'Frigate armed';
+                    if (s.status && s.status.includes('reconnect')) return 'Detection reconnecting';
+                    return 'Detection stopped';
+                },
+                async refreshDetectionStatus() {
+                    try {
+                        const resp = await fetch('/status', { cache: 'no-store' });
+                        if (resp.ok) this.detectionStatus = await resp.json();
+                    } catch (e) { /* keep last known state */ }
+                },
+                startStatusPolling() {
+                    this.refreshDetectionStatus();
+                    setInterval(() => this.refreshDetectionStatus(), 15000);
+                },
+                async refreshEvents() {
+                    if (this.refreshingEvents) return;
+                    this.refreshingEvents = true;
+                    try {
+                        const prevFilter = document.getElementById('eventFilter')?.value;
+                        // the partial is a bare <div class="card">; innerHTML keeps the wrapper alive for repeated refreshes
+                        await htmx.ajax('GET', '/partials/events', { target: '#eventsCard', swap: 'innerHTML' });
+                        await this.refreshDetectionStatus();
+                        await populatePlateFilter();
+                        const select = document.getElementById('eventFilter');
+                        if (select) { select.value = prevFilter || 'all'; }
+                        applyEventFilter();
+                        applyEventVisibility();
+                        // keep the previously selected event selected if still present;
+                        // otherwise land on the newest event in the list
+                        const sel = this.selected;
+                        const rows = Array.from(document.querySelectorAll('.event-item[data-row]'));
+                        let chosen = null;
+                        if (sel && this.selectedType === 'event') {
+                            const match = rows.find(r => {
+                                try { return JSON.parse(r.dataset.row).event_id === sel.event_id; } catch (e) { return false; }
+                            });
+                            if (match) chosen = match;
+                        }
+                        if (!chosen) chosen = rows[0];
+                        if (chosen) {
+                            try { this.select('event', JSON.parse(chosen.dataset.row)); } catch (e) { /* ignore */ }
+                        }
+                    } catch (e) { /* keep the current view on transient errors */ }
+                    finally { this.refreshingEvents = false; }
+                },
+                eventFieldEntries() {
+                    const dateKeys = ['created_at', 'finished_at', 'updated_at', 'detected_at', 'identified_at'];
+                    return Object.entries(this.selected || {})
+                        .filter(([k]) => k !== 'metrics' && k !== 'matched_plates')
+                        .sort(([a], [b]) => {
+                            if (a === 'event_id') return -1;
+                            if (b === 'event_id') return 1;
+                            const da = dateKeys.indexOf(a), db = dateKeys.indexOf(b);
+                            if (da >= 0 && db >= 0) return da - db;
+                            if (da >= 0) return 1;
+                            if (db >= 0) return -1;
+                            return 0;
+                        });
+                },
+                select(type, data) {
+                    this.selectedType = type;
+                    this.selected = data;
+                    this.media = type === 'plate' ? 'snapshot' : 'video';
+                    if (type === 'event' && data && data.event_id) this.loadEventPlates(data.event_id);
+                    else this.eventPlates = [];
+                },
+                async loadEventPlates(eventId) {
+                    this.eventPlates = [];
+                    try {
+                        const resp = await fetch('/plate-events/' + encodeURIComponent(eventId));
+                        if (resp.ok) {
+                            this.eventPlates = (await resp.json()) || [];
+                            const best = this.eventPlates.reduce((a, b) => {
+                                const n = p => parseFloat(String(p.confidence || '0').replace('%','')) || 0;
+                                return !a || n(b) > n(a) ? b : a;
+                            }, null);
+                            this.selectedPlateId = best ? best.plate_event_id : null;
+                        }
+                    } catch (e) { this.eventPlates = []; this.selectedPlateId = null; }
+                },
+                switchTab(t) {
+                    this.tab = t;
+                    if (t === 'events') { this.refreshEvents(); this.refreshDetectionStatus(); }
+                    if (t === 'plates') {
+                        htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                    }
+                    if (t === 'settings') {
+                        htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
+                    }
+                    if (t === 'test') { this.loadDebugRuns(1); }
+                },
+                openModal(mode, data = {}) {
+                    this.modalMode = mode;
+                    this.modalData = {
+                        plate_id: data.plate_id || '',
+                        number: data.number || data.detected_plate || '',
+                        vehicle_owner: data.vehicle_owner || '',
+                        vehicle_brand: data.vehicle_brand || '',
+                        vehicle_model: data.vehicle_model || '',
+                    };
+                    this.modalOpen = true;
+                    if (mode === 'add' && (data.detected_plate || data.number)) {
+                        this.notify('Pre-filled with detected plate number. Add vehicle details below.');
+                    }
+                },
+                closeModal() { this.modalOpen = false; },
+                notify(text, type = 'success') {
+                    this.notif = { show: true, type, text };
+                    setTimeout(() => { this.notif.show = false; }, 3000);
+                },
+                showLoader(text = 'Processing...') { this.loading = true; this.loadingText = text; },
+                hideLoader() { this.loading = false; },
+                async restartApp() {
+                    this.showLoader('Restarting app...');
+                    try {
+                        const resp = await fetch('/restart', { method: 'POST' });
+                        if (!resp.ok) throw new Error();
+                        this.notify('Restarting — please wait a moment');
+                        for (let i = 0; i < 30; i++) {
+                            await new Promise(r => setTimeout(r, 1000));
+                            try {
+                                const ping = await fetch('/', { cache: 'no-store' });
+                                if (ping.ok) {
+                                    this.hideLoader();
+                                    this.notify('App is back online');
+                                    return;
+                                }
+                            } catch (e) { /* still restarting */ }
+                        }
+                        this.hideLoader();
+                        this.notify('Restart is taking longer than expected — refresh manually', 'error');
+                    } catch (e) {
+                        this.hideLoader();
+                        this.notify('Failed to trigger restart', 'error');
+                    }
+                },
+                fullscreenMedia(el) {
+                    if (!el) return;
+                    if (el.requestFullscreen) el.requestFullscreen();
+                    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+                },
+                get selectedPlate() {
+                    return (this.eventPlates || []).find(p => p.plate_event_id === this.selectedPlateId) || null;
+                },
+                get snapshotUrl() {
+                    return this.selectedType === 'plate' && this.selected
+                        ? '/plate-events/snapshot/' + this.selected.plate_event_id : '';
+                },
+                get videoUrl() {
+                    return this.selectedType === 'event' && this.selected
+                        ? '/events/clip/' + this.selected.event_id : '';
+                },
+                async submitPlate() {
+                    const d = this.modalData;
+                    const isEdit = this.modalMode === 'edit' && d.plate_id;
+                    this.showLoader(isEdit ? 'Updating plate...' : 'Registering plate...');
+                    try {
+                        const body = new URLSearchParams({
+                            number: d.number, vehicle_owner: d.vehicle_owner, vehicle_brand: d.vehicle_brand,
+                            vehicle_model: d.vehicle_model,
+                        });
+                        const url = isEdit ? '/plates/' + d.plate_id : '/plates';
+                        const resp = await fetch(url, { method: isEdit ? 'PUT' : 'POST', body });
+                        this.hideLoader();
+                        if (resp.ok) {
+                            this.notify(isEdit ? 'Plate updated successfully!' : 'Plate registered successfully!');
+                            this.closeModal();
+                            htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                        } else {
+                            const err = await resp.json().catch(() => ({}));
+                            this.notify(err.error || 'Failed to save plate', 'error');
+                        }
+                    } catch (e) {
+                        this.hideLoader();
+                        this.notify('Network error', 'error');
+                    }
+                },
+                async deletePlate(plateId) {
+                    if (!confirm('Are you sure you want to delete this plate?')) return;
+                    this.showLoader('Deleting plate...');
+                    try {
+                        const resp = await fetch('/plates/' + plateId, { method: 'DELETE' });
+                        this.hideLoader();
+                        if (resp.ok) {
+                            this.notify('Plate deleted successfully!');
+                            htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                        } else this.notify('Failed to delete plate', 'error');
+                    } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
+                },
+                testResult: null,
+                debugRuns: [],
+                debugRunsTotal: 0,
+                debugPage: 1,
+                debugPageSize: 20,
+                debugSelectedId: null,
+                debugSelectedPlateId: null,
+                testUploadMode: 'alpr',
+                processing: false,
+                testLogs: [],
+                testLogTimer: null,
+                startTestLogs() {
+                    this.stopTestLogs();
+                    this.testLogs = [];
+                    this.testLogTimer = setInterval(async () => {
+                        try {
+                            const resp = await fetch('/logs?lines=40');
+                            if (resp.ok) {
+                                const data = await resp.json();
+                                this.testLogs = data.lines || [];
+                                const el = document.getElementById('testLogBox');
+                                if (el) el.scrollTop = el.scrollHeight;
+                            }
+                        } catch (e) { /* keep polling on transient errors */ }
+                    }, 1500);
+                },
+                stopTestLogs() {
+                    if (this.testLogTimer) { clearInterval(this.testLogTimer); this.testLogTimer = null; }
+                },
+                backToTestUpload() {
+                    this.testResult = null;
+                    this.debugSelectedId = null;
+                    this.testLogs = [];
+                },
+                async loadDebugRuns(page) {
+                    const target = page || this.debugPage || 1;
+                    const offset = (target - 1) * this.debugPageSize;
+                    try {
+                        const resp = await fetch(`/api/metrics?event_type=debug&limit=${this.debugPageSize}&offset=${offset}`);
+                        if (!resp.ok) return;
+                        const data = await resp.json();
+                        this.debugRuns = data.rows || [];
+                        this.debugRunsTotal = data.total || 0;
+                        this.debugPage = target;
+                        // Landing on the tab should show results immediately.
+                        if (!this.testResult && !this.debugSelectedId && this.debugRuns.length) {
+                            await this.selectDebugRun(this.debugRuns[0]);
+                        }
+                    } catch (e) { /* keep the current list on transient errors */ }
+                },
+                plateReadCount(text) {
+                    const entry = ((this.testResult && this.testResult.reads && this.testResult.reads.per_plate) || [])
+                        .find(e => e.text === text);
+                    return entry ? entry.count : 0;
+                },
+                confidenceBelowFuzzy(confidence) {
+                    const raw = String(confidence ?? '').trim();
+                    let score = parseFloat(raw.replace('%', ''));
+                    if (!Number.isFinite(score)) return false;
+                    if (!raw.includes('%') && score <= 1) score *= 100;
+                    const settings = (this.selected && this.selected.metrics && this.selected.metrics.settings) || {};
+                    let fuzzy = parseFloat(settings.fuzzy_match ?? 0.9);
+                    if (!Number.isFinite(fuzzy)) fuzzy = 0.9;
+                    if (fuzzy <= 1) fuzzy *= 100;
+                    return score < fuzzy;
+                },
+                async selectDebugRun(row) {
+                    const id = row && row.event_id;
+                    if (!id) return;
+                    this.showLoader('Loading debug run...');
+                    try {
+                        const [metricsResp, platesResp] = await Promise.all([
+                            fetch('/api/metrics/' + encodeURIComponent(id)),
+                            fetch('/plate-events/' + encodeURIComponent(id)),
+                        ]);
+                        if (!metricsResp.ok) { this.notify('Metrics not found for this run', 'error'); return; }
+                        const metrics = await metricsResp.json();
+                        const plates = platesResp.ok ? await platesResp.json() : [];
+                        const matched = (plates || []).filter(p => p.identified == 1).length;
+                        const bestPlate = (plates || []).reduce((a, b) => {
+                            const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
+                            return !a || n(b) > n(a) ? b : a;
+                        }, null);
+                        this.debugSelectedPlateId = bestPlate ? bestPlate.plate_event_id : null;
+                        const extra = metrics.extra || {};
+                        this.debugSelectedId = id;
+                        this.testResult = {
+                            event_id: id,
+                            timings: metrics.timings || {},
+                            models: metrics.models || {},
+                            settings: metrics.settings || {},
+                            assessment: metrics.assessment || {},
+                            plates: plates || [],
+                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'alpr',
+                            reads: {
+                                prediction_frames: (metrics.timings || {}).frames_processed || 0,
+                                frames_with_read: (plates || []).length,
+                                frames_matched_registered: matched,
+                                accuracy_pct: (plates || []).length ? Math.round(matched / plates.length * 100) : null,
+                                distinct_texts: new Set((plates || []).map(p => p.detected_plate)).size,
+                                per_plate: Object.entries((extra.raw_reads || []).reduce((acc, r) => {
+                                    if (r.text) acc[r.text] = (acc[r.text] || 0) + 1;
+                                    return acc;
+                                }, {})).map(([text, count]) => ({ text, count })),
+                            },
+                            car_detections: (extra.car_detections || []).map(d => ({
+                                frame: d.frame, label: d.label, confidence: d.confidence,
+                                bounding_box: { x1: (d.box || [])[0], y1: (d.box || [])[1],
+                                                x2: (d.box || [])[2], y2: (d.box || [])[3] },
+                            })),
+                            vehicle_stats: (metrics.timings || {}).car_reads ? {
+                                detections: (extra.car_detections || []).length,
+                                frames_with_vehicle: new Set((extra.car_detections || []).map(d => d.frame)).size,
+                                distinct_labels: [...new Set((extra.car_detections || []).map(d => d.label))],
+                                avg_confidence: 0,
+                            } : { detections: 0, frames_with_vehicle: 0, distinct_labels: [], avg_confidence: 0 },
+                            warmup_ms: null,
+                        };
+                    } catch (e) {
+                        this.notify('Network error', 'error');
+                    } finally {
+                        this.hideLoader();
+                    }
+                },
+                async fetchDebugPlates(eventId) {
+                    if (!eventId) return;
+                    try {
+                        await htmx.ajax('GET', '/partials/debug-plates/' + eventId, { target: '#testPlates', swap: 'innerHTML' });
+                        // enrich rows with the per-run read counts
+                        const reads = this.testResult && this.testResult.reads;
+                        if (reads) {
+                            const map = {};
+                            (reads.per_plate || []).forEach(e => { map[e.text] = e; });
+                            document.querySelectorAll('#testPlates .debug-plate-row').forEach(row => {
+                                const text = row.querySelector('.plate-chip')?.textContent.trim();
+                                const entry = map[text];
+                                if (!entry) return;
+                                const kv = row.querySelector('.kv-rows');
+                                if (!kv || kv.querySelector('.reads-row')) return;
+                                const div = document.createElement('div');
+                                div.className = 'kv-row reads-row';
+                                div.innerHTML = `<span class="kv-key">Reads</span><span class="kv-val">${entry.count} read${entry.count !== 1 ? 's' : ''} — matched registered ${entry.matched}×</span>`;
+                                kv.prepend(div);
+                            });
+                        }
+                    } catch (e) { /* ignore transient fetch errors */ }
+                },
+                async uploadTestVideo() {
+                    const input = document.getElementById('testVideoFile');
+                    const file = input && input.files && input.files[0];
+                    if (!file) { this.notify('Select a video file first', 'error'); return; }
+                    this.testResult = null;
+                    this.processing = true;
+                    this.startTestLogs();
+                    try {
+                        const fd = new FormData();
+                        fd.append('video', file);
+                        fd.append('debug_mode', this.testUploadMode);
+                        const val = id => (document.getElementById(id)?.value || '').trim();
+                        if (val('runFrameSkip')) fd.append('frame_skip', val('runFrameSkip'));
+                        if (val('runResizeFactor')) fd.append('resize_factor', val('runResizeFactor'));
+                        if (val('runDetector')) fd.append('detector_model', val('runDetector'));
+                        if (val('runOcr')) fd.append('ocr_model', val('runOcr'));
+                        if (val('runVehicle')) fd.append('vehicle_model', val('runVehicle'));
+                        const resp = await fetch('/test-video', { method: 'POST', body: fd });
+                        const data = await resp.json().catch(() => ({}));
+                        if (resp.ok) {
+                            try {
+                                const metricsResp = await fetch('/api/metrics/' + encodeURIComponent(data.event_id));
+                                if (metricsResp.ok) {
+                                    const metrics = await metricsResp.json();
+                                    data.models = metrics.models || {};
+                                    data.settings = metrics.settings || {};
+                                    data.timings = { ...(data.timings || {}), ...(metrics.timings || {}) };
+                                    data.reads = { ...(data.reads || {}), ...{
+                                        prediction_frames: (metrics.timings || {}).frames_processed || 0,
+                                        frames_with_read: (data.plates || []).length,
+                                        distinct_texts: new Set((data.plates || []).map(p => p.detected_plate)).size,
+                                    } };
+                                }
+                            } catch (e) { /* keep the upload response as-is */ }
+                            this.testResult = data;
+                            this.debugSelectedId = data.event_id;
+                            const best = (data.plates || []).reduce((a, b) => {
+                                const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
+                                return !a || n(b) > n(a) ? b : a;
+                            }, null);
+                            this.debugSelectedPlateId = best ? best.plate_event_id : null;
+                            this.loadDebugRuns(1);
+                            if (data.debug_mode === 'car') {
+                                this.notify('Detected ' + ((data.car_detections || []).length) + ' vehicle detection(s)');
+                            } else {
+                                this.notify(data.plates && data.plates.length
+                                    ? 'Detected ' + data.plates.length + ' plate(s)!'
+                                    : 'Video processed — no plates detected');
+                            }
+                        } else {
+                            this.notify(data.error || 'Failed to process video', 'error');
+                        }
+                    } catch (e) {
+                        this.notify('Network error', 'error');
+                    } finally {
+                        this.processing = false;
+                        this.stopTestLogs();
+                    }
+                },
+                async togglePlate(plateId, enabled) {                    this.showLoader(enabled ? 'Enabling plate...' : 'Disabling plate...');
+                    try {
+                        const body = new URLSearchParams({ enabled: enabled ? '1' : '0' });
+                        const resp = await fetch('/plates/' + plateId, { method: 'PUT', body });
+                        this.hideLoader();
+                        if (resp.ok) this.notify('Plate ' + (enabled ? 'enabled' : 'disabled') + ' successfully!');
+                        else this.notify('Failed to update plate status', 'error');
+                        htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                    } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
+                },
+            });
+        });
+
+        window.logViewer = function () {
+            return {
+                lines: [],
+                paused: false,
+                level: '',
+                timer: null,
+                async fetchLogs() {
+                    if (this.paused) return;
+                    try {
+                        const params = new URLSearchParams({ lines: '300' });
+                        if (this.level) params.append('level', this.level);
+                        const resp = await fetch('/logs?' + params.toString());
+                        if (resp.ok) {
+                            const data = await resp.json();
+                            this.lines = data.lines || [];
+                            this.$nextTick(() => {
+                                const el = this.$refs.logbox;
+                                if (el) el.scrollTop = el.scrollHeight;
+                            });
+                        }
+                    } catch (e) { /* keep last logs on transient errors */ }
+                },
+                togglePause() {
+                    this.paused = !this.paused;
+                    if (!this.paused) this.fetchLogs();
+                },
+                start() {
+                    this.fetchLogs();
+                    this.timer = setInterval(() => this.fetchLogs(), 2000);
+                },
+                stop() {
+                    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+                },
+            };
+        };
+
+        function formatDetailValue(key, value) {
+            if (key === 'event_processing') {
+                return value == 1 || value === '1' ? 'Processing' : (value == 2 || value === '2' ? 'Done' : 'Pending');
+            }
+            const boolKeys = ['plate_found', 'vehicle_in_detection_zone',
+                              'identified', 'mqtt_message_sent', 'enabled'];
+            if (boolKeys.includes(key)) {
+                return (value === 1 || value === true || value === '1') ? 'Yes' : 'No';
+            }
+            if (typeof value === 'string' && key.endsWith('_at')) return value.split('.')[0];
+            return value ?? 'N/A';
+        }
+
+        let eventFilter = { mode: 'all', plate: '' };
+
+        function eventMatches(rowData) {
+            if (eventFilter.mode === 'with-plates') return rowData.plate_found == 1;
+            if (eventFilter.mode === 'registered') return (rowData.matched_plates || []).length > 0;
+            if (eventFilter.mode === 'plate') {
+                const plate = (eventFilter.plate || '').toUpperCase();
+                return (rowData.matched_plates || []).some(p => p.toUpperCase() === plate);
+            }
+            return true;
+        }
+
+        function applyEventFilter() {
+            const select = document.getElementById('eventFilter');
+            const value = select.value || 'all';
+            if (value.startsWith('plate:')) {
+                eventFilter = { mode: 'plate', plate: value.slice(6) };
+            } else {
+                eventFilter = { mode: value, plate: '' };
+            }
+            applyEventVisibility();
+        }
+
+        async function populatePlateFilter() {
+            try {
+                const resp = await fetch('/plates');
+                if (!resp.ok) return;
+                const plates = await resp.json();
+                const group = document.getElementById('eventFilterPlates');
+                if (!group) return;
+                group.innerHTML = plates
+                    .filter(p => p.number)
+                    .map(p => `<option value="plate:${p.number}">Plate ${p.number}</option>`)
+                    .join('');
+            } catch (e) { /* filter stays without plate options */ }
+        }
+
+        function applyEventVisibility() {
+            const all = Array.from(document.querySelectorAll('.event-item[data-row]'));
+            all.forEach(g => {
+                let ok = true;
+                try { ok = eventMatches(JSON.parse(g.dataset.row)); } catch (e) { ok = true; }
+                g.style.display = ok ? '' : 'none';
+            });
+            const visible = all.filter(g => g.style.display !== 'none').length;
+            const countEl = document.getElementById('eventCount');
+            if (countEl) countEl.textContent = visible + ' of ' + all.length + ' events';
+            const pag = document.getElementById('pagination');
+            if (pag) pag.innerHTML = '';
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            populatePlateFilter();
+            const groups = Array.from(document.querySelectorAll('.event-item[data-row]'));
+            if (groups.length > 0) {
+                applyEventVisibility();
+                const first = groups[0];
+                if (first && window.Alpine) {
+                    Alpine.store('ui').select('event', JSON.parse(first.dataset.row));
+                }
+            }
+        });
+    </script>
+</head>
+<body x-data :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''" x-init="$store.ui.startStatusPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents()">
+    <header class="topbar">
+        <div class="brand">
+            <img class="brand-logo" src="/static/icon.png" alt="PlateBook">
+            <span>PlateBook</span>
+        </div>
+        <div class="topbar-actions">
+            <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
+            <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events'" @click="$store.ui.refreshEvents()">Refresh</button>
+        </div>
+    </header>
+
+    <nav class="sidebar">
+        <button class="sidebar-toggle" @click="$store.ui.toggleSidebar()" :title="$store.ui.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+            <span>Collapse</span>
+        </button>
+        <button class="nav-item" title="Events" :class="$store.ui.tab === 'events' ? 'active' : ''" @click="$store.ui.switchTab('events')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>Events</span>
+        </button>
+        <button class="nav-item" title="Registered Plates" :class="$store.ui.tab === 'plates' ? 'active' : ''" @click="$store.ui.switchTab('plates')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l2-5h12l2 5v4H4zM5 17h14M7 17v2M17 17v2"/><circle cx="7.5" cy="14.5" r=".6"/><circle cx="16.5" cy="14.5" r=".6"/></svg><span>Registered Plates</span>
+        </button>
+        <button class="nav-item" title="Settings" :class="$store.ui.tab === 'settings' ? 'active' : ''" @click="$store.ui.switchTab('settings')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span>
+        </button>
+        <button class="nav-item" title="Debugging" :class="$store.ui.tab === 'test' ? 'active' : ''" @click="$store.ui.switchTab('test')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="8" height="10" rx="4"/><path d="M12 4v4M5 10h3M16 10h3M5 15h3M16 15h3M8 6l2 2M16 6l-2 2"/></svg><span>Debugging</span>
+        </button>
+        <button class="nav-item" title="Logs" :class="$store.ui.tab === 'logs' ? 'active' : ''" @click="$store.ui.switchTab('logs')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Logs</span>
+        </button>
+        <div class="sidebar-footer">
+            <img class="sidebar-logo" src="/static/icon.png" alt="">
+            <span>PlateBook</span>
+            <span class="version-badge" title="{{ version }}">{{ version }}</span>
+        </div>
+    </nav>
+
+
+    <main class="main" :class="$store.ui.tab === 'test' ? 'main-test' : ''">
+        <!-- EVENTS VIEW -->
+        <div x-show="$store.ui.tab === 'events'" class="view-events">
+            <div class="card debug-outer events-outer workspace">
+                <div class="workspace-top">
+                    <span id="detectionStatusBadge" class="badge"
+                          :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
+                          x-text="$store.ui.detectionStatusLabel"></span>
+                </div>
+                <div id="eventsCard">
+{% include "_events_card.html" %}
+                </div>
+
+                <template x-if="$store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.metrics">
+                        <div x-data="{ m: $store.ui.selected.metrics.timings, mods: $store.ui.selected.metrics.models || {}, cfg: $store.ui.selected.metrics.settings || {} }" class="bench-card">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                                <h2 class="card-title" style="font-size:14px;">Event Details</h2>
+                                <span class="badge"
+                                      :class="m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')"
+                                      x-text="m.headroom ? m.headroom + 'x realtime' : '—'"></span>
+                            </div>
+                            <div class="bench-stats">
+                                <div><span class="muted">Source</span><b x-text="(m.source_resolution || '—') + ' @ ' + (m.source_fps || '—') + 'fps'"></b></div>
+                                <div><span class="muted">Frames</span><b x-text="m.frames_total + ' total · ' + m.frames_processed + ' predicted (every ' + m.processed_every + ')'"></b></div>
+                                <div><span class="muted">Video time</span><b x-text="(m.duration_s || '—') + 's'"></b></div>
+                                <div><span class="muted">Processing time</span><b x-text="m.total_s + 's'"></b></div>
+                                <div><span class="muted">Processing at</span><b class="mono" x-text="m.processing_resolution"></b></div>
+                                <div><span class="muted">Budget / measured</span><b x-text="(m.realtime_budget_ms || '—') + 'ms / ' + m.per_frame_ms + 'ms'"></b></div>
+                            </div>
+                            <div class="section">
+                                <h3 class="section-title">Models</h3>
+                                <div class="bench-stats">
+                                    <div><span class="muted">Plate detector</span><b class="mono" x-text="mods.plate_detector_model || '—'"></b></div>
+                                    <div><span class="muted">OCR model</span><b class="mono" x-text="mods.ocr_model || '—'"></b></div>
+                                    <div><span class="muted">Vehicle model</span><b class="mono" x-text="mods.vehicle_model || '—'"></b></div>
+                                </div>
+                            </div>
+                            <div class="section">
+                                <h3 class="section-title">Settings Snapshot</h3>
+                                <div class="bench-stats">
+                                    <div><span class="muted">Frame skip</span><b x-text="cfg.frame_skip ?? '—'"></b></div>
+                                    <div><span class="muted">Resize factor</span><b x-text="cfg.resize_factor ?? '—'"></b></div>
+                                    <div><span class="muted">Fuzzy match</span><b x-text="cfg.fuzzy_match ?? '—'"></b></div>
+                                    <div><span class="muted">Timeout</span><b x-text="cfg.detection_timeout_in_sec ?? '—'"></b></div>
+                                    <div><span class="muted">Mode</span><b x-text="cfg.detection_mode ?? '—'"></b></div>
+                                    <div><span class="muted">Overlays</span><b x-text="cfg.overlay_replays ?? '—'"></b></div>
+                                    <div><span class="muted">Max cameras</span><b x-text="cfg.continuous_max_cameras ?? '—'"></b></div>
+                                    <div><span class="muted">Sweep interval</span><b x-text="cfg.continuous_sweep_interval_sec ?? '—'"></b></div>
+                                </div>
+                            </div>
+                            <div class="section">
+                                <h3 class="section-title">Event Details</h3>
+                                <div class="bench-stats">
+                                    <template x-for="[key, value] in $store.ui.eventFieldEntries()" :key="key">
+                                        <div><span class="muted" x-text="key"></span><b x-text="formatDetailValue(key, value)"></b></div>
+                                    </template>
+                                </div>
+                            </div>
+                            <div class="section detail-plates">
+                                <h2 class="card-title" style="font-size:13px; margin-bottom:8px;">Detected Plates</h2>
+                                <div class="event-list plate-list-scroll">
+                                    <template x-for="pl in $store.ui.eventPlates" :key="pl.plate_event_id">
+                                        <div class="event-item plate-row" :class="$store.ui.selectedPlateId === pl.plate_event_id ? 'plate-selected' : ''"
+                                             @click="$store.ui.selectedPlateId = pl.plate_event_id">
+                                            <b x-text="pl.detected_plate || '—'"></b>
+                                            <span class="badge" :class="$store.ui.confidenceBelowFuzzy(pl.confidence) ? 'badge-amber' : 'badge-green'" x-text="pl.confidence || ''"></span>
+                                            <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
+                                        </div>
+                                    </template>
+                                    <p x-show="!$store.ui.eventPlates.length" class="muted">No plates found in this event</p>
+                                </div>
+                            </div>
+                        </div>
+                </template>
+
+                <div class="card panel events-replay">
+                    <div class="media-tabs">
+                        <a x-show="$store.ui.selected" x-cloak target="_blank" class="btn btn-ghost btn-sm"
+                           :href="$store.ui.selectedType === 'plate' ? $store.ui.snapshotUrl : $store.ui.videoUrl"
+                           x-text="$store.ui.selectedType === 'plate' ? 'Snapshot ↗' : 'Video ↗'"></a>
+                        <button x-show="$store.ui.selectedType === 'plate'" @click="$store.ui.media = 'snapshot'"
+                                class="media-tab" :class="$store.ui.media === 'snapshot' ? 'active' : ''">Snapshot</button>
+                        <button x-show="$store.ui.selectedType === 'event'" @click="$store.ui.media = 'video'"
+                                class="media-tab" :class="$store.ui.media === 'video' ? 'active' : ''">Video</button>
+                        <button x-show="$store.ui.selected" class="btn btn-ghost btn-sm"
+                                @click="$store.ui.fullscreenMedia($refs.mediaBox.querySelector('video, img'))">Fullscreen</button>
+                    </div>
+                    <div class="media-box media-16x9" x-ref="mediaBox">
+                        <template x-if="$store.ui.media === 'snapshot' && $store.ui.snapshotUrl">
+                            <img :src="$store.ui.snapshotUrl" alt="Snapshot">
+                        </template>
+                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl">
+                            <video :src="$store.ui.videoUrl" controls></video>
+                        </template>
+                        <template x-if="!$store.ui.selected">
+                            <p class="media-placeholder">👆 Select an event or plate to see details</p>
+                        </template>
+                    </div>
+                    <template x-if="$store.ui.selectedType === 'event' && $store.ui.selectedPlateId">
+                        <div>
+                            <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate + ' - Snapshot'"></h2></div>
+                            <div class="media-box media-16x9">
+                                <img :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate">
+                            </div>
+                        </div>
+                    </template>
+                    <template x-if="$store.ui.selectedType === 'event' && $store.ui.selectedPlateId">
+                        <div class="vehicle-details-wrap">
+                            <div class="panel-header">
+                                <h2 class="card-title">Vehicle Details</h2>
+                                <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
+                            </div>
+                            <div class="vehicle-details">
+                                <template x-if="$store.ui.selectedPlate?.identified === 1">
+                                    <div class="detail-grid">
+                                        <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
+                                        <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
+                                        <div class="detail-field"><span class="muted">Model</span><b x-text="$store.ui.selectedPlate.vehicle_model || '—'"></b></div>
+                                        <div class="detail-field"><span class="muted">Owner</span><b x-text="$store.ui.selectedPlate.vehicle_owner || '—'"></b></div>
+                                        <div class="detail-field"><span class="muted">Confidence</span><b x-text="$store.ui.selectedPlate.confidence || '—'"></b></div>
+                                        <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
+                                    </div>
+                                </template>
+                                <template x-if="$store.ui.selectedPlate?.identified !== 1">
+                                    <div class="empty">No registered vehicle match for this plate.</div>
+                                </template>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </div>
+        </div>
+
+        <!-- PLATES VIEW -->
+        <div x-show="$store.ui.tab === 'plates'" x-cloak class="view-plates">
+            <div class="workspace">
+            <div class="card panel">
+                <div class="card-header">
+                    <h2 class="card-title">Registered Plates</h2>
+                    <button class="btn btn-primary btn-sm" @click="$store.ui.openModal('add')">Register New Plate</button>
+                </div>
+                <div class="card-body">
+                    <div id="platesGrid" hx-get="/partials/plates" hx-trigger="load" hx-swap="innerHTML"></div>
+                </div>
+            </div>
+            </div>
+        </div>
+
+        <!-- SETTINGS VIEW -->
+        <div x-show="$store.ui.tab === 'settings'" x-cloak>
+            <div class="workspace settings-workspace"><div id="configPanel" class="settings-panel"></div></div>
+        </div>
+
+        <!-- TEST VIDEO VIEW -->
+        <div x-show="$store.ui.tab === 'test'" x-cloak class="view-test">
+            <div class="card debug-outer events-outer workspace debug-workspace">
+                <div class="workspace-top debug-top">
+                    <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>
+                    <h2 class="card-title">Debugging</h2>
+                </div>
+                <div class="debug-layout workspace-grid cols-debug">
+                    <div class="debug-left-col">
+                        <div class="debug-runs-panel panel">
+                            <div class="debug-half">
+                                <div class="card-header">
+                                    <h2 class="card-title">Debug Runs</h2>
+                                    <span class="muted" style="font-size:12px;" x-text="$store.ui.debugRunsTotal + ' run' + ($store.ui.debugRunsTotal === 1 ? '' : 's')"></span>
+                                </div>
+                                <div class="event-list scroll-slim debug-run-wrap">
+                                    <template x-for="run in $store.ui.debugRuns" :key="run.event_id">
+                                        <div class="event-item" :class="$store.ui.debugSelectedId === run.event_id ? 'row-selected' : ''" @click="$store.ui.selectDebugRun(run)">
+                                            <div class="event-item-title"><b class="mono" :title="run.event_id" x-text="run.event_id"></b></div>
+                                            <div class="event-item-meta">
+                                                <span class="badge badge-blue">Debug</span>
+                                                <span class="badge" :class="(run.settings && run.settings.debug_mode === 'car') ? 'badge-amber' : 'badge-green'" x-text="(run.settings && run.settings.debug_mode === 'car') ? 'Car' : 'ALPR'"></span>
+                                                <span class="faint" x-text="(run.detected_at || '').split('.')[0]"></span>
+                                            </div>
+                                        </div>
+                                    </template>
+                                    <p x-show="!$store.ui.debugRuns.length" class="empty">No debug runs yet — run a clip below.</p>
+                                </div>
+                                <div class="debug-pager" x-show="$store.ui.debugRunsTotal > $store.ui.debugPageSize">
+                                    <button class="btn btn-ghost btn-sm" @click="$store.ui.loadDebugRuns($store.ui.debugPage - 1)" :disabled="$store.ui.debugPage &lt;= 1">Prev</button>
+                                    <span class="muted" x-text="$store.ui.debugPage + ' / ' + Math.ceil($store.ui.debugRunsTotal / $store.ui.debugPageSize)"></span>
+                                    <button class="btn btn-ghost btn-sm" @click="$store.ui.loadDebugRuns($store.ui.debugPage + 1)" :disabled="$store.ui.debugPage * $store.ui.debugPageSize &gt;= $store.ui.debugRunsTotal">Next</button>
+                                </div>
+                            </div>
+                            <div class="debug-half debug-plates-half">
+                                <div class="card-header"><h2 class="card-title">Detected Plates (<span x-text="$store.ui.testResult ? ($store.ui.testResult.plates || []).length : 0"></span>)</h2></div>
+                                <div class="event-list debug-plate-wrap">
+                                    <template x-for="pl in ($store.ui.testResult ? $store.ui.testResult.plates : [])" :key="pl.plate_event_id">
+                                        <div class="event-item plate-row" :class="$store.ui.debugSelectedPlateId === pl.plate_event_id ? 'plate-selected' : ''" @click="$store.ui.debugSelectedPlateId = pl.plate_event_id">
+                                            <b x-text="pl.detected_plate || '—'"></b>
+                                            <span class="badge badge-green" x-text="pl.confidence || ''"></span>
+                                            <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
+                                        </div>
+                                    </template>
+                                    <p x-show="!($store.ui.testResult && ($store.ui.testResult.plates || []).length)" class="muted">No plates found in this run</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="debug-result-col">
+                        <template x-if="!$store.ui.testResult">
+                            <div class="panel"><div class="card-body"><p class="media-placeholder">No debug run selected — choose one from Debug Runs or use Run below.</p></div></div>
+                        </template>
+                        <template x-if="$store.ui.testResult">
+                            <div class="bench-card">
+                                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                                            <h2 class="card-title" style="font-size:15px;">Benchmark</h2>
+                                            <span class="badge" :class="$store.ui.testResult.timings.headroom >= 1.5 ? 'badge-green' : ($store.ui.testResult.timings.headroom >= 1 ? 'badge-amber' : 'badge-red')" x-text="$store.ui.testResult.timings.headroom ? $store.ui.testResult.timings.headroom + 'x realtime' : '—'"></span>
+                                        </div>
+                                        <div class="section">
+                                            <h3 class="section-title">Models</h3>
+                                            <div class="bench-stats">
+                                                <div><span class="muted">Plate detector</span><b class="mono" x-text="$store.ui.testResult.models?.plate_detector_model || '—'"></b></div>
+                                                <div><span class="muted">OCR model</span><b class="mono" x-text="$store.ui.testResult.models?.ocr_model || '—'"></b></div>
+                                                <div><span class="muted">Vehicle model</span><b class="mono" x-text="$store.ui.testResult.models?.vehicle_model || '—'"></b></div>
+                                            </div>
+                                        </div>
+                                        <div class="section">
+                                            <h3 class="section-title">Settings Snapshot</h3>
+                                            <div class="bench-stats">
+                                                <div><span class="muted">Frame skip</span><b x-text="$store.ui.testResult.settings?.frame_skip ?? '—'"></b></div>
+                                                <div><span class="muted">Resize factor</span><b x-text="$store.ui.testResult.settings?.resize_factor ?? '—'"></b></div>
+                                                <div><span class="muted">Fuzzy match</span><b x-text="$store.ui.testResult.settings?.fuzzy_match ?? '—'"></b></div>
+                                                <div><span class="muted">Timeout</span><b x-text="$store.ui.testResult.settings?.detection_timeout_in_sec ?? '—'"></b></div>
+                                                <div><span class="muted">Mode</span><b x-text="$store.ui.testResult.settings?.detection_mode ?? '—'"></b></div>
+                                                <div><span class="muted">Overlays</span><b x-text="$store.ui.testResult.settings?.overlay_replays ?? '—'"></b></div>
+                                                <div><span class="muted">Max cameras</span><b x-text="$store.ui.testResult.settings?.continuous_max_cameras ?? '—'"></b></div>
+                                                <div><span class="muted">Sweep interval</span><b x-text="$store.ui.testResult.settings?.continuous_sweep_interval_sec ?? '—'"></b></div>
+                                            </div>
+                                        </div>
+                                        <div class="bench-stats" style="margin-top:12px;">
+                                            <div><span class="muted">Realtime budget</span><b x-text="$store.ui.testResult.timings.realtime_budget_ms ? $store.ui.testResult.timings.realtime_budget_ms + ' ms/frame' : '—'"></b></div>
+                                            <div><span class="muted">Measured</span><b x-text="$store.ui.testResult.timings.per_frame_ms + ' ms/frame'"></b></div>
+                                            <div><span class="muted">Read/decode</span><b x-text="$store.ui.testResult.timings.read_ms + ' ms/frame'"></b></div>
+                                            <div><span class="muted">Predict</span><b x-text="$store.ui.testResult.timings.predict_ms_per_frame + ' ms/frame'"></b></div>
+                                            <div><span class="muted">Plate detector</span><b x-text="$store.ui.testResult.timings.detector_ms_per_prediction + ' ms/read'"></b></div>
+                                            <div><span class="muted">OCR</span><b x-text="$store.ui.testResult.timings.ocr_ms_per_prediction + ' ms/read'"></b></div>
+                                        </div>
+                                        <div class="bench-bars" style="margin-top:14px;">
+                                            <template x-for="bar in [
+                                                {label:'Frame budget', value:$store.ui.testResult.timings.realtime_budget_ms, cls:'ok'},
+                                                {label:'Measured total', value:$store.ui.testResult.timings.per_frame_ms, cls:'warn'},
+                                                {label:'Read/decode', value:$store.ui.testResult.timings.read_ms, cls:'dim'},
+                                                {label:'Predict', value:$store.ui.testResult.timings.predict_ms_per_frame, cls:'dim'},
+                                                {label:'Plate detect', value:$store.ui.testResult.timings.detector_ms_per_prediction, cls:'dim'},
+                                                {label:'OCR', value:$store.ui.testResult.timings.ocr_ms_per_prediction, cls:'dim'}
+                                            ]" :key="bar.label">
+                                                <div class="bench-bar-row">
+                                                    <span class="bench-bar-label" x-text="bar.label"></span>
+                                                    <div class="bench-bar"><div class="bench-bar-fill" :class="bar.cls" :style="'width:' + Math.min(100, (bar.value || 0) / ($store.ui.testResult.timings.realtime_budget_ms || 1) * 100) + '%'"></div></div>
+                                                    <span class="mono" style="width:64px; text-align:right;" x-text="bar.value ? bar.value + 'ms' : '—'"></span>
+                                                </div>
+                                            </template>
+                                        </div>
+                                        <div class="section" style="margin-top:14px;">
+                                            <h3 class="section-title">Recognition Quality</h3>
+                                            <div class="bench-stats">
+                                                <div><span class="muted">OCR accuracy</span><b x-text="$store.ui.testResult.reads?.accuracy_pct + '%'"></b></div>
+                                                <div><span class="muted">Matched registered</span><b x-text="$store.ui.testResult.reads?.frames_matched_registered + '/' + $store.ui.testResult.reads?.frames_with_read + ' frames'"></b></div>
+                                                <div><span class="muted">Distinct reads</span><b x-text="$store.ui.testResult.reads?.distinct_texts"></b></div>
+                                                <div><span class="muted">Predicted frames</span><b x-text="$store.ui.testResult.reads?.prediction_frames"></b></div>
+                                                <div><span class="muted">Frames with read</span><b x-text="$store.ui.testResult.reads?.frames_with_read"></b></div>
+                                            </div>
+                                        </div>
+                            </div>
+                        </template>
+                    </div>
+                    <div class="debug-replay-col">
+                        <template x-if="$store.ui.testResult">
+                            <div class="card debug-replay-card events-replay">
+                                <div class="panel-header"><h2 class="card-title">Replay</h2></div>
+                                <div class="card-body"><video :src="'/events/clip/' + $store.ui.testResult.event_id" controls style="width:100%;"></video></div>
+                                <template x-if="$store.ui.debugSelectedPlateId">
+                                    <div>
+                                        <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.testResult.plates || []).find(p => p.plate_event_id === $store.ui.debugSelectedPlateId) || {}).detected_plate + ' - Snapshot'"></h2></div>
+                                        <div class="media-box media-16x9"><img :src="'/plate-events/snapshot/' + $store.ui.debugSelectedPlateId" alt="Selected plate"></div>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RUN TOOLBAR -->
+            <div class="debug-run-toolbar panel">
+                <div class="card-header"><h2 class="card-title">Run Debug</h2></div>
+                <div class="card-body">
+                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:nowrap;">
+                        <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input" style="flex:0 0 300px; min-width:200px; padding:6px 8px;">
+                        <label style="display:flex; align-items:center; gap:6px; font-size:13px;">Mode
+                            <select id="debugMode" x-model="$store.ui.testUploadMode" class="input" style="width:auto; padding:8px 10px;">
+                                <option value="alpr">License plate recognition</option>
+                                <option value="car">Car detection</option>
+                            </select>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Frame Skip
+                            <input type="number" id="runFrameSkip" class="input" style="width:90px; padding:6px 8px;" min="1" value="1">
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Resize Factor
+                            <input type="number" id="runResizeFactor" class="input" style="width:90px; padding:6px 8px;" step="0.05" min="0.1" max="1" value="1">
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Detector
+                            <select id="runDetector" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
+                                <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.detectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentDetector"></option></template>
+                            </select>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">OCR
+                            <select id="runOcr" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
+                                <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.ocrModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentOcr"></option></template>
+                            </select>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Vehicle Model
+                            <select id="runVehicle" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
+                                <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template>
+                            </select>
+                        </label>
+                        <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing" x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
+                    </div>
+                    <div class="help" style="margin-top:8px;">Settings above apply to the next run. Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
+                    <template x-if="$store.ui.processing">
+                        <div style="margin-top:8px;"><div class="event-drop-title">Processing — live logs</div><pre id="testLogBox" class="logbox scroll-slim" style="max-height:220px; min-height:120px;" x-text="$store.ui.testLogs.join('\n')"></pre></div>
+                    </template>
+                </div>
+            </div>
+        </div>
+
+        <!-- LOGS VIEW -->
+        <div x-show="$store.ui.tab === 'logs'" x-cloak x-data="logViewer()" x-init="start(); return () => stop()">
+            <div class="workspace"><div class="card panel">
+                <div class="card-header">
+                    <h2 class="card-title">Live Logs</h2>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <select x-model="level" @change="fetchLogs()" class="input" style="width:auto; padding:6px 10px;">
+                            <option value="">All Levels</option>
+                            <option value="DEBUG">DEBUG</option>
+                            <option value="INFO">INFO</option>
+                            <option value="WARNING">WARNING</option>
+                            <option value="ERROR">ERROR</option>
+                            <option value="CRITICAL">CRITICAL</option>
+                        </select>
+                        <button class="btn btn-sm" :class="paused ? 'btn-primary' : ''" @click="togglePause()"
+                                x-text="paused ? '▶ Resume' : '⏸ Pause'"></button>
+                    </div>
+                </div>
+                <div class="card-body" style="padding:0;">
+                    <pre class="logbox scroll-slim" x-ref="logbox">
+                        <template x-for="(line, i) in lines" :key="i">
+                            <div class="logline"
+                                 :class="line.includes('[ERROR]') || line.includes('[CRITICAL]') ? 'log-error' : (line.includes('[WARNING]') ? 'log-warn' : (line.includes('[DEBUG]') ? 'log-dim' : ''))"
+                                 x-text="line"></div>
+                        </template>
+                        <div x-show="!lines.length" class="empty" style="padding:16px;">No log entries yet.</div>
+                    </pre>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- PLATE MODAL -->
+    <div x-show="$store.ui.modalOpen" x-cloak @keydown.escape.window="$store.ui.closeModal()" @click.self="$store.ui.closeModal()" class="modal-overlay">
+        <div class="modal">
+            <h3 class="modal-title" x-text="$store.ui.modalMode === 'edit' ? 'Edit Plate' : 'Register New Plate'"></h3>
+            <form @submit.prevent="$store.ui.submitPlate()">
+                <div style="margin-bottom:16px;">
+                    <label class="label">Plate Number *</label>
+                    <input type="text" x-model="$store.ui.modalData.number" required class="input mono"
+                           :readonly="$store.ui.modalMode === 'add' && $store.ui.modalData.number !== ''"
+                           style="letter-spacing:.12em; font-weight:700;">
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">Vehicle Owner</label>
+                    <input type="text" x-model="$store.ui.modalData.vehicle_owner" class="input">
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">Vehicle Brand</label>
+                    <input type="text" x-model="$store.ui.modalData.vehicle_brand" class="input">
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">Vehicle Model</label>
+                    <input type="text" x-model="$store.ui.modalData.vehicle_model" class="input">
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn" @click="$store.ui.closeModal()">Cancel</button>
+                    <button type="submit" class="btn btn-success"
+                            x-text="$store.ui.modalMode === 'edit' ? 'Update' : 'Register'"></button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- NOTIFICATION -->
+    <div x-show="$store.ui.notif.show" x-cloak class="notif"
+         :class="$store.ui.notif.type === 'error' ? 'error' : ''"
+         x-text="$store.ui.notif.text"></div>
+
+    <!-- LOADER -->
+    <div x-show="$store.ui.loading" x-cloak class="loader-overlay">
+        <div class="loader-box">
+            <div class="spinner"></div>
+            <div style="font-weight:600;" x-text="$store.ui.loadingText"></div>
+        </div>
+    </div>
+</body>
+</html>

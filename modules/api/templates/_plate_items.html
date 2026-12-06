@@ -1,0 +1,48 @@
+{% if not plates %}
+<p class="empty">No plates detected for this event.</p>
+{% else %}
+<div class="plate-grid">
+    {% for p in plates %}
+    {% set unknown = (not p.plate_id) or (p.vehicle_owner == 'Unknown') %}
+    {% set conf = (p.confidence or '0%')|replace('%','')|float %}
+    <div class="plate-item"
+         :class="($store.ui.selectedType === 'plate' && $store.ui.selected && $store.ui.selected.plate_event_id === '{{ p.plate_event_id }}') ? 'selected' : ''"
+         @click='$store.ui.select("plate", {{ p|tojson }})'>
+        <img class="plate-thumb" src="/plate-events/snapshot/{{ p.plate_event_id }}" alt="snapshot" loading="lazy">
+        <div class="plate-main">
+            <div class="plate-line1">
+                <span class="plate-chip">{{ p.detected_plate or 'Unknown' }}</span>
+            </div>
+            <div class="plate-line2">
+                {% if not unknown %}
+                    👤 {{ p.vehicle_owner or 'Unknown' }}{% if p.vehicle_brand %} · {{ p.vehicle_brand }}{% if p.vehicle_model %} {{ p.vehicle_model }}{% endif %}{% endif %}
+                {% else %}
+                    Unknown plate
+                {% endif %}
+                · ⏰ {{ p.created_at.split('.')[0] if p.created_at else 'N/A' }}
+                {% if p.direction %} · 🧭 {{ p.direction }}{% endif %}
+                {% if p.mqtt_message_sent == 1 %} · 📨 MQTT{% endif %}
+            </div>
+            {% if p.similar_reads %}
+                <details class="plate-variants">
+                    <summary>{{ p.similar_reads|length }} similar read{{ 's' if p.similar_reads|length != 1 else '' }}</summary>
+                    <div class="plate-variants-list">
+                        {% for v in p.similar_reads %}<span class="mono">{{ v[0] }} ({{ v[1] }})</span>{% endfor %}
+                    </div>
+                </details>
+            {% endif %}
+        </div>
+        <div class="plate-side">
+            <span class="conf-badge {{ 'conf-high' if conf >= 90 else ('conf-mid' if conf >= 70 else 'conf-low') }}">{{ p.confidence or '—' }}</span>
+            {% if not unknown %}<span class="badge badge-green">✓ Registered</span>{% endif %}
+            {% if unknown and p.detected_plate %}
+            <button class="btn btn-success btn-sm"
+                    @click.stop="$store.ui.openModal('add', { detected_plate: '{{ p.detected_plate }}' })">
+                Register
+            </button>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}

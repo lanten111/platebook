@@ -1,0 +1,34 @@
+<div class="card panel">
+    <div class="card-header">
+        <h2 class="card-title">Events</h2>
+        <span class="muted" style="font-size:12px;" id="eventCount">{{ rows|length }} event{{ 's' if rows|length != 1 else '' }}</span>
+        <select id="eventFilter" class="input" style="width:auto; padding:6px 10px; font-size:12.5px; margin-left:10px;"
+                @change="applyEventFilter()">
+            <option value="all">All events</option>
+            <option value="with-plates">With plate detected</option>
+            <option value="registered">Registered plate matched</option>
+            <optgroup label="Plate" id="eventFilterPlates"></optgroup>
+        </select>
+    </div>
+    <div class="event-list scroll-slim">
+        {% for row in rows %}
+        <div class="event-item" data-row='{{ row|tojson }}'
+             :class="($store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.event_id === '{{ row['event_id'] }}') ? 'row-selected' : ''"
+             @click="$store.ui.select('event', JSON.parse($el.dataset.row))">
+            <div class="event-item-title">
+                <b class="mono" x-text="'{{ row['event_id'] }}'"></b>
+                {% if row['event_processing'] == 1 %}<span class="row-spinner" title="Processing"></span>{% endif %}
+            </div>
+            <div class="event-item-meta">
+                <span class="badge {{ 'badge-green' if row['plate_found'] == 1 else 'badge-red' }}">{{ 'Plate' if row['plate_found'] == 1 else 'No plate' }}</span>
+                <span>{{ row["camera_name"] or "N/A" }}</span>
+                <span class="faint">{{ (row["created_at"] or "").split('.')[0] }}</span>
+            </div>
+        </div>
+        {% endfor %}
+        {% if not rows %}
+        <p class="empty">No events recorded yet. Waiting for Frigate to publish detections...</p>
+        {% endif %}
+    </div>
+    <div id="pagination" class="pagination"></div>
+</div>

@@ -1,0 +1,15 @@
+
+*.mp4
+.idea/
+.jenkins/
+.opencode/
+.pytest_cache/
+AGENTS.md
+__pycache__
+config/*
+go2rtc/
+myenv
+notes.txt
+plates/*
+tools/
+venv

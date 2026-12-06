@@ -1,0 +1,224 @@
+import os
+import time
+from datetime import datetime, timedelta
+
+import requests
+from platebook.logger import setup_logger
+from platebook.queries.queries import (
+    insert_into_table,
+    select_from_table,
+    update_table,
+    update_table_conditional,
+    select_from_table_dict,
+)
+from platebook.timing_logger import append_timings
+from flask import send_file, jsonify, request, abort, Response
+
+logger = setup_logger(__name__)
+
+_frigate_token_cache = {"token": None, "ts": 0.0}
+
+
+def _get_frigate_token(config, username, password):
+    """Login to Frigate's built-in auth (/api/login) and cache the JWT."""
+    now = time.time()
+    if _frigate_token_cache["token"] and now - _frigate_token_cache["ts"] < 300:
+        return _frigate_token_cache["token"]
+    try:
+        login = requests.post(
+            f"{config.frigate_url.rstrip('/')}/api/login",
+            json={"username": username, "password": password},
+            timeout=10,
+        )
+        if login.ok:
+            token = (login.json() or {}).get("token")
+            if token:
+                _frigate_token_cache["token"] = token
+                _frigate_token_cache["ts"] = now
+                return token
+    except requests.RequestException as e:
+        logger.warning(f"Frigate login failed: {e}")
+    return None
+
+
+def _frigate_request(config, url, stream=False, timeout=10):
+    """GET a Frigate URL with authentication when configured.
+
+    Supports Frigate's built-in auth (JWT via /api/login, sent as
+    Authorization: Bearer) and reverse-proxy HTTP Basic auth as a fallback.
+    """
+    auth_on = getattr(config, "frigate_auth_enabled", False)
+    username = getattr(config, "frigate_username", None)
+    password = getattr(config, "frigate_password", None)
+    if not auth_on or not (username and password):
+        return requests.get(url, stream=stream, timeout=timeout)
+
+    token = _get_frigate_token(config, username, password)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    resp = requests.get(url, stream=stream, timeout=timeout, headers=headers)
+    if resp.status_code in (401, 403):
+        # maybe a reverse proxy with Basic auth instead of Frigate's JWT
+        resp = requests.get(url, stream=stream, timeout=timeout, auth=(username, password))
+    return resp
+
+
+def get_events(config):
+
+    events = select_from_table_dict(config, table=config.events_table_name, return_list=True)
+    if not events:
+        return []
+    return events
+
+
+def get_event(config, event_id):
+    start_time = time.time()
+    where_clause = f"event_id = '{event_id}'"
+    event = select_from_table(config, where=where_clause, table=config.events_table_name)
+    append_timings("get_event", time.time() - start_time)
+    return event
+
+
+def get_event_clip(config, event_id):
+    mp4_path = os.path.abspath(os.path.join(config.clips_path, f"{event_id}.mp4"))
+    webm_path = mp4_path.rsplit(".", 1)[0] + ".webm"
+
+    # prefer the per-event overlay replay (burned OCR coordinates) when present
+    for overlay_name in (f"{event_id}.webm", f"{event_id}.mp4"):
+        overlay_path = os.path.abspath(os.path.join(config.clips_path, "overlays", overlay_name))
+        if os.path.exists(overlay_path):
+            mimetype = "video/webm" if overlay_path.endswith(".webm") else "video/mp4"
+            return send_file(
+                overlay_path,
+                mimetype=mimetype,
+                as_attachment=False,
+                conditional=True,
+                max_age=3600,
+            )
+
+    # Browsers cannot play the mp4v codec OpenCV writes, so prefer the
+    # browser-compatible webm version when it exists (created by the replay
+    # encoder or the test-video upload).
+    if os.path.exists(webm_path):
+        return send_file(
+            webm_path,
+            mimetype="video/webm",
+            as_attachment=False,
+            conditional=True,
+            max_age=3600,
+        )
+
+    mp4_path = mp4_path.replace("\\\\", "\\")
+    if os.path.exists(mp4_path):
+        with open(mp4_path, "rb") as f:
+            header = f.read(12)
+            if not b"ftyp" in header:
+                logger.debug(f"Corrupted video file detected for event_id {event_id}, deleting file.")
+        return send_file(
+            mp4_path,
+            mimetype="video/mp4",
+            as_attachment=False,
+            conditional=True,
+            max_age=3600,
+        )
+
+    # No locally stored clip: stream Frigate's own recording for this event.
+    frigate_url = getattr(config, "frigate_url", None)
+    if frigate_url:
+        try:
+            upstream = requests.get(
+                f"{frigate_url.rstrip('/')}/api/events/{event_id}/clip",
+                stream=True,
+                timeout=10,
+            )
+            if upstream.ok:
+                return Response(
+                    upstream.iter_content(chunk_size=64 * 1024),
+                    content_type="video/mp4",
+                )
+            logger.warning(f"Frigate clip for event {event_id} not available: HTTP {upstream.status_code}")
+        except requests.RequestException as e:
+            logger.warning(f"Failed to fetch Frigate clip for event {event_id}: {e}")
+
+    abort(404)
+
+
+def create_event(config, event_id, vehicle_in_detection_zone, message):
+    start_time = time.time()
+    now = datetime.now()
+    columns = "event_id, vehicle_in_detection_zone, event_processing, message, created_at, updated_at"
+    values = [event_id, vehicle_in_detection_zone, 0, message, now, now]
+    insert_into_table(config, columns=columns, values=values, table=config.events_table_name)
+    append_timings("create_event", time.time() - start_time)
+    return get_event(config, event_id)
+
+
+def finish_stale_events(config, older_than_sec=None):
+    """Close events left in processing by a crash or a stalled worker."""
+    timeout = getattr(config, "detection_timeout_in_sec", 120) or 120
+    window = getattr(config, "continuous_event_window_sec", 30) or 30
+    stale_after = int(older_than_sec or (max(timeout, window) + 60))
+    cutoff = datetime.now() - timedelta(seconds=stale_after)
+    changed = update_table_conditional(
+        config,
+        set_clause="event_processing = 2, finished_at = ?",
+        where="event_processing = 1 AND created_at < ?",
+        params=[datetime.now(), cutoff],
+        table=config.events_table_name,
+    )
+    if changed:
+        logger.info(f"Closed {changed} stale processing event(s)")
+    return changed
+
+
+def claim_event(config, event_id):
+    """Atomically claim an event for processing (event_processing 0 → 1).
+
+    Returns True only for the single caller that performed the transition.
+    Safe across threads and across multiple app instances sharing the DB.
+    """
+    return update_table_conditional(
+        config,
+        set_clause="event_processing = 1",
+        where="event_id = ? AND event_processing = 0",
+        params=[event_id],
+        table=config.events_table_name,
+    ) == 1
+
+
+def update_event(
+    config,
+    event_id=None,
+    camera_name=None,
+    finished_at=None,
+    event_processing=None,
+    vehicle_in_detection_zone=None,
+    zone=None,
+    plate_found=None,
+    message=None,
+):
+    logger.debug(f"Updating event {event_id} with camera_name={camera_name} at {datetime.now()} ")
+    start_time = time.time()
+    # Map column names to values (excluding event_id)
+    columns_values = {
+        "camera_name": camera_name,
+        "finished_at": finished_at,
+        "event_processing": event_processing,
+        "vehicle_in_detection_zone": vehicle_in_detection_zone,
+        "updated_at": datetime.now(),
+        "zone": zone,
+        "plate_found": plate_found,
+        "message": message,
+    }
+
+    set_columns = {k: v for k, v in columns_values.items() if v is not None}
+    set_clause = ", ".join(f"{col} = ?" for col in set_columns.keys()) if set_columns else ""
+    where_clause = "event_id = ?"
+    params = list(set_columns.values()) + [event_id]
+    update_table(
+        config,
+        set_clause=set_clause,
+        where=where_clause,
+        params=params,
+        table=config.events_table_name,
+    )
+    append_timings("update_event", time.time() - start_time)

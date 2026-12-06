@@ -1,0 +1,191 @@
+"""Burn saved OCR overlay coordinates onto replay videos.
+
+Real events: process_stream records each frame's plate-read coordinates;
+after the event finishes, burn_overlay_replay fetches Frigate's clip and
+burns the coordinates into a replay (time-mapped, approximate).
+
+Debug runs: burn_track_on_clip burns the coordinates onto the uploaded clip
+itself (frame-exact). Both write overlays/{event_id}.webm, which
+get_event_clip serves in preference to the plain clip. Never runs in the
+live path.
+"""
+import json
+import os
+import tempfile
+
+import cv2
+from platebook.video.helpers import draw_annotations
+from platebook.logger import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def _overlays_dir(config):
+    path = os.path.join(config.clips_path, "overlays")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def save_overlay_track(config, event_id, overlay_track, app_fps, proc_res, car_track=None):
+    """Persist the overlay track so a replay can be re-burned later."""
+    path = os.path.join(_overlays_dir(config), f"{event_id}.json")
+    with open(path, "w") as f:
+        json.dump({
+            "app_fps": app_fps,
+            "proc_res": list(proc_res),
+            "track": {str(k): v for k, v in overlay_track.items()},
+            "car_track": {str(k): v for k, v in (car_track or {}).items()},
+        }, f)
+    return path
+
+
+def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
+                       app_fps=None, same_clip=True, frame_offset=0, out_fps=None, car_track=None):
+    """Burn the overlay track onto a clip, writing overlays/{event_id}.webm.
+
+    same_clip=True maps track frames 1:1 onto the clip frames (debug runs,
+    where the track was recorded from this exact video). same_clip=False
+    maps through time (real events, where the track came from the RTSP
+    reading and the clip is Frigate's own recording).
+    """
+    try:
+        save_overlay_track(config, event_id, overlay_track, app_fps, proc_res, car_track=car_track)
+        capture = cv2.VideoCapture(source_path)
+        if not capture.isOpened():
+            logger.warning(f"[{event_id}] could not open the source clip for overlay burn: {source_path}")
+            return
+        clip_fps = capture.get(cv2.CAP_PROP_FPS) or app_fps or 20.0
+        # output rate: prefer the measured fps (RTSP sources misreport metadata)
+        writer_fps = out_fps or clip_fps
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        enc_w = min(width, 960)
+        encode_res = (enc_w, int(height * enc_w / width)) if width > enc_w else (width, height)
+
+        out_dir = _overlays_dir(config)
+        out_path = os.path.join(out_dir, f"{event_id}.webm")
+        writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"VP80"), writer_fps, encode_res)
+        if not writer.isOpened():
+            out_path = os.path.join(out_dir, f"{event_id}.mp4")
+            writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), writer_fps, encode_res)
+            if not writer.isOpened():
+                logger.warning(f"[{event_id}] overlay replay writer failed")
+                capture.release()
+                return
+
+        app_frames = sorted(int(k) for k in overlay_track.keys())
+        car_frames = sorted(int(k) for k in (car_track or {}).keys())
+        last_boxes = []
+        last_car_boxes = []
+        frame_idx = 0
+        try:
+            while True:
+                ret, frame = capture.read()
+                if not ret:
+                    break
+                frame_idx += 1
+                if same_clip:
+                    app_frame = frame_idx + frame_offset
+                else:
+                    app_frame = int((frame_idx / clip_fps) * app_fps) if (app_fps and clip_fps) else 0
+                recent = [k for k in app_frames if k <= app_frame]
+                if recent:
+                    last_boxes = overlay_track[recent[-1]]
+                recent_car = [k for k in car_frames if k <= app_frame]
+                if recent_car:
+                    last_car_boxes = car_track[recent_car[-1]]
+                if encode_res != (width, height):
+                    frame = cv2.resize(frame, encode_res, interpolation=cv2.INTER_AREA)
+                font = max(1.1, encode_res[1] / 540 * 1.1)
+                for top, right, bottom, left, label in last_boxes:
+                    draw_annotations(frame, top, right, bottom, left, label,
+                                     proc_res, encode_res, font_scale=font, draw_background=True)
+                for top, right, bottom, left, label in last_car_boxes:
+                    draw_annotations(frame, top, right, bottom, left, label,
+                                     proc_res, encode_res, font_scale=font, draw_background=True,
+                                     color=(0, 255, 255))
+                writer.write(frame)
+        finally:
+            capture.release()
+            writer.release()
+        logger.info(f"[{event_id}] overlay replay written: {out_path} ({frame_idx} frames)")
+    except Exception as e:
+        logger.error(f"[{event_id}] overlay replay failed: {e}")
+
+
+def burn_overlay_replay(config, event_id, overlay_track, app_fps, proc_res, car_track=None):
+    """Fetch the event's Frigate clip and burn the saved overlay coordinates
+    into a replay video served by get_event_clip."""
+    try:
+        from modules.services.event_service import _frigate_request
+        url = f"{config.frigate_url.rstrip('/')}/api/events/{event_id}/clip"
+        resp = _frigate_request(config, url, stream=True, timeout=120)
+        if not getattr(resp, "ok", False):
+            logger.warning(f"[{event_id}] Frigate clip unavailable (HTTP {getattr(resp, 'status_code', '?')}) — no overlay replay")
+            return
+
+        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            tmp.write(chunk)
+        tmp.close()
+
+        try:
+            burn_track_on_clip(config, event_id, overlay_track, proc_res, tmp.name,
+                               app_fps=app_fps, same_clip=False, car_track=car_track)
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+    except Exception as e:
+        logger.error(f"[{event_id}] overlay replay failed: {e}")
+
+
+def burn_overlay_replay_local(config, event_id, overlay_track, app_fps, proc_res, frame_offset=0, out_fps=None, car_track=None):
+    """Burn the overlay track onto the locally stored clip for this event
+    (debug/test uploads keep their original in clips_path / test_stream_dir)."""
+    candidates = [
+        os.path.join(config.clips_path, f"{event_id}.mp4"),
+        os.path.join(config.clips_path, f"{event_id}.webm"),
+        os.path.join(getattr(config, "test_stream_dir", "") or "", f"{event_id}.mp4"),
+        os.path.join(getattr(config, "test_stream_dir", "") or "", f"{event_id}.webm"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            burn_track_on_clip(config, event_id, overlay_track, proc_res, candidate,
+                               app_fps=app_fps, same_clip=True, frame_offset=frame_offset,
+                               out_fps=out_fps, car_track=car_track)
+            return
+    logger.warning(f"[{event_id}] no local clip found for overlay replay")
+
+
+def convert_clip_to_webm(source_path, out_fps=None):
+    """Re-encode an mp4v clip to VP8/WebM so browsers can play it (no
+    overlay track — used for events without plate reads)."""
+    try:
+        if not os.path.isfile(source_path):
+            return
+        out_path = source_path.rsplit(".", 1)[0] + ".webm"
+        if os.path.exists(out_path):
+            return
+        import shutil
+        import subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            try:
+                import imageio_ffmpeg
+                ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            except Exception:
+                logger.warning("no ffmpeg binary available for clip conversion")
+                return
+        out_opts = ["-r", str(out_fps)] if out_fps else []
+        result = subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-i", source_path,
+             "-c:v", "libvpx", "-b:v", "1M", "-deadline", "realtime", "-cpu-used", "5",
+             *out_opts, out_path],
+            capture_output=True, text=True, timeout=600,
+        )
+        if result.returncode != 0:
+            logger.warning(f"clip conversion failed: {result.stderr[-300:]}")
+        else:
+            logger.info(f"converted {source_path} -> {out_path}")
+    except Exception as e:
+        logger.error(f"clip conversion failed: {e}")

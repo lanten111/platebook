@@ -1,0 +1,349 @@
+<div id="configPanel" x-data='configForm({{ cfg|tojson }}, {{ vehicle_objects|tojson }})'>
+    <form @submit.prevent="save()">
+        <div class="settings-cols">
+            <div class="settings-col">
+        <!-- CONNECTION -->
+        <div class="card panel" style="margin-bottom:16px;">
+            <div class="card-header"><h2 class="card-title">Connections</h2></div>
+            <div class="card-body">
+                <div class="form-grid">
+                    <div title="Frigate server the app subscribes to for detection events." class="span-2" x-show="cfg.detection_mode === 'frigate'">
+                        <div class="host-port-row">
+                            <div style="flex:1;">
+                                <label class="label">Host</label>
+                                <input type="text" x-model="cfg.frigate_host" class="input mono" placeholder="192.168.1.6">
+                            </div>
+                            <div>
+                                <label class="label">Port</label>
+                                <input type="number" x-model.number="cfg.frigate_port" class="input" style="width:120px;" placeholder="5000">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="toggle-row" style="grid-column: 1 / -1;" x-show="cfg.detection_mode === 'frigate'">
+                        <label class="toggle">
+                            <input type="checkbox" x-model="cfg.frigate_auth_enabled">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <div title="Enable for Frigate login or proxy Basic auth.">
+                            <span class="toggle-state">Frigate Authentication <span class="req-restart" title="Requires restart" x-show="changed('frigate_auth_enabled')">*</span></span>
+                        </div>
+                    </div>
+                    <template x-if="cfg.frigate_auth_enabled && cfg.detection_mode === 'frigate'">
+                        <div class="form-grid" style="grid-column: 1 / -1;">
+                            <div>
+                                <label class="label">Frigate Username</label>
+                                <input type="text" x-model="cfg.frigate_username" class="input" autocomplete="off">
+                            </div>
+                            <div>
+                                <label class="label">Frigate Password</label>
+                                <input type="password" x-model="cfg.frigate_password" class="input" autocomplete="new-password">
+                            </div>
+                        </div>
+                    </template>
+                    <div title="MQTT broker used to publish detections and trigger results (default port 1883)." class="span-2">
+                        <div class="host-port-row">
+                            <div style="flex:1;">
+                                <label class="label">Host</label>
+                                <input type="text" x-model="cfg.mqtt_server" class="input mono">
+                            </div>
+                            <div>
+                                <label class="label">Port</label>
+                                <input type="number" x-model.number="cfg.mqtt_port" class="input" style="width:120px;">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="toggle-row" style="grid-column: 1 / -1;">
+                        <label class="toggle">
+                            <input type="checkbox" x-model="cfg.mqtt_auth_enabled">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <div title="Enable only if the broker requires a username and password.">
+                            <span class="toggle-state">MQTT Authentication <span class="req-restart" title="Requires restart" x-show="changed('mqtt_auth_enabled')">*</span></span>
+                        </div>
+                    </div>
+                    <template x-if="cfg.mqtt_auth_enabled">
+                        <div class="form-grid" style="grid-column: 1 / -1;">
+                            <div>
+                                <label class="label">MQTT Username</label>
+                                <input type="text" x-model="cfg.mqtt_username" class="input" autocomplete="off">
+                            </div>
+                            <div>
+                                <label class="label">MQTT Password</label>
+                                <input type="password" x-model="cfg.mqtt_password" class="input" autocomplete="new-password">
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </div>
+        </div>
+
+        <!-- SERVER & MISC -->
+        <div class="card panel" style="margin-bottom:16px;">
+            <div class="card-header"><h2 class="card-title">Server &amp; Retention</h2></div>
+            <div class="card-body">
+                <div class="form-grid">
+                    <div title="Delete media older than this many days.">
+                        <label class="label">Keep media (days)</label>
+                        <input type="number" x-model="cfg.days_to_keep_media" class="input">
+                    </div>
+                    <div title="Minutes between media-retention cleanup runs.">
+                        <label class="label">Cleanup interval (min) <span class="req-restart" title="Requires restart" x-show="changed('schedular_interval_in_minutes')">*</span></label>
+                        <input type="number" x-model="cfg.schedular_interval_in_minutes" class="input">
+                    </div>
+                </div>
+                <div class="form-grid">
+                    <div title="Hostname used in media URLs returned by the API.">
+                        <label class="label">Media host</label>
+                        <input type="text" x-model="cfg.server_host" class="input mono">
+                    </div>
+                    <div title="Port the web UI and API listen on.">
+                        <label class="label">Web / API port <span class="req-restart" title="Requires restart" x-show="changed('server_port')">*</span></label>
+                        <input type="number" x-model="cfg.server_port" class="input">
+                    </div>
+                    <div title="Log verbosity for the application.">
+                        <label class="label">Log level</label>
+                        <select x-model="cfg.logger_level" class="input">
+                            <option>DEBUG</option>
+                            <option>INFO</option>
+                            <option>WARNING</option>
+                            <option>ERROR</option>
+                            <option>CRITICAL</option>
+                        </select>
+                    </div>
+                    <div title="Timestamp format used for saved media filenames.">
+                        <label class="label">Filename date format</label>
+                        <input type="text" x-model="cfg.date_format" class="input mono">
+                    </div>
+                    <div class="toggle-row" style="align-items:flex-start;">
+                        <label class="toggle" style="margin-top:2px;">
+                            <input type="checkbox" x-model="cfg.log_timings">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <div title="Write processing timing metrics to the timing log.">
+                            <span class="toggle-state" style="display:block;">Log timings</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+            </div>
+            <div class="settings-col">
+        <!-- GENERAL -->
+        <div class="card panel" style="margin-bottom:16px;">
+            <div class="card-header"><h2 class="card-title">Detection</h2></div>
+            <div class="card-body">
+                <div class="form-grid">
+                    <div title="Frigate: on events only. Continuous: watch camera with motion gating. Continuous uses noticeably more CPU; Frigate mode is recommended when it is available.">
+                        <label class="label">Detection mode <span class="req-restart" title="Requires restart" x-show="changed('detection_mode')">*</span></label>
+                        <select x-model="cfg.detection_mode" class="input">
+                            <option value="frigate">Frigate events (low CPU)</option>
+                            <option value="continuous">Continuous RTSP (no Frigate)</option>
+                        </select>
+                    </div>
+                    <div title="Optional travel-direction label shown with detections.">
+                        <label class="label">Direction label</label>
+                        <input type="text" x-model="cfg.direction" class="input">
+                    </div>
+                    <div title="Recommended: 1.0. Reducing resolution makes inference cheaper but adds CPU-heavy resizing work, so it is often slower overall on CPU.">
+                        <label class="label">Frame resize <span class="warn">recommended 1.0</span></label>
+                        <input type="number" step="0.01" min="0" x-model="cfg.detection_resize_factor" class="input">
+                    </div>
+                    <div title="Maximum seconds spent processing a single event before giving up.">
+                        <label class="label">Timeout (sec)</label>
+                        <input type="number" x-model="cfg.detection_timeout_in_sec" class="input">
+                    </div>
+                    <div>
+                        <label class="label">Frame Skip</label>
+                        <input type="number" x-model="cfg.frame_skip" class="input">
+                    </div>
+                    <div title="Burn plate overlays onto saved replays after detection (Events view).">
+                        <label class="label">Overlay replays</label>
+                        <div title="Burn plate overlays onto saved replays after detection (Events view)." class="toggle-row">
+                            <label class="toggle">
+                                <input type="checkbox" x-model="cfg.overlay_replays">
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <span class="toggle-state">Overlay replays</span>
+                        </div>
+                    </div>
+                    <div title="Classes detected in frames. Click a pill to toggle it or add your own." class="span-2">
+                        <label class="label">Objects</label>
+                        <div class="pill-group">
+                            <template x-for="obj in allObjects" :key="obj">
+                                <button type="button" class="pill" x-show="!['license_plate','taxi','van','bicycle'].includes(obj)"
+                                        :class="cfg.objects.includes(obj) ? 'pill-active' : ''"
+                                        @click="toggleObject(obj)" x-text="obj"></button>
+                            </template>
+                            <span class="pill-add">
+                                <input type="text" class="input pill-input" placeholder="Add custom…"
+                                       x-model="customObject" @keydown.enter.prevent="addCustomObject()">
+                                <button type="button" class="btn btn-ghost btn-sm" @click="addCustomObject()">+</button>
+                            </span>
+                        </div>
+                    </div>
+                    <div title="Minimum fuzzy-match score required to accept an OCR plate read.">
+                        <label class="label">Match threshold</label>
+                        <input type="number" step="0.01" min="0" max="1" x-model="cfg.fuzzy_match" class="input">
+                    </div>
+                    <div title="Locates plates in frames. Smaller is faster, larger is more accurate.">
+                        <label class="label">Plate detector</label>
+                        <select x-model="cfg.fast_alpr.plate_detector_model" class="input mono">
+                            {% set cur_detector = cfg.fast_alpr.plate_detector_model %}
+                            {% set dmodels = detector_models + ([cur_detector] if cur_detector and cur_detector not in detector_models else []) %}
+                            {% for m in dmodels %}
+                            <option value="{{ m }}" {{ 'selected' if m == cur_detector else '' }}>{{ m }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div title="Reads plate characters. Global models work worldwide.">
+                        <label class="label">OCR model</label>
+                        <select x-model="cfg.fast_alpr.ocr_model" class="input mono">
+                            {% set cur_ocr = cfg.fast_alpr.ocr_model %}
+                            {% set omodels = ocr_models + ([cur_ocr] if cur_ocr and cur_ocr not in ocr_models else []) %}
+                            {% for m in omodels %}
+                            <option value="{{ m }}" {{ 'selected' if m == cur_ocr else '' }}>{{ m }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div title="Seconds before Home Assistant binary sensors reset back to off.">
+                        <label class="label">Sensor reset (sec)</label>
+                        <input type="number" x-model="cfg.binary_sensor_reset_in_sec" class="input">
+                    </div>
+                    <div title="Topic where Frigate publishes events." x-show="cfg.detection_mode === 'frigate'">
+                        <label class="label">Event topic</label>
+                        <input type="text" x-model="cfg.frigate_mqtt_topic" class="input mono">
+                    </div>
+                    <div title="Base topic for trigger results, e.g. homeassistant.">
+                        <label class="label">Result topic</label>
+                        <input type="text" x-model="cfg.discovery_topic" class="input mono">
+                    </div>
+                    <div class="toggle-row" style="grid-column: 1 / -1; align-items:flex-start;">
+                        <label class="toggle" style="margin-top:2px;">
+                            <input type="checkbox" x-model="cfg.preload_models">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <div title="Fetch models at boot instead of during detection. Restart required." style="flex:1;">
+                            <span class="toggle-state" style="display:block;">Preload models <span class="req-restart" title="Requires restart" x-show="changed('preload_models')">*</span></span>
+                        </div>
+                        <button type="button" class="btn btn-ghost btn-sm" :disabled="downloadingModels"
+                                :title="modelDownloadStatus" @click="preloadModels()"
+                                x-text="downloadingModels ? 'Downloading…' : 'Download now'"></button>
+                    </div>
+                </div>
+            </div>
+            </div>
+        </div>
+
+        <!-- CONTINUOUS MODE -->
+        <template x-if="cfg.detection_mode === 'continuous'">
+            <div class="card panel" style="margin-bottom:16px;">
+                <div class="card-header"><h2 class="card-title">Continuous Mode</h2></div>
+                <div class="card-body">
+                    <div class="form-grid">
+                        <div title="COCO detector confirming motion was caused by a vehicle.">
+                            <label class="label">Vehicle detector</label>
+                            <select x-model="cfg.continuous_vehicle_model" class="input mono">
+                                {% set cur_vehicle = cfg.continuous_vehicle_model %}
+                                {% set vmodels = vehicle_detector_models + ([cur_vehicle] if cur_vehicle and cur_vehicle not in vehicle_detector_models else []) %}
+                                {% for m in vmodels %}
+                                <option value="{{ m }}" {{ 'selected' if m == cur_vehicle else '' }}>{{ m }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="label">Motion Threshold</label>
+                            <input type="number" x-model.number="cfg.continuous_motion_threshold" class="input">
+                        </div>
+                        <div title="How recent motion must be to trigger a new event.">
+                            <label class="label">Inactivity (sec)</label>
+                            <input type="number" x-model.number="cfg.continuous_inactivity_sec" class="input">
+                        </div>
+                        <div>
+                            <label class="label">Event Window (sec)</label>
+                            <input type="number" x-model.number="cfg.continuous_event_window_sec" class="input">
+                        </div>
+                        <div title="Minimum time between episodes on the same camera.">
+                            <label class="label">Cooldown (sec)</label>
+                            <input type="number" x-model.number="cfg.continuous_cooldown_sec" class="input">
+                        </div>
+                        <div title="Maximum number of camera streams watched in parallel.">
+                            <label class="label">Max cameras</label>
+                            <input type="number" x-model.number="cfg.continuous_max_cameras" class="input">
+                        </div>
+                        <div title="0 = off; otherwise sweep for stationary plates this often.">
+                            <label class="label">Parked-car sweep (sec)</label>
+                            <input type="number" x-model.number="cfg.continuous_sweep_interval_sec" class="input">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </template>
+
+        <!-- CAMERAS -->
+        <div class="card panel" style="margin-bottom:16px;">
+            <div class="card-header">
+                <h2 class="card-title">Cameras</h2>
+                <button type="button" class="btn btn-success btn-sm" @click="addCamera()">Add Camera</button>
+            </div>
+            <div class="card-body">
+                <div class="cameras-grid">
+                <template x-for="(cam, i) in cfg.cameras" :key="i">
+                    <div class="cam-card">
+                        <div class="cam-head" style="cursor:pointer;" @click="toggleCamera(i)">
+                            <div class="toggle-row">
+                                <button type="button" class="chev-btn" @click.stop="toggleCamera(i)"
+                                        x-text="isCameraOpen(i) ? '▼' : '▶'"></button>
+                                <span class="cam-name" x-text="cam.name || 'Camera ' + (i + 1)"></span>
+                                <label class="toggle" @click.stop>
+                                    <input type="checkbox" x-model="cam.enabled">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="toggle-state" x-text="cam.enabled ? 'Enabled' : 'Disabled'"></span>
+                            </div>
+                        </div>
+                        <div class="form-grid" x-show="isCameraOpen(i)" x-cloak style="margin-top:14px;">
+                            <div title="Must match the camera name in Frigate.">
+                                <label class="label">Name</label>
+                                <input type="text" x-model="cam.name" class="input">
+                            </div>
+                            <div title="Stream used by this camera in live mode." class="span-2">
+                                <label class="label">RTSP URL</label>
+                                <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
+                            </div>
+                            <div title="Zones defining this camera&#x27;s detection area.">
+                                <label class="label">Zones</label>
+                                <input type="text" x-model="cam.zones" class="input">
+                            </div>
+                            <div title="Zones that drive a Home Assistant binary sensor (e.g. a gate).">
+                                <label class="label">Trigger zones</label>
+                                <input type="text" x-model="cam.trigger_zones" class="input">
+                            </div>
+                            <div>
+                                <label class="label">First Zone</label>
+                                <input type="text" x-model="cam.first_zone" class="input">
+                            </div>
+                            <div>
+                                <label class="label">Last Zone</label>
+                                <input type="text" x-model="cam.last_zone" class="input">
+                            </div>
+                            <div class="span-2" style="display:flex; justify-content:flex-end;">
+                                <button type="button" class="btn btn-danger btn-sm" @click="removeCamera(i)">Remove Camera</button>
+                            </div>
+                        </div>
+                    </div>
+                </template>
+                </div>
+                <p x-show="!cfg.cameras || cfg.cameras.length === 0" class="empty">No cameras configured.</p>
+            </div>
+        </div>
+
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; padding-bottom:24px;">
+            <button type="button" class="btn btn-ghost" style="padding:11px 20px; font-size:14px;"
+                    @click="saveAndRestart()">Save &amp; Restart</button>
+            <button type="submit" class="btn btn-success" style="padding:11px 34px; font-size:14px;" :disabled="saving"
+                    x-text="saving ? 'Saving...' : 'Save Configuration'"></button>
+        </div>
+    </form>
+</div>

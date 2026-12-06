@@ -1,0 +1,265 @@
+"""Continuous RTSP detection mode for setups without Frigate.
+
+A capped pool of camera workers watches each configured RTSP stream. The
+cheap MotionGate spots movement, a COCO vehicle detector confirms it, and only
+then does the existing ALPR pipeline run — publishing results over MQTT to
+Home Assistant exactly like Frigate-driven events do.
+"""
+import json
+import threading
+import time
+from collections import deque
+from datetime import datetime
+
+import cv2
+
+from platebook.video.helpers import initialize_video
+from platebook.logger import setup_logger
+
+from modules.configuration.settings import Config
+from modules.continuous.gates import MotionGate, VehicleGate
+from modules.mqtt.receiver import create_publisher_client
+from modules.services.event_service import claim_event, create_event, update_event
+from modules.detection.pipeline import (
+    plate_event_groups,
+    plate_identified_store,
+    process_stream,
+)
+
+logger = setup_logger(__name__)
+
+CONFIRM_FRAMES = 3       # inspect the last few frames, not just the triggering one
+CONFIRM_MIN_HITS = 2     # at least two of them must contain a vehicle
+CONFIRM_RETRY_SEC = 0.5  # don't re-run the detector on every frame while waiting
+CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
+REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
+
+
+def _confirmation_frame(frame):
+    """Small copy for the confirmation deque.
+
+    At 4K, three buffered frames cost ~75 MB per camera. RF-DETR resizes to
+    384 internally, so a ~960px copy is plenty for vehicle confirmation.
+    """
+    height, width = frame.shape[:2]
+    if width <= CONFIRM_MAX_WIDTH:
+        return frame
+    scale = CONFIRM_MAX_WIDTH / width
+    return cv2.resize(frame, (CONFIRM_MAX_WIDTH, int(height * scale)), interpolation=cv2.INTER_AREA)
+
+
+class ContinuousWatcher:
+    def __init__(self, config: Config):
+        self.config = config
+        self._stop = threading.Event()
+        self._threads = []
+        self.mqtt_client = None
+        self.sessions = {}  # camera name -> sliding event session
+        self.vehicle_gate = VehicleGate(
+            model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
+            objects=getattr(config, "objects", None),
+        )
+
+    def start(self):
+        threading.Thread(target=self._connect_mqtt, daemon=True, name="mqtt-publisher").start()
+        cameras = [
+            cam for cam in (self.config.cameras or [])
+            if cam.enabled and cam.rtsp_url
+        ][:max(1, int(getattr(self.config, "continuous_max_cameras", 3) or 3))]
+        if not cameras:
+            logger.warning("Continuous mode enabled but no enabled camera has an rtsp_url")
+            return
+        for camera in cameras:
+            thread = threading.Thread(target=self._watch_camera, args=(camera,), daemon=True,
+                                      name=f"watch-{camera.name}")
+            thread.start()
+            self._threads.append(thread)
+        logger.info(f"Continuous detection started for {len(cameras)} camera(s)")
+
+    def stop(self):
+        self._finalize_sessions()
+        self._stop.set()
+        if self.mqtt_client is not None:
+            try:
+                self.mqtt_client.loop_stop()
+                self.mqtt_client.disconnect()
+            except Exception:
+                pass
+
+    def _finalize_sessions(self):
+        for camera_name in list(self.sessions):
+            self._finalize_session(camera_name)
+
+    def _finish_session(self, camera_name, session):
+        """Close the event row once. The session object stays in the map so a
+        later trigger inside the window reuses the ID without reprocessing."""
+        if session.get("finalized"):
+            return
+        session["finalized"] = True
+        event_id = session["event_id"]
+        logger.info(f"[{camera_name}] event {event_id} closed — ignoring further motion for this visit")
+        update_event(self.config, event_id, event_processing=2,
+                     finished_at=datetime.now(), plate_found=session.get("plate_found", 0))
+        plate_event_groups.pop(event_id, None)
+        for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
+            plate_identified_store.pop(store_key, None)
+
+        if not getattr(self.config, "overlay_replays", False):
+            return
+        replay_track = session.get("replay_track") or {}
+        car_track = session.get("car_track") or {}
+        stats = session.get("stats") or {}
+        if not (replay_track or car_track):
+            return
+        try:
+            from modules.replay.overlay import burn_overlay_replay_local
+            args = (self.config, event_id, replay_track,
+                    stats.get("real_fps") or 20.0,
+                    stats.get("proc_res") or (960, 540))
+            kwargs = {"frame_offset": REC_SKIP, "car_track": car_track}
+            executor = getattr(self.config, "replay_executor", None) or getattr(self.config, "executor", None)
+            if executor is not None:
+                executor.submit(burn_overlay_replay_local, *args, **kwargs)
+            else:
+                burn_overlay_replay_local(*args, **kwargs)
+        except Exception as e:
+            logger.error(f"[{camera_name}] overlay replay failed for {event_id}: {e}")
+
+    def _finalize_session(self, camera_name):
+        session = self.sessions.pop(camera_name, None)
+        if session:
+            self._finish_session(camera_name, session)
+
+    def _connect_mqtt(self):
+        while not self._stop.is_set():
+            client = create_publisher_client(self.config)
+            try:
+                client.connect(self.config.mqtt_server, int(self.config.mqtt_port or 1883))
+                client.loop_start()
+                self.mqtt_client = client
+                logger.info(f"Continuous mode MQTT publisher connected to {self.config.mqtt_server}")
+                return
+            except Exception as e:
+                logger.warning(f"Continuous mode MQTT connect failed ({e}), retrying in 10 seconds")
+                self._stop.wait(10)
+
+    def _watch_camera(self, camera):
+        gate = MotionGate(
+            threshold=getattr(self.config, "continuous_motion_threshold", 500),
+            inactivity_sec=getattr(self.config, "continuous_inactivity_sec", 3),
+            session_window_sec=getattr(self.config, "continuous_event_window_sec", 30),
+            cooldown_sec=getattr(self.config, "continuous_cooldown_sec", 5),
+        )
+        session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
+        detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
+        sweep_interval = int(getattr(self.config, "continuous_sweep_interval_sec", 0) or 0)
+        last_sweep = time.monotonic()
+        recent_frames = deque(maxlen=CONFIRM_FRAMES)
+        last_confirm_attempt = 0.0
+
+        try:
+            capture = initialize_video(self.config, camera)[0]
+        except Exception as e:
+            logger.error(f"[{camera.name}] continuous mode cannot open stream: {e}")
+            return
+
+        try:
+            while not self._stop.is_set():
+                ret, frame = capture.read()
+                if not ret:
+                    logger.warning(f"[{camera.name}] stream ended; reopening in 2 seconds")
+                    capture.release()
+                    self._stop.wait(2)
+                    try:
+                        capture = initialize_video(self.config, camera)[0]
+                    except Exception as e:
+                        logger.warning(f"[{camera.name}] reopen failed: {e}")
+                        self._stop.wait(5)
+                    gate.reset()
+                    continue
+
+                gate.observe(frame)
+                now = time.monotonic()
+
+                session = self.sessions.get(camera.name)
+                if session:
+                    if now - gate.last_motion > session_window:
+                        logger.info(f"[{camera.name}] event window expired — finalizing {session['event_id']}")
+                        self._finalize_session(camera.name)
+                        session = None
+                        recent_frames.clear()
+                        gate.finish()
+                    else:
+                        # One event at a time. Any motion inside the sliding
+                        # window belongs to this session: keep observing, but
+                        # do not evaluate triggers, vehicles, or re-arm.
+                        continue
+
+                if gate.rearm():
+                    logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
+                recent_frames.append(_confirmation_frame(frame))
+
+                sweep_due = (
+                    sweep_interval > 0
+                    and now - last_sweep >= sweep_interval
+                    and gate.cooldown_passed()
+                )
+                if sweep_due:
+                    last_sweep = now
+
+                if not (gate.can_trigger() or sweep_due):
+                    continue
+
+                if (len(recent_frames) < CONFIRM_MIN_HITS
+                        or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
+                    continue
+                last_confirm_attempt = now
+                hits = sum(1 for recent in recent_frames if self.vehicle_gate.vehicle_detected(recent))
+                if hits < CONFIRM_MIN_HITS:
+                    logger.debug(f"[{camera.name}] motion was not confirmed as a vehicle ({hits}/{CONFIRM_FRAMES}); skipping")
+                    continue
+
+                if session:
+                    event_id = session["event_id"]
+                else:
+                    event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
+                    create_event(self.config, event_id, 1, json.dumps({
+                        "type": "continuous", "camera": camera.name,
+                    }))
+                    update_event(self.config, event_id, camera_name=camera.name)
+                    claim_event(self.config, event_id)
+                    session = {
+                        "event_id": event_id,
+                        "started_at": now, "finalized": False,
+                        "identified": False, "plate_found": 0,
+                        "replay_track": {}, "car_track": {}, "stats": {},
+                    }
+                    self.sessions[camera.name] = session
+                gate.start_episode()
+                car_detections = self.vehicle_gate.detect(frame)
+                logger.info(f"[{camera.name}] vehicle confirmed — processing episode {event_id}")
+                try:
+                    process_stream(
+                        self.config, event_id, camera, camera.name,
+                        datetime.now(), time.time(), self.mqtt_client,
+                        capture=capture, episode_controller=gate, initial_frame=frame,
+                        finalize_event=False, replay_track=session["replay_track"],
+                        car_track=session["car_track"], car_detections=car_detections,
+                        stats=session["stats"], vehicle_gate=self.vehicle_gate,
+                    )
+                    stats = session["stats"]
+                    if stats.get("identified"):
+                        session["identified"] = True
+                    session["plate_found"] = max(
+                        session["plate_found"], 1 if stats.get("plate_found") else 0,
+                    )
+                    # Close the event as soon as detection is done (or the hard
+                    # timeout is reached). The session stays for ID reuse only.
+                    if session["identified"] or (now - session["started_at"]) >= detection_timeout:
+                        self._finish_session(camera.name, session)
+                except Exception as e:
+                    logger.error(f"[{camera.name}] episode {event_id} failed: {e}")
+                finally:
+                    recent_frames.clear()
+        finally:
+            capture.release()

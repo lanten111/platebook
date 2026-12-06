@@ -1,0 +1,143 @@
+"""Cheap gating helpers for the no-Frigate continuous detection mode."""
+import threading
+import time
+
+import cv2
+
+from platebook.logger import setup_logger
+
+logger = setup_logger(__name__)
+
+
+class MotionGate:
+    """Frame-difference motion detector with episode inactivity handling.
+
+    ``observe`` is deliberately cheap: a 160x90 grayscale, blurred diff. The
+    expensive YOLO / ALPR work is only started once this gate reports motion.
+    """
+
+    def __init__(self, threshold=500, inactivity_sec=3, session_window_sec=30, cooldown_sec=5, size=(160, 90)):
+        self.threshold = int(threshold)
+        self.inactivity_sec = float(inactivity_sec)
+        self.session_window_sec = float(session_window_sec)
+        self.cooldown_sec = float(cooldown_sec)
+        self.size = size
+        self._previous = None
+        self._last_motion = 0.0
+        self._last_episode = 0.0
+        self._armed = True
+
+    def observe(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        # Motion only needs a coarse 160x90 view; LINEAR is cheaper than AREA.
+        small = cv2.resize(gray, self.size, interpolation=cv2.INTER_LINEAR)
+        small = cv2.GaussianBlur(small, (5, 5), 0)
+        if self._previous is not None:
+            diff = cv2.absdiff(small, self._previous)
+            _, changed = cv2.threshold(diff, 18, 255, cv2.THRESH_BINARY)
+            if int(cv2.countNonZero(changed)) >= self.threshold:
+                self._last_motion = time.monotonic()
+        self._previous = small
+        return self.motion_detected
+
+    @property
+    def last_motion(self):
+        """Monotonic timestamp of the last detected motion."""
+        return self._last_motion
+
+    @property
+    def motion_detected(self):
+        """Short window: was motion seen recently enough to trigger?"""
+        return (time.monotonic() - self._last_motion) <= self.inactivity_sec
+
+    def should_continue(self):
+        """Session window: keep one event open through brief stops."""
+        return (time.monotonic() - self._last_motion) <= self.session_window_sec
+
+    def can_trigger(self):
+        return self._armed and self.motion_detected and self.cooldown_passed()
+
+    def cooldown_passed(self):
+        return (time.monotonic() - self._last_episode) >= self.cooldown_sec
+
+    def start_episode(self):
+        self._last_motion = time.monotonic()
+        self._armed = False
+
+    def finish(self):
+        """Start the cooldown when the event session closes, not when it starts."""
+        self._last_episode = time.monotonic()
+
+    def rearm(self):
+        """Re-arm once motion has gone quiet. Returns True when it re-armed."""
+        if not self._armed and not self.motion_detected:
+            self._armed = True
+            return True
+        return False
+
+    def reset(self):
+        self._previous = None
+        self._last_motion = 0.0
+        self._last_episode = 0.0
+        self._armed = True
+
+
+class VehicleGate:
+    """Confirms that motion was caused by a vehicle, Frigate-style, using the
+    COCO object detector already provided by open-image-models (onnxruntime).
+
+    The model is loaded lazily, so only continuous mode pays for it.
+    """
+
+    def __init__(self, model_name="rf-detr-nano-384-coco", objects=None, conf_thresh=0.5):
+        self.model_name = model_name
+        self.objects = set(objects or ["car", "motorcycle", "bus", "truck"])
+        self.conf_thresh = conf_thresh
+        self._detector = None
+        self._failed = False
+        self._lock = threading.Lock()
+
+    def _get_detector(self):
+        if self._failed:
+            return None
+        if self._detector is None:
+            try:
+                from open_image_models.detection.factory import create_detector
+                from platebook.runtime.onnx import build_sess_options
+
+                self._detector = create_detector(
+                    self.model_name,
+                    conf_thresh=self.conf_thresh,
+                    sess_options=build_sess_options(),
+                )
+                logger.info(f"Loaded vehicle detector {self.model_name}")
+            except Exception as e:
+                logger.warning(f"Vehicle detector unavailable ({e}); falling back to motion-only gating")
+                self._failed = True
+                return None
+        return self._detector
+
+    def detect(self, frame):
+        """Return all COCO detections for a frame (empty list on failure)."""
+        try:
+            with self._lock:
+                detector = self._get_detector()
+                if detector is None:
+                    return []
+                results = detector.predict(frame)
+        except Exception as e:
+            logger.warning(f"Vehicle detection failed: {e}")
+            return []
+        if not isinstance(results, (list, tuple)):
+            return []
+        return [
+            result for result in results
+            if getattr(result, "label", None) in self.objects
+            and (getattr(result, "confidence", 0) or 0) >= self.conf_thresh
+        ]
+
+    def vehicle_detected(self, frame):
+        results = self.detect(frame)
+        if self._failed:
+            return True
+        return bool(results)

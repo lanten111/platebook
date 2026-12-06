@@ -1,0 +1,679 @@
+# python
+import io
+import os
+from unittest.mock import patch
+
+from modules.api import server
+
+
+@patch("modules.api.server.render_template")
+@patch("modules.api.server.get_events")
+def test_get_events_api_renders_template_sorted(mock_get_events, mock_render):
+    # prepare events unsorted
+    mock_get_events.return_value = [
+        {"created_at": "2020-01-02 00:00:00.000000", "detect_event_id": "d2", "id": 1, "message": "m"},
+        {"created_at": "2020-01-01 00:00:00.000000", "detect_event_id": "d1", "id": 2, "message": "m"},
+    ]
+    mock_render.return_value = "RENDERED"
+    # ensure config used for url building
+    server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
+    client = server.app.test_client()
+    resp = client.get("/")
+
+    assert resp.status_code == 200
+    assert b"RENDERED" in resp.data
+    # render_template called with sorted rows
+    mock_render.assert_called_once()
+    args, kwargs = mock_render.call_args
+    assert args[0] == "plates.html"
+    rows = kwargs.get("rows") or args[1].get("rows")
+    assert rows[0]["detect_event_id"] == "d2"
+
+
+@patch("modules.api.server.get_plate_events_by_event")
+@patch("modules.api.server.get_plates")
+def test_get_plate_events_api_returns_json_and_enriches(mock_get_plates, mock_get_plate_events):
+    server.config = type("C", (), {"server_host": "host", "server_port": 1234})()
+    # single plate_event that should be enriched
+    pe = {
+        "plate_event_id": "pe1",
+        "plate_id": "p1",
+        "identified": 1,
+        "confidence": "90%",
+        "created_at": "2020-01-01 00:00:00.000000",
+        "id": "x",
+    }
+    mock_get_plate_events.return_value = [pe]
+    mock_get_plates.return_value = {"vehicle_brand": "B", "vehicle_model": "M", "vehicle_owner": "O", "number": "NUM"}
+
+    client = server.app.test_client()
+    resp = client.get("/plate-events/evt1")
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert isinstance(data, list)
+    assert data[0]["snapshot"].startswith(f"http://{server.config.server_host}:{server.config.server_port}/plate-events/snapshot/")
+    # enriched fields present from get_plates
+    assert data[0]["vehicle_brand"] == "B"
+    assert data[0]["number"] == "NUM"
+
+
+@patch("modules.api.server.get_event_clip")
+def test_serve_clip_api_delegates_to_service(mock_get_event_clip):
+    server.config = type("C", (), {"server_host": "h", "server_port": 1})()
+    mock_get_event_clip.return_value = "CLIP_SENT"
+    client = server.app.test_client()
+    resp = client.get("/events/clip/e1")
+
+    assert resp.status_code == 200
+    assert b"CLIP_SENT" in resp.data
+    mock_get_event_clip.assert_called_once_with(server.config, "e1")
+
+
+@patch("modules.api.server.get_plate_event_image")
+def test_serve_image_api_delegates_to_service(mock_get_image):
+    mock_get_image.return_value = ("IMG", 200)
+    client = server.app.test_client()
+    resp = client.get("/plate-events/snapshot/pe1")
+
+    # Flask will convert returned tuple into proper response
+    assert resp.status_code == 200
+    assert b"IMG" in resp.data
+    mock_get_image.assert_called_once_with(server.config, "pe1")
+
+
+@patch("modules.api.server.create_plate")
+def test_create_plate_api_calls_service_and_returns_json(mock_create_plate):
+    server.config = type("C", (), {})()
+    mock_create_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    form = {
+        "vehicle_brand": "B",
+        "vehicle_model": "M",
+        "vehicle_owner": "O",
+        "number": "NUM",
+        "enabled": "0",
+        "access_level": "admin",
+    }
+    resp = client.post("/plates", data=form)
+    assert resp.status_code == 200
+    assert resp.get_json() == {"plate_id": "p1"}
+    mock_create_plate.assert_called_once()
+    # first two args are config and brand/model/owner/number
+    called_args = mock_create_plate.call_args[0]
+    assert called_args[1] == "B"
+    assert called_args[4] == "NUM"
+
+
+@patch("modules.api.server.update_plate")
+def test_update_plate_api_calls_update(mock_update_plate):
+    server.config = type("C", (), {})()
+    mock_update_plate.return_value = {"plate_id": "p2"}
+    client = server.app.test_client()
+    data = {
+        "vehicle_brand": "B2",
+        "vehicle_model": "M2",
+        "vehicle_owner": "O2",
+        "number": "NUM2",
+        "enabled": "1",
+        "access_level": "user",
+    }
+    resp = client.put("/plates/p2", data=data)
+    assert resp.status_code == 200
+    assert resp.get_json() == {"plate_id": "p2"}
+    mock_update_plate.assert_called_once()
+    called_args, called_kwargs = mock_update_plate.call_args
+    assert called_args[1] == "p2"
+    assert "vehicle_brand" in called_kwargs
+
+
+@patch("modules.api.server.get_plates")
+def test_get_plates_api_returns_sorted_list(mock_get_plates):
+    # create two plates with different last_seen_at
+    p1 = {"last_seen_at": "2020-01-02 00:00:00.000000"}
+    p2 = {"last_seen_at": "2020-01-01 00:00:00.000000"}
+    mock_get_plates.return_value = [p2, p1]
+    client = server.app.test_client()
+    resp = client.get("/plates")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data[0]["last_seen_at"] == p1["last_seen_at"]
+
+
+@patch("modules.api.server.delete_plate")
+def test_delete_plates_api_returns_confirmation(mock_delete):
+    mock_delete.return_value = None
+    client = server.app.test_client()
+    resp = client.delete("/plates/p42")
+    assert resp.status_code == 200
+    assert resp.get_json() == "Plate p42 deleted successfully."
+    mock_delete.assert_called_once_with(server.config, "p42")
+
+
+def test_get_plate_api_route_is_misconfigured_returns_500():
+    # Current implementation defines get_plate_api(plate_id) but route has no param - expect server error
+    # Ensure exceptions are handled by the app and a 500 status is returned
+    # Force non-testing mode so exceptions are not propagated
+    server.app.testing = False
+    client = server.app.test_client()
+    resp = client.get("/plate")
+    assert resp.status_code == 500
+
+
+@patch("modules.api.server.process_uploaded_video")
+def test_upload_test_video_processes_file(mock_process):
+    server.config = type("C", (), {})()
+    mock_process.return_value = {"event_id": "test-upload-1", "plates": [], "processed_frames": 10}
+    client = server.app.test_client()
+
+    resp = client.post("/test-video", data={"video": (io.BytesIO(b"fake-video-bytes"), "clip.mp4")})
+
+    assert resp.status_code == 200
+    assert resp.get_json()["event_id"] == "test-upload-1"
+    args, kwargs = mock_process.call_args
+    assert args[0] is server.config
+    assert args[1].endswith(".mp4")
+    assert kwargs["debug_ocr"] is True
+
+
+def test_upload_test_video_without_file_returns_400():
+    server.config = type("C", (), {})()
+    client = server.app.test_client()
+
+    resp = client.post("/test-video", data={})
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+
+
+def test_upload_test_video_disallowed_extension_returns_400():
+    server.config = type("C", (), {})()
+    client = server.app.test_client()
+
+    resp = client.post("/test-video", data={"video": (io.BytesIO(b"x"), "clip.txt")})
+
+    assert resp.status_code == 400
+    assert "Unsupported video format" in resp.get_json()["error"]
+
+
+@patch("modules.api.server.process_uploaded_video")
+def test_upload_test_video_processing_failure_returns_500(mock_process):
+    server.config = type("C", (), {})()
+    mock_process.side_effect = RuntimeError("bad video")
+    client = server.app.test_client()
+
+    resp = client.post("/test-video", data={"video": (io.BytesIO(b"fake"), "clip.mp4")})
+
+    assert resp.status_code == 500
+    assert "bad video" in resp.get_json()["error"]
+
+
+@patch("modules.api.server.get_recent_logs")
+def test_get_logs_api_returns_lines(mock_logs):
+    server.config = type("C", (), {})()
+    mock_logs.return_value = ["2026-11-16 [INFO] modules.x: hi", "2026-11-16 [ERROR] modules.y: boom"]
+    client = server.app.test_client()
+
+    resp = client.get("/logs?lines=100")
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert len(data["lines"]) == 2
+    mock_logs.assert_called_once_with(100)
+
+
+@patch("modules.api.server.get_recent_logs")
+def test_get_logs_api_filters_by_level(mock_logs):
+    server.config = type("C", (), {})()
+    mock_logs.return_value = [
+        "2026-11-16 [INFO] modules.x: hi",
+        "2026-11-16 [ERROR] modules.y: boom",
+    ]
+    client = server.app.test_client()
+
+    resp = client.get("/logs?lines=100&level=error")
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["lines"] == ["2026-11-16 [ERROR] modules.y: boom"]
+
+
+@patch("modules.api.server.get_recent_logs")
+def test_get_logs_api_caps_lines_at_2000(mock_logs):
+    server.config = type("C", (), {})()
+    mock_logs.return_value = []
+    client = server.app.test_client()
+
+    resp = client.get("/logs?lines=99999")
+
+    assert resp.status_code == 200
+    mock_logs.assert_called_once_with(2000)
+
+
+@patch("modules.api.server.process_uploaded_video")
+def test_rerun_test_video_copies_clip_and_overrides(mock_process):
+    import tempfile as _tempfile
+    server.config = type("C", (), {"clips_path": _tempfile.mkdtemp(), "test_stream_dir": ""})()
+    clip = os.path.join(server.config.clips_path, "test-upload-1.mp4")
+    with open(clip, "wb") as f:
+        f.write(b"clip")
+    mock_process.return_value = {"event_id": "test-upload-2", "timings": {}}
+
+    client = server.app.test_client()
+    resp = client.post("/test-video/rerun", json={"event_id": "test-upload-1", "frame_skip": 5, "resize_factor": 0.5})
+
+    assert resp.status_code == 200
+    assert resp.get_json()["event_id"] == "test-upload-2"
+    args, kwargs = mock_process.call_args
+    assert kwargs["frame_skip_override"] == 5
+    assert kwargs["resize_factor_override"] == 0.5
+    # the original clip is untouched (copied, not moved)
+    assert os.path.exists(clip)
+
+
+@patch("modules.api.server.process_uploaded_video")
+def test_rerun_prefers_original_upload_over_downscaled_clip(mock_process):
+    """Reruns must read test_stream_dir's original (full-res) upload, not the
+    recorder's downscaled clips_path copy — otherwise resolution compounds."""
+    import tempfile as _tempfile
+    clips = _tempfile.mkdtemp()
+    stream = _tempfile.mkdtemp()
+    server.config = type("C", (), {"clips_path": clips, "test_stream_dir": stream})()
+    original = os.path.join(stream, "test-upload-9.mp4")
+    downscaled = os.path.join(clips, "test-upload-9.mp4")
+    with open(original, "wb") as f:
+        f.write(b"ORIGINAL-FULL-RES")
+    with open(downscaled, "wb") as f:
+        f.write(b"small")
+    seen = {}
+
+    def fake_process(cfg, source, **kwargs):
+        with open(source, "rb") as f:
+            seen["source"] = f.read()
+        return {"event_id": "test-upload-10", "timings": {}}
+
+    mock_process.side_effect = fake_process
+
+    client = server.app.test_client()
+    resp = client.post("/test-video/rerun", json={"event_id": "test-upload-9"})
+
+    assert resp.status_code == 200
+    assert seen["source"] == b"ORIGINAL-FULL-RES"
+
+
+@patch("modules.api.server.process_uploaded_video")
+def test_rerun_test_video_always_enables_ocr_overlay(mock_process):
+    import tempfile as _tempfile
+    server.config = type("C", (), {"clips_path": _tempfile.mkdtemp()})()
+    clip = os.path.join(server.config.clips_path, "test-upload-9.mp4")
+    with open(clip, "wb") as f:
+        f.write(b"clip")
+    mock_process.return_value = {"event_id": "test-upload-10", "timings": {}}
+
+    client = server.app.test_client()
+    resp = client.post("/test-video/rerun", json={"event_id": "test-upload-9"})
+
+    assert resp.status_code == 200
+    kwargs = mock_process.call_args.kwargs
+    assert kwargs["debug_ocr"] is True
+
+
+def test_rerun_test_video_rejects_bad_event_id():
+    server.config = type("C", (), {})()
+    client = server.app.test_client()
+
+    resp = client.post("/test-video/rerun", json={"event_id": "not-a-test"})
+
+    assert resp.status_code == 400
+    assert "Invalid event id" in resp.get_json()["error"]
+
+
+@patch("modules.api.server.save_yaml_config")
+def test_config_to_dict_covers_all_fields(mock_save):
+    from modules.configuration.settings import config_to_dict, Config, Camera, FastAlprConfig
+
+    cfg = Config(
+        direction="entering",
+        fuzzy_match=0.92,
+        frigate_url="http://frigate:5000",
+        mqtt_server="mqtt.local",
+        mqtt_port=1884,
+        mqtt_username="user",
+        mqtt_password="pass",
+        server_host="0.0.0.0",
+        server_port=5556,
+        db_path="/data/platebook.db",
+        log_file_path="/logs/app.log",
+        snapshots_path="/data/snapshots",
+        clips_path="/data/clips",
+        gifs_path="/data/gifs",
+        test_stream_dir="/data/test_stream",
+        date_format="%Y-%m-%d_%H-%M-%S",
+        table="plates",
+        manufacturer="Makhadoni",
+        frigate_mqtt_topic="frigate",
+        discovery_topic="homeassistant",
+        days_to_keep_media=30,
+        binary_sensor_reset_in_sec=10,
+        detection_timeout_in_sec=120,
+        schedular_interval_in_minutes=60,
+        detection_resize_factor=0.5,
+        frame_skip=5,
+        events_table_name="events",
+        plate_events_table_name="plate_events",
+        plates_table_name="plates",
+        log_timings=True,
+        logger_level="DEBUG",
+        objects=["car", "motorcycle"],
+        fast_alpr=FastAlprConfig(
+            plate_detector_model="yolo-v9-t-640-license-plate-end2end",
+            ocr_model="cct-s-v1-global-model",
+        ),
+        cameras=[
+            Camera(
+                name="test",
+                rtsp_url="rtsp://cam.local/stream",
+                video_file_name="car_port-1.mp4",
+                enabled=True,
+                zones=["driveway", "gate"],
+                trigger_zones=["driveway_entrance"],
+                first_zone="driveway_first",
+                last_zone="driveway_last",
+            )
+        ],
+    )
+
+    data = config_to_dict(cfg)
+    pr = data["plate_recogniser"]
+
+    assert pr["direction"] == "entering"
+    assert pr["fuzzy_match"] == 0.92
+    assert pr["frigate_url"] == "http://frigate:5000"
+    assert pr["mqtt_server"] == "mqtt.local"
+    assert pr["mqtt_port"] == 1884
+    assert pr["mqtt_username"] == "user"
+    assert pr["mqtt_password"] == "pass"
+    assert pr["server_host"] == "0.0.0.0"
+    assert pr["server_port"] == 5556
+    assert pr["db_path"] == "/data/platebook.db"
+    assert pr["log_file_path"] == "/logs/app.log"
+    assert pr["snapshots_path"] == "/data/snapshots"
+    assert pr["clips_path"] == "/data/clips"
+    assert pr["gifs_path"] == "/data/gifs"
+    assert pr["test_stream_dir"] == "/data/test_stream"
+    assert pr["date_format"] == "%Y-%m-%d_%H-%M-%S"
+    assert pr["table"] == "plates"
+    assert pr["manufacturer"] == "Makhadoni"
+    assert pr["frigate_mqtt_topic"] == "frigate"
+    assert pr["discovery_topic"] == "homeassistant"
+    assert pr["days_to_keep_media"] == 30
+    assert pr["binary_sensor_reset_in_sec"] == 10
+    assert pr["detection_timeout_in_sec"] == 120
+    assert pr["schedular_interval_in_minutes"] == 60
+    assert pr["detection_resize_factor"] == 0.5
+    assert pr["frame_skip"] == 5
+    assert pr["events_table_name"] == "events"
+    assert pr["plate_events_table_name"] == "plate_events"
+    assert pr["plates_table_name"] == "plates"
+    assert pr["log_timings"] is True
+    assert pr["logger_level"] == "DEBUG"
+    assert pr["objects"] == ["car", "motorcycle"]
+    assert pr["fast_alpr"]["plate_detector_model"] == "yolo-v9-t-640-license-plate-end2end"
+    assert pr["fast_alpr"]["ocr_model"] == "cct-s-v1-global-model"
+    assert len(pr["cameras"]) == 1
+    cam = pr["cameras"][0]
+    assert cam["name"] == "test"
+    assert cam["rtsp_url"] == "rtsp://cam.local/stream"
+    assert cam["video_file_name"] == "car_port-1.mp4"
+    assert cam["enabled"] is True
+    assert cam["zones"] == ["driveway", "gate"]
+    assert cam["trigger_zones"] == ["driveway_entrance"]
+    assert cam["first_zone"] == "driveway_first"
+    assert cam["last_zone"] == "driveway_last"
+
+
+@patch("modules.api.server.save_yaml_config")
+def test_apply_config_updates_round_trip_all_fields(mock_save):
+    from modules.configuration.settings import Config, apply_config_updates, Camera, FastAlprConfig
+
+    updates = {
+        "plate_recogniser": {
+            "direction": "exiting",
+            "fuzzy_match": 0.88,
+            "frigate_url": "http://new-frigate:5000",
+            "mqtt_server": "new-mqtt.local",
+            "mqtt_port": 9001,
+            "mqtt_username": "new-user",
+            "mqtt_password": "new-pass",
+            "server_host": "127.0.0.1",
+            "server_port": 9999,
+            "db_path": "/new/data/db.sqlite",
+            "log_file_path": "/new/logs/app.log",
+            "snapshots_path": "/new/snapshots",
+            "clips_path": "/new/clips",
+            "gifs_path": "/new/gifs",
+            "test_stream_dir": "/new/test_stream",
+            "date_format": "%d/%m/%Y %H:%M",
+            "table": "custom_plates",
+            "manufacturer": "New Maker",
+            "frigate_mqtt_topic": "new-frigate",
+            "discovery_topic": "new-homeassistant",
+            "days_to_keep_media": 60,
+            "binary_sensor_reset_in_sec": 20,
+            "detection_timeout_in_sec": 300,
+            "schedular_interval_in_minutes": 120,
+            "detection_resize_factor": 0.75,
+            "frame_skip": 2,
+            "events_table_name": "custom_events",
+            "plate_events_table_name": "custom_plate_events",
+            "plates_table_name": "custom_plates_table",
+            "log_timings": False,
+            "logger_level": "WARNING",
+            "objects": ["bus", "truck"],
+            "fast_alpr": {
+                "plate_detector_model": "new-detector",
+                "ocr_model": "new-ocr",
+            },
+            "cameras": [
+                {
+                    "name": "cam2",
+                    "rtsp_url": "rtsp://cam2.local/stream",
+                    "video_file_name": "video2.mp4",
+                    "enabled": False,
+                    "zones": ["zone-a", "zone-b"],
+                    "trigger_zones": ["zone-c"],
+                    "first_zone": "zone-first",
+                    "last_zone": "zone-last",
+                }
+            ],
+        }
+    }
+
+    cfg = Config()
+    result = apply_config_updates(cfg, updates)
+    pr_updates = updates["plate_recogniser"]
+
+    for key, expected in pr_updates.items():
+        if key == "fast_alpr":
+            assert result.fast_alpr.plate_detector_model == expected["plate_detector_model"]
+            assert result.fast_alpr.ocr_model == expected["ocr_model"]
+        elif key == "cameras":
+            assert len(result.cameras) == 1
+            cam = result.cameras[0]
+            cam_expected = expected[0]
+            for ck, cv in cam_expected.items():
+                assert getattr(cam, ck) == cv, f"camera field {ck} mismatch"
+        else:
+            assert getattr(result, key) == expected, f"field {key} mismatch: {getattr(result, key)!r} != {expected!r}"
+
+
+@patch("modules.api.server.save_yaml_config")
+def test_put_config_api_updates_all_fields(mock_save):
+    from modules.configuration.settings import Config
+
+    cfg = Config()
+    server.config = cfg
+    client = server.app.test_client()
+
+    payload = {
+        "plate_recogniser": {
+            "direction": "entering",
+            "fuzzy_match": 0.9,
+            "frigate_url": "http://api-frigate:5000",
+            "mqtt_server": "api-mqtt.local",
+            "mqtt_port": 1885,
+            "mqtt_username": "api-user",
+            "mqtt_password": "api-pass",
+            "server_host": "0.0.0.0",
+            "server_port": 5557,
+            "db_path": "/api/data/db.sqlite",
+            "log_file_path": "/api/logs/app.log",
+            "snapshots_path": "/api/snapshots",
+            "clips_path": "/api/clips",
+            "gifs_path": "/api/gifs",
+            "test_stream_dir": "/api/test_stream",
+            "date_format": "%Y-%m-%d",
+            "table": "api_plates",
+            "manufacturer": "API Maker",
+            "frigate_mqtt_topic": "api-frigate",
+            "discovery_topic": "api-homeassistant",
+            "days_to_keep_media": 45,
+            "binary_sensor_reset_in_sec": 15,
+            "detection_timeout_in_sec": 200,
+            "schedular_interval_in_minutes": 90,
+            "detection_resize_factor": 0.6,
+            "frame_skip": 3,
+            "events_table_name": "api_events",
+            "plate_events_table_name": "api_plate_events",
+            "plates_table_name": "api_plates_table",
+            "log_timings": True,
+            "logger_level": "INFO",
+            "objects": ["car"],
+            "fast_alpr": {
+                "plate_detector_model": "api-detector",
+                "ocr_model": "api-ocr",
+            },
+            "cameras": [
+                {
+                    "name": "api-cam",
+                    "rtsp_url": "rtsp://api-cam.local/stream",
+                    "video_file_name": "api_video.mp4",
+                    "enabled": True,
+                    "zones": ["api-zone"],
+                    "trigger_zones": ["api-trigger"],
+                    "first_zone": "api-first",
+                    "last_zone": "api-last",
+                }
+            ],
+        }
+    }
+
+    resp = client.put("/config", json=payload)
+    assert resp.status_code == 200
+    data = resp.get_json()
+    pr = data["plate_recogniser"]
+
+    assert pr["direction"] == "entering"
+    assert pr["fuzzy_match"] == 0.9
+    assert pr["frigate_url"] == "http://api-frigate:5000"
+    assert pr["mqtt_server"] == "api-mqtt.local"
+    assert pr["mqtt_port"] == 1885
+    assert pr["mqtt_username"] == "api-user"
+    assert pr["mqtt_password"] == "api-pass"
+    assert pr["server_host"] == "0.0.0.0"
+    assert pr["server_port"] == 5557
+    assert pr["db_path"] == "/api/data/db.sqlite"
+    assert pr["log_file_path"] == "/api/logs/app.log"
+    assert pr["snapshots_path"] == "/api/snapshots"
+    assert pr["clips_path"] == "/api/clips"
+    assert pr["gifs_path"] == "/api/gifs"
+    assert pr["test_stream_dir"] == "/api/test_stream"
+    assert pr["date_format"] == "%Y-%m-%d"
+    assert pr["table"] == "api_plates"
+    assert pr["manufacturer"] == "API Maker"
+    assert pr["frigate_mqtt_topic"] == "api-frigate"
+    assert pr["discovery_topic"] == "api-homeassistant"
+    assert pr["days_to_keep_media"] == 45
+    assert pr["binary_sensor_reset_in_sec"] == 15
+    assert pr["detection_timeout_in_sec"] == 200
+    assert pr["schedular_interval_in_minutes"] == 90
+    assert pr["detection_resize_factor"] == 0.6
+    assert pr["frame_skip"] == 3
+    assert pr["events_table_name"] == "api_events"
+    assert pr["plate_events_table_name"] == "api_plate_events"
+    assert pr["plates_table_name"] == "api_plates_table"
+    assert pr["log_timings"] is True
+    assert pr["logger_level"] == "INFO"
+    assert pr["objects"] == ["car"]
+    assert pr["fast_alpr"]["plate_detector_model"] == "api-detector"
+    assert pr["fast_alpr"]["ocr_model"] == "api-ocr"
+    assert len(pr["cameras"]) == 1
+    assert pr["cameras"][0]["name"] == "api-cam"
+    assert pr["cameras"][0]["enabled"] is True
+    mock_save.assert_called_once()
+
+
+def test_continuous_mode_config_round_trip():
+    from modules.configuration.settings import Config, apply_config_updates, config_to_dict
+
+    cfg = Config()
+    values = {
+        "detection_mode": "continuous",
+        "continuous_motion_threshold": 750,
+        "continuous_inactivity_sec": 4,
+        "continuous_cooldown_sec": 9,
+        "continuous_max_cameras": 2,
+        "continuous_vehicle_model": "rf-detr-small-512-coco",
+        "continuous_sweep_interval_sec": 45,
+    }
+    cfg = apply_config_updates(cfg, {"plate_recogniser": values})
+    pr = config_to_dict(cfg)["plate_recogniser"]
+    for key, value in values.items():
+        assert pr[key] == value, key
+
+
+def test_restart_route_schedules_execv():
+    with patch("modules.api.server.threading.Timer") as timer_cls:
+        resp = server.app.test_client().post("/restart")
+    assert resp.status_code == 200
+    assert resp.get_json()["status"] == "restarting"
+    timer_cls.assert_called_once()
+    timer_cls.return_value.start.assert_called_once()
+
+
+def test_rerun_rejects_unknown_debug_mode():
+    resp = server.app.test_client().post("/test-video/rerun", json={
+        "event_id": "test-upload-20260101000000", "debug_mode": "nope",
+    })
+    assert resp.status_code == 400
+    assert "debug mode" in resp.get_json()["error"]
+
+
+def test_rerun_car_mode_accepts_vehicle_model():
+    server.config = type("C", (), {
+        "test_stream_dir": "", "clips_path": "/tmp", "snapshots_path": "/tmp",
+    })()
+    with patch("modules.api.server.os.path.exists", return_value=True), \
+         patch("modules.api.server.shutil.copyfile"), \
+         patch("modules.api.server.process_uploaded_video", return_value={"ok": True}) as mock_process:
+        resp = server.app.test_client().post("/test-video/rerun", json={
+            "event_id": "test-upload-20260101000000",
+            "debug_mode": "car",
+            "vehicle_model": "rf-detr-small-512-coco",
+            "detector_model": "yolo-v9-t-640-license-plate-end2end",
+        })
+    assert resp.status_code == 200
+    kwargs = mock_process.call_args.kwargs
+    assert kwargs["vehicle_model_override"] == "rf-detr-small-512-coco"
+    assert kwargs["debug_mode"] == "car"
+
+
+def test_status_route_returns_detection_status():
+    from modules.status.detection import set_detection_status
+    set_detection_status("continuous", True, "car detection running")
+    resp = server.app.test_client().get("/status")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["mode"] == "continuous"
+    assert data["running"] is True
+    assert data["status"] == "car detection running"

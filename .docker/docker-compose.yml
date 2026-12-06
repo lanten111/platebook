@@ -1,0 +1,13 @@
+services:
+  platebook:
+    image: ghcr.io/lanten111/platebook:latest
+    container_name: platebook
+    ports:
+      - "5556:5556"
+    volumes:
+      - /docker/platebook/config:/config
+      - plate_models:/root/.cache
+    restart: unless-stopped
+volumes:
+  plate_models:
+networks: {}

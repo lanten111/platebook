@@ -1,0 +1,11 @@
+.git
+.idea
+.opencode
+.pytest_cache
+__pycache__/
+*.py[cod]
+*.log
+*.db
+*.mp4
+*.webm
+config/

@@ -1,0 +1,96 @@
+import logging
+import os
+import threading
+
+from platebook.video.helpers import delete_old_entries, clean_media_files
+from platebook.logger import setup_logger
+from platebook.queries.queries import select_from_table
+from platebook.schemas.plate_schema import (
+    setup_plate_events_db,
+    setup_events_db,
+    setup_plates_db,
+)
+from fast_alpr import ALPR
+
+from modules.configuration.settings import Config
+from modules.services.event_service import finish_stale_events
+
+
+logger = setup_logger(__name__)
+
+
+def add_scheduler(config):
+    def cleaner():
+        from platebook.metrics.store import prune_metrics
+
+        prune_metrics(config, getattr(config, "days_to_keep_media", None))
+        finish_stale_events(config)
+        events = select_from_table(config, table=config.events_table_name, return_list=True)
+        if events:
+            delete_old_entries(
+                config,
+                events,
+                config.clips_path,
+                "mp4",
+                "event_id",
+                config.events_table_name,
+            )
+        plate_events = select_from_table(config, table=config.plate_events_table_name, return_list=True)
+        if plate_events:
+            delete_old_entries(
+                config,
+                plate_events,
+                config.snapshots_path,
+                "jpg",
+                "plate_event_id",
+                config.plate_events_table_name,
+            )
+        # sweep ALL media (raw clips, converted/pre-overlay clips, annotated
+        # replays, overlay tracks, original uploads, snapshots) for aged and
+        # orphaned rows
+        overlays_dir = os.path.join(config.clips_path, "overlays")
+        clean_media_files(
+            config, events, "event_id",
+            [config.clips_path, overlays_dir, getattr(config, "test_stream_dir", "")],
+        )
+        clean_media_files(
+            config, plate_events, "plate_event_id",
+            [config.snapshots_path],
+        )
+        threading.Timer(config.schedular_interval_in_minutes * 60, cleaner).start()
+
+    cleaner()
+    logger.info("Scheduler started")
+
+
+def get_alpr(config: Config):
+    plate_detector_model = config.fast_alpr.plate_detector_model
+    ocr_model = config.fast_alpr.ocr_model
+
+    logging.getLogger("open_image_models.detection.core.yolo_v9.inference").setLevel(logging.CRITICAL)
+    logging.getLogger("open_image_models.detection.pipeline.license_plate").setLevel(logging.CRITICAL)
+    logging.getLogger("open_image_models").setLevel(logging.CRITICAL)
+
+    from platebook.runtime.alpr_timing import instrument_alpr
+    from platebook.runtime.onnx import build_sess_options
+
+    alpr = ALPR(
+        detector_model=plate_detector_model,
+        ocr_model=ocr_model,
+        ocr_device="cpu",
+        detector_sess_options=build_sess_options(),
+        ocr_sess_options=build_sess_options(),
+    )
+    return instrument_alpr(alpr)
+
+
+def setup_db(config: Config):
+    setup_events_db(config)
+    setup_plate_events_db(config)
+    setup_plates_db(config)
+
+
+def setup_dir(config: Config):
+    os.makedirs(config.snapshots_path, exist_ok=True)
+    os.makedirs(config.clips_path, exist_ok=True)
+    os.makedirs(config.test_stream_dir, exist_ok=True)

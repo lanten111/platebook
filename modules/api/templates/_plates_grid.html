@@ -1,0 +1,33 @@
+{% if not plates %}
+<p class="empty">No registered plates yet. Click "Register New Plate" to add one.</p>
+{% else %}
+<div class="plates-grid">
+    {% for plate in plates %}
+    <div class="plate-card">
+        <div class="plate-card-head">
+            <div>
+                <div style="margin-bottom:6px;"><span class="plate-chip" style="font-size:15px;">{{ plate.number or 'N/A' }}</span></div>
+                <div class="plate-id">ID: {{ plate.plate_id or 'N/A' }} · Last seen: {{ plate.last_seen_at or 'N/A' }}</div>
+                <div style="margin-top:5px;">
+                    <span class="badge {{ 'badge-green' if plate.enabled else 'badge-red' }}">{{ '✓ Enabled' if plate.enabled else '✗ Disabled' }}</span>
+                </div>
+            </div>
+            <label class="toggle">
+                <input type="checkbox" {{ 'checked' if plate.enabled else '' }}
+                       @change="$store.ui.togglePlate('{{ plate.plate_id }}', $event.target.checked)">
+                <span class="toggle-slider"></span>
+            </label>
+        </div>
+        <div class="kv-rows">
+            <div class="kv-row"><span class="kv-key">Owner</span><span class="kv-val">{{ plate.vehicle_owner or 'N/A' }}</span></div>
+            <div class="kv-row"><span class="kv-key">Brand</span><span class="kv-val">{{ plate.vehicle_brand or 'N/A' }}</span></div>
+            <div class="kv-row"><span class="kv-key">Model</span><span class="kv-val">{{ plate.vehicle_model or 'N/A' }}</span></div>
+        </div>
+        <div class="card-actions">
+            <button class="btn btn-primary btn-sm" @click='$store.ui.openModal("edit", {{ plate|tojson }})'>Edit</button>
+            <button class="btn btn-danger btn-sm" @click="$store.ui.deletePlate('{{ plate.plate_id }}')">Delete</button>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
