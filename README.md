@@ -13,7 +13,7 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 ## Modes
 
 - **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
-- **Continuous mode**: watches RTSP cameras directly, gated by motion and a vehicle detector. No Frigate required. Configure `continuous_*` settings in Settings.
+- **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings. If you run Frigate, prefer Frigate mode.
 
 > **Warning:** Continuous mode keeps decoding your cameras and runs the vehicle detector, which uses a noticeable amount of CPU — especially with more than one camera. It is best used with **one camera** on a **low-resolution stream** (for example a substream at 720p or lower). If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
 
