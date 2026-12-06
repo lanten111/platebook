@@ -8,14 +8,60 @@ Version: **1.0.0**
 
 I wrote this for myself first. I wanted plate recognition that worked reliably with my setup, but Frigate's plate recognition did not work well for me. So I started with a small Python script to process my own camera feeds, and it gradually turned into this. I am putting it out there in case anyone else finds a use for it.
 
-> **Warning:** This project is **not meant to be exposed to the public internet**. It is intended for **local/LAN use only** — there is no authentication, no HTTPS and no security hardening of any kind. Do not port-forward it or expose it through a reverse proxy to the outside world.
-
 ## Modes
 
 - **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
 - **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings. If you run Frigate, prefer Frigate mode.
 
 > **Warning:** Continuous mode keeps decoding your cameras and runs the vehicle detector, which uses a noticeable amount of CPU — especially with more than one camera. It is best used with **one camera** on a **low-resolution stream** (for example a substream at 720p or lower). If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+
+## Features
+
+### Current
+
+- [x] Frigate mode — subscribe to Frigate events, publish recognised plates to MQTT
+- [x] Continuous mode — watch RTSP cameras directly without Frigate, gated by motion and vehicle detection
+- [x] Registered plates — manage owners, brands and models from the web UI
+- [x] Replay with plate overlays burned onto saved clips
+- [x] Benchmark screen — per-run timing graphs, models and settings snapshots
+- [x] MQTT integration for Home Assistant
+- [x] Retention cleanup for events, plate events, metrics and media
+- [x] Local/LAN web UI — Events, Registered Plates, Settings, Debugging and Logs
+
+### Next up
+
+- [ ] **Security: reject plates held by a person** — require a detected vehicle to overlap the plate box before accepting a read
+- [ ] **Security: reject fake plates** — minimum OCR confidence gate plus plate text validation (charset, length, repeated characters)
+- [ ] Flag duplicate reads across events to detect spoofing attempts
+- [ ] Zone polygons for continuous mode (ROI-based motion and vehicle filtering)
+- [ ] Suspend vehicle detection while plate detection is running, then resume
+- [ ] Optional authentication for the web UI
+
+## Security
+
+> PlateBook is a local/LAN-only tool. There is **no authentication, HTTPS or user management**, so anyone on your network can open the UI, read plate history or trigger runs. Do not expose it to the public internet.
+
+Plate recognition on its own can be spoofed. These are known risks and what the project does (or does not yet) protect against.
+
+### Plate held by a person
+
+A person can physically hold a plate in front of the camera without a vehicle nearby, and PlateBook will happily read it. There is currently **no check** that a detected plate overlaps a real vehicle.
+
+**Mitigation options:**
+- Only trigger automations for **registered plates** — unregistered reads are still logged but never published.
+- Place cameras so plates cannot be presented without a vehicle in frame.
+- Review suspicious events manually before acting on them.
+
+### Fake / spoofed plate
+
+A plate can be copied, printed or displayed on a screen. Current validation is based on OCR confidence and fuzzy matching only, so a convincing fake plate text can still pass.
+
+**Mitigation options:**
+- Tune `fuzzy_match` higher to demand stronger matches.
+- Treat published MQTT events as advisory, not authoritative — confirm physically before opening gates or doors.
+- Review replay footage for each critical event.
+
+Both risks are tracked under **Features → Next up** as planned checks.
 
 ## Credits
 
