@@ -78,6 +78,20 @@ PlateBook stands on the shoulders of these projects:
 
 This is my first Python project and it is still evolving. Feedback and contributions are welcome.
 
+## Project layout
+
+- `main.py` — entrypoint; starts the API, Frigate receiver or continuous watcher depending on `detection_mode`.
+- `modules/api/` — Flask server, templates and static assets for the web UI.
+- `modules/detection/` — the shared plate-recognition pipeline.
+- `modules/continuous/` — RTSP watcher, motion gate and vehicle gate.
+- `modules/frigate/` — Frigate MQTT event handling.
+- `modules/mqtt/` — MQTT receiver (Frigate events) and sender (Home Assistant entities).
+- `modules/services/` — event, plate-event and registered-plate services.
+- `modules/replay/` — overlay burning for saved replays.
+- `modules/benchmark/` — debug clip benchmarking.
+- `platebook/` — shared core: schemas, queries, metrics store, runtime timing/memory helpers and video utilities.
+- `tests/` — pytest suite.
+
 ## How it works
 
 1. Frames are captured from the configured RTSP stream, or from a Frigate event clip.
@@ -120,6 +134,39 @@ The Debugging screen lets you benchmark a clip and inspect what the pipeline act
 - Below the replay, the selected detected plate is shown as a snapshot preview.
 
 Runs are stored in `metrics.db`, so benchmark history survives restarts.
+
+## Events screen
+
+- **Left column**: chronological event list with camera, zone and a plate badge. Filter by all events, events with plates, registered plates or a specific plate.
+- **Middle column**: event details — models used, settings snapshot, event metadata and the detected plates for that event. Clicking a plate selects it.
+- **Right column**: replay video and a snapshot preview of the selected plate.
+- The status badge at the top shows whether detection is currently running.
+
+Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events keep their Frigate event IDs.
+
+## Registered Plates screen
+
+- Shows every registered plate with owner, brand, model and last-seen time.
+- Use **Register New Plate** to add one, **Edit** to change it, or **Delete** to remove it.
+- The toggle enables or disables a plate — only enabled plates are published to MQTT.
+- Fuzzy matching is used when a detection is compared against this list, so small OCR differences can still match a registered plate.
+
+## Live Logs screen
+
+- Streams the application log with colour-coded levels.
+- Filter by `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`.
+- Pause/resume the stream with the toolbar button.
+- The same output is available over HTTP at `/logs`.
+
+## MQTT integration
+
+Results are published as Home Assistant discovery entities under `discovery_topic` (default `homeassistant`):
+
+- **Binary sensors** — `Detected` and `Trigger Zone Reached`; `Detected` auto-resets to off after `binary_sensor_reset_in_sec`.
+- **Sensors** — one per field: detected plate, registered plate, confidence, fuzzy score, camera name, zone/direction metadata, owner, brand, model and timestamps.
+- **Camera** — a snapshot entity (`snapshot`) fed from the saved plate image.
+
+Only results for **enabled registered plates** are published. Test/debug runs never publish, even though they use the real pipeline.
 
 ## Settings reference
 
