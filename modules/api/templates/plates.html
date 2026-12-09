@@ -791,6 +791,12 @@
                                         <div><span class="muted" x-text="key"></span><b x-text="formatDetailValue(key, value)"></b></div>
                                     </template>
                                 </div>
+                                <div class="bench-stats" x-show="$store.ui.eventPlates?.some(p => p.direction)">
+                                    <div>
+                                        <span class="muted">Direction</span>
+                                        <b x-text="(($store.ui.eventPlates || []).find(p => p.direction) || {}).direction || '—'"></b>
+                                    </div>
+                                </div>
                             </div>
                             <div class="section detail-plates">
                                 <h2 class="card-title" style="font-size:13px; margin-bottom:8px;">Detected Plates</h2>
