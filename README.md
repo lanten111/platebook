@@ -338,46 +338,6 @@ docker compose pull
 docker compose up -d
 ```
 
-## Publishing images to GitHub Container Registry
-
-The flow is: **feature branch → pre-release image; merge to `main` → release image**. The version is always read from the project (`modules/version.py`).
-
-### 1. Work on a feature branch
-
-Pushing to any `feature/**` branch publishes a pre-release image (`.github/workflows/docker-prerelease.yml`):
-
-- `ghcr.io/lanten111/platebook:<version>-<branch>` (for example `1.0.0-branch-name`)
-- `ghcr.io/lanten111/platebook:prerelease`
-
-It never touches `:latest`, so stable users are unaffected.
-
-### 2. Merge to `main` for a release
-
-Merging to `main` triggers the release workflow (`.github/workflows/docker-publish.yml`), which publishes:
-
-- `ghcr.io/lanten111/platebook:<version>` (from `modules/version.py`)
-- `ghcr.io/lanten111/platebook:latest`
-
-Before merging, bump the version in `modules/version.py` so the release image is tagged correctly.
-
-Optionally, exact version tags (`v1.0.0`) also trigger the stable workflow and publish `:<version>` + `:latest`.
-
-### Tests
-
-Pushes to `main`, `release/**` branches and pull requests run the test suite and build the image without publishing (`.github/workflows/docker-build.yml`).
-
-### Manual push from the repository root
-
-```sh
-echo "<GITHUB_PAT>" | docker login ghcr.io -u lanten111 --password-stdin
-docker build -f .docker/Dockerfile -t ghcr.io/lanten111/platebook:1.0.0 .
-docker push ghcr.io/lanten111/platebook:1.0.0
-docker tag ghcr.io/lanten111/platebook:1.0.0 ghcr.io/lanten111/platebook:latest
-docker push ghcr.io/lanten111/platebook:latest
-```
-
-The token needs the `write:packages` and `workflow` scopes.
-
 ## Model downloads
 
 By default (`preload_models: true`) the app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. You can disable this in Settings and trigger a manual prefetch with **Download models now**.
