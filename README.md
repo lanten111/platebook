@@ -338,45 +338,6 @@ docker compose pull
 docker compose up -d
 ```
 
-## Publishing images to GitHub Container Registry
-
-The flow is: **changes land on `main` → tag a release → image is published**.
-
-1. Push changes to `main` — tests run and the image is built, but nothing is published (`.github/workflows/docker-build.yml`).
-2. When you are happy with `main`, cut a release tag and push it (`.github/workflows/docker-publish.yml`):
-
-   ```sh
-   git tag -a v1.0.0 -m "PlateBook 1.0.0"
-   git push origin v1.0.0
-   ```
-
-   That publishes both `ghcr.io/lanten111/platebook:1.0.0` and `:latest`. This is the normal release path.
-
-### Pre-release flow
-
-For test builds before a release, tag a pre-release instead (`.github/workflows/docker-prerelease.yml`):
-
-```sh
-git tag -a v1.0.0-rc1 -m "PlateBook 1.0.0-rc1"
-git push origin v1.0.0-rc1
-```
-
-That publishes `ghcr.io/lanten111/platebook:1.0.0-rc1` and `:prerelease` — never `:latest`, so stable users are unaffected. When the code is ready, cut the normal `v1.0.0` tag and the stable image is published.
-
-The workflow can also be triggered manually from the GitHub Actions tab (**Docker pre-release → Run workflow**) with a tag name.
-
-### Manual push from the repository root
-
-```sh
-echo "<GITHUB_PAT>" | docker login ghcr.io -u lanten111 --password-stdin
-docker build -f .docker/Dockerfile -t ghcr.io/lanten111/platebook:1.0.0 .
-docker push ghcr.io/lanten111/platebook:1.0.0
-docker tag ghcr.io/lanten111/platebook:1.0.0 ghcr.io/lanten111/platebook:latest
-docker push ghcr.io/lanten111/platebook:latest
-```
-
-The token needs the `write:packages` and `workflow` scopes.
-
 ## Model downloads
 
 By default (`preload_models: true`) the app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. You can disable this in Settings and trigger a manual prefetch with **Download models now**.
