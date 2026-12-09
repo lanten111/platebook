@@ -340,30 +340,31 @@ docker compose up -d
 
 ## Publishing images to GitHub Container Registry
 
-The flow is: **changes land on `main` → tag a release → image is published**.
+The flow is: **feature branch → pre-release image; merge to `main` → release image**. The version is always read from the project (`modules/version.py`).
 
-1. Push changes to `main` — tests run and the image is built, but nothing is published (`.github/workflows/docker-build.yml`).
-2. When you are happy with `main`, cut a release tag and push it (`.github/workflows/docker-publish.yml`):
+### 1. Work on a feature branch
 
-   ```sh
-   git tag -a v1.0.0 -m "PlateBook 1.0.0"
-   git push origin v1.0.0
-   ```
+Pushing to any `feature/**` branch publishes a pre-release image (`.github/workflows/docker-prerelease.yml`):
 
-   That publishes both `ghcr.io/lanten111/platebook:1.0.0` and `:latest`. This is the normal release path.
+- `ghcr.io/lanten111/platebook:<version>-<branch>` (for example `1.0.0-branch-name`)
+- `ghcr.io/lanten111/platebook:prerelease`
 
-### Pre-release flow
+It never touches `:latest`, so stable users are unaffected.
 
-For test builds before a release, tag a pre-release instead (`.github/workflows/docker-prerelease.yml`):
+### 2. Merge to `main` for a release
 
-```sh
-git tag -a v1.0.0-rc1 -m "PlateBook 1.0.0-rc1"
-git push origin v1.0.0-rc1
-```
+Merging to `main` triggers the release workflow (`.github/workflows/docker-publish.yml`), which publishes:
 
-That publishes `ghcr.io/lanten111/platebook:1.0.0-rc1` and `:prerelease` — never `:latest`, so stable users are unaffected. When the code is ready, cut the normal `v1.0.0` tag and the stable image is published.
+- `ghcr.io/lanten111/platebook:<version>` (from `modules/version.py`)
+- `ghcr.io/lanten111/platebook:latest`
 
-The workflow can also be triggered manually from the GitHub Actions tab (**Docker pre-release → Run workflow**) with a tag name.
+Before merging, bump the version in `modules/version.py` so the release image is tagged correctly.
+
+Optionally, exact version tags (`v1.0.0`) also trigger the stable workflow and publish `:<version>` + `:latest`.
+
+### Tests
+
+Pushes to `main`, `release/**` branches and pull requests run the test suite and build the image without publishing (`.github/workflows/docker-build.yml`).
 
 ### Manual push from the repository root
 
