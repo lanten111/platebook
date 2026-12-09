@@ -168,6 +168,8 @@ body {
 .events-outer .events-replay .media-box { height: min(34%, 360px); min-height: 150px; overflow: hidden; }
 .events-outer .events-replay .media-box > img,
 .events-outer .events-replay .media-box > video { max-height: 100%; object-fit: cover; }
+.events-outer .events-replay .plate-snapshot-box { height: auto; aspect-ratio: 16 / 9; min-height: 0; }
+.events-outer .events-replay .plate-snapshot-box > img { width: 100%; height: 100%; object-fit: contain; }
 .events-outer .events-replay .media-box,
 .events-outer .events-replay > .media-tabs,
 .events-outer .events-replay > div:not(.vehicle-details-wrap) { flex: 0 0 auto; }
