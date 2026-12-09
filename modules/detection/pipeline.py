@@ -105,7 +105,7 @@ def _car_boxes(detections, source_resolution, processing_resolution):
 def _process_stream(config: Config, event_id,  current_camera, camera_name, detected_at, detection_start_time, mqtt_client, stats=None,
                    capture=None, episode_controller=None, initial_frame=None,
                    finalize_event=True, replay_track=None, car_track=None,
-                   car_detections=None, debug_mode=None, vehicle_gate=None):
+                   car_detections=None, debug_mode=None, vehicle_gate=None, entered_zones=None):
     """Run one plate-detection episode.
 
     ``capture`` reuses a caller-owned VideoCapture (continuous mode); otherwise
@@ -124,6 +124,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     of the same model.
     """
     append_timings("event_setup", time.time() - detection_start_time)
+
+    direction = _resolve_direction(current_camera, entered_zones)
+    if direction:
+        logger.debug(f"[{event_id}] travel direction resolved to {direction} from entered zones {entered_zones}")
 
     global plate_found
 
@@ -347,7 +351,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     if collect_reads and frame_matched:
                         stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
-                                                 event,  processing_resolution, processing_resolution, detected_at)
+                                                 event,  processing_resolution, processing_resolution, detected_at,
+                                                 direction=direction, entered_zones=entered_zones)
                     if identified and stop_on_identify:
                         # stop detection, but keep recording a short post-roll
                         # so the clip actually shows the plate
@@ -501,8 +506,29 @@ def process_stream(*args, **kwargs):
         return _process_stream(*args, **kwargs)
 
 
+def _resolve_direction(current_camera, entered_zones):
+    """Derive travel direction from first/last zone against Frigate entered zones.
+
+    Returns ``"entering"``/``"exiting"`` when a matching zone is seen,
+    ``"unknown"`` when first/last zones are configured but none was entered,
+    and ``None`` when direction zones are not configured.
+    """
+    if current_camera is None or not entered_zones:
+        return None
+    first_zone = getattr(current_camera, "first_zone", None)
+    last_zone = getattr(current_camera, "last_zone", None)
+    if not first_zone and not last_zone:
+        return None
+    entered = [z.lower() for z in entered_zones if z]
+    if first_zone and str(first_zone).lower() in entered:
+        return "entering"
+    if last_zone and str(last_zone).lower() in entered:
+        return "exiting"
+    return "unknown"
+
+
 def process_results(config: Config, event_id, results, plates, frame, mqtt_client, camera_name, event,
-                    processing_resolution, original_resolution, detected_at) -> bool:
+                    processing_resolution, original_resolution, detected_at, direction=None, entered_zones=None) -> bool:
     """Store one plate_event per physical plate, keeping the best OCR read.
 
     Similar reads (difflib >= 0.75) are treated as the same plate: the stored
@@ -517,6 +543,7 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
     groups = plate_event_groups.get(event_id)
     if groups is None:
         groups = _load_plate_event_groups(config, event_id)
+    entered_zones_list = list(entered_zones or [])
 
     for result in results:
         detected_plate = result.ocr.text
@@ -570,8 +597,8 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                             detected_plate=detected_plate, matched_plate=matched_plate,
                             fuzzy_score=fuzzy_score, identified=True,
                             is_trigger_zone_reached=False, trigger_zones="",
-                            direction=None,
-                            entered_zones="", detected_at=detected_at,
+                            direction=direction,
+                            entered_zones=entered_zones_list, detected_at=detected_at,
                             identified_at=group["identified_at"], image_path=plate_snapshot_path)
                     else:
                         logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping MQTT message")
@@ -599,6 +626,7 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                     identified=1 if group["identified"] else 0,
                     identified_at=group["identified_at"], detected_at=detected_at,
                     mqtt_message_sent=mqtt_message_sent,
+                    direction=direction,
                 )
             except sqlite3.IntegrityError:
                 # a converged variant chain still collided on the anchor id
@@ -608,6 +636,7 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                     fuzzy_score=group["fuzzy_score"], confidence=f"{group['score'] * 100:.0f}%",
                     identified=1 if group["identified"] else 0, identified_at=group["identified_at"],
                     mqtt_message_sent=mqtt_message_sent or None,
+                    direction=direction,
                 )
         elif better or (eligible and not was_identified):
             update_plate_event(
@@ -615,6 +644,7 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                 fuzzy_score=group["fuzzy_score"], confidence=f"{group['score'] * 100:.0f}%",
                 identified=1 if group["identified"] else 0, identified_at=group["identified_at"],
                 mqtt_message_sent=mqtt_message_sent or None,
+                direction=direction,
             )
 
     return identified_any

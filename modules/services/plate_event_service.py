@@ -77,7 +77,7 @@ def create_plate_event(
         detected_plate,
         fuzzy_score,
         confidence,
-        None,
+        direction,
         identified,
         mqtt_message_sent,
         detected_at,

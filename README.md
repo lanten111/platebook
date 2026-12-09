@@ -221,6 +221,30 @@ Each camera entry supports:
 | `trigger_zones` | Zones that drive a Home Assistant binary sensor. |
 | `first_zone` / `last_zone` | Entry/exit zones used for travel direction. |
 
+### Direction detection
+
+Direction is derived from Frigate's `entered_zones` against the camera's first/last zones:
+
+| Field | Description |
+| --- | --- |
+| `first_zone` | Zone a vehicle enters first (for example `street` when coming from the road). |
+| `last_zone` | Zone a vehicle ends up in (for example `garage`). |
+
+How it resolves:
+
+- `first_zone` seen in the event's entered zones → `entering`
+- `last_zone` seen → `exiting`
+- both zones configured but neither entered → `unknown`
+- neither zone configured → no direction is stored or published
+
+Setup:
+
+1. In Frigate, create the zones you want to use for direction.
+2. In **Settings → Cameras**, set `first_zone` and `last_zone` to those exact zone names (case-sensitive).
+3. The resolved direction is stored on the plate event, shown in **Event Details → Direction**, and published to Home Assistant as a sensor.
+
+Works in Frigate mode. Continuous mode does not have Frigate zone metadata, so it does not populate direction.
+
 ### Retention, logging and server
 
 | Setting | Default | Description |
