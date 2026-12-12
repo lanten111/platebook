@@ -141,10 +141,6 @@
                             <option value="continuous">Continuous RTSP (no Frigate)</option>
                         </select>
                     </div>
-                    <div title="Optional travel-direction label shown with detections.">
-                        <label class="label">Direction label</label>
-                        <input type="text" x-model="cfg.direction" class="input">
-                    </div>
                     <div title="Recommended: 1.0. Reducing resolution makes inference cheaper but adds CPU-heavy resizing work, so it is often slower overall on CPU.">
                         <label class="label">Frame resize <span class="warn">recommended 1.0</span></label>
                         <input type="number" step="0.01" min="0" x-model="cfg.detection_resize_factor" class="input">

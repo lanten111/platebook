@@ -182,3 +182,12 @@ def prune_metrics(config, days):
             conn.execute("DELETE FROM event_metrics WHERE detected_at < ?", (cutoff,))
     except Exception as exc:
         logger.warning(f"Could not prune metrics: {exc}")
+
+
+def delete_event_metrics(config, event_id):
+    """Remove one event's benchmark row."""
+    try:
+        with sqlite3.connect(_db_path(config)) as conn:
+            conn.execute("DELETE FROM event_metrics WHERE event_id = ?", (event_id,))
+    except Exception as exc:
+        logger.warning(f"Could not delete metrics for {event_id}: {exc}")

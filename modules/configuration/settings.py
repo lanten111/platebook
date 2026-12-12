@@ -26,7 +26,6 @@ class FastAlprConfig:
 
 @dataclass
 class Config:
-    direction: Optional[str] = None
     fuzzy_match: Optional[float] = None
     frigate_url: Optional[str] = None
     frigate_host: Optional[str] = "localhost"
@@ -100,7 +99,6 @@ DEFAULT_CONFIG = {
         "server_port": 5556,
         "frigate_mqtt_topic": "frigate",
         "discovery_topic": "homeassistant",
-        "direction": "",
         "fuzzy_match": 0.9,
         "objects": ["car", "motorcycle", "bus"],
         "fast_alpr": {
@@ -235,10 +233,8 @@ def get_yaml_config() -> dict[Any, Any] | Config:
     date_format = "%Y-%m-%d_%H-%M-%S"
     default_objects = ["car", "motorcycle", "bus"]
     table = "plates"
-    direction = None
     # Construct and return Config object
     return Config(
-        direction=direction,
         fuzzy_match=data.get("plate_recogniser", {}).get("fuzzy_match"),
         frigate_host=frigate_host_val,
         frigate_port=frigate_port_val,
@@ -306,7 +302,6 @@ def config_to_dict(config: Config) -> dict:
     """Serialize a Config object into a YAML/JSON-friendly dict."""
     data = {
         "plate_recogniser": {
-            "direction": config.direction,
             "fuzzy_match": config.fuzzy_match,
             "frigate_url": config.frigate_url,
             "frigate_host": config.frigate_host,
@@ -397,7 +392,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
 
     # Simple top-level scalar fields
     simple_fields = {
-        "direction", "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
+        "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
         "mqtt_username", "mqtt_password", "server_host", "server_port", "db_path",
         "log_file_path", "snapshots_path", "clips_path", "gifs_path",
         "test_stream_dir", "date_format", "table", "manufacturer",
@@ -426,7 +421,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
     if pr is not None:
         # Simple scalar fields nested under plate_recogniser
         scalar_fields = {
-            "direction", "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
+            "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
             "mqtt_username", "mqtt_password", "server_host", "server_port",
             "db_path", "log_file_path", "snapshots_path", "clips_path",
             "gifs_path", "test_stream_dir", "date_format", "table",
