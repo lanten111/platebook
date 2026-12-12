@@ -25,7 +25,7 @@ from platebook.metrics.store import (
 from modules.benchmark.video import is_allowed_file, process_uploaded_video
 from modules.model_downloader import download_configured_models
 
-from modules.services.event_service import get_events, get_event_clip
+from modules.services.event_service import get_events, get_event_clip, delete_event
 from modules.services.plate_event_service import (
     get_plate_events_by_event,
     get_plate_event_image,
@@ -295,6 +295,16 @@ def update_plate_api(plate_id):
 def delete_plates_api(plate_id):
     plates = delete_plate(config, plate_id)
     return jsonify(f"Plate {plate_id} deleted successfully.")
+
+
+@app.route("/events/<event_id>", methods=["DELETE"])
+def delete_event_api(event_id):
+    try:
+        delete_event(config, event_id)
+        return jsonify(f"Event {event_id} deleted successfully.")
+    except Exception as e:
+        logger.error(f"Failed to delete event {event_id}: {e}")
+        return jsonify({"error": f"Failed to delete event: {e}"}), 500
 
 
 @app.route("/config", methods=["GET"])

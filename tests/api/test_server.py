@@ -333,7 +333,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
     from modules.configuration.settings import config_to_dict, Config, Camera, FastAlprConfig
 
     cfg = Config(
-        direction="entering",
         fuzzy_match=0.92,
         frigate_url="http://frigate:5000",
         mqtt_server="mqtt.local",
@@ -386,7 +385,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
     data = config_to_dict(cfg)
     pr = data["plate_recogniser"]
 
-    assert pr["direction"] == "entering"
     assert pr["fuzzy_match"] == 0.92
     assert pr["frigate_url"] == "http://frigate:5000"
     assert pr["mqtt_server"] == "mqtt.local"
@@ -438,7 +436,6 @@ def test_apply_config_updates_round_trip_all_fields(mock_save):
 
     updates = {
         "plate_recogniser": {
-            "direction": "exiting",
             "fuzzy_match": 0.88,
             "frigate_url": "http://new-frigate:5000",
             "mqtt_server": "new-mqtt.local",
@@ -517,7 +514,6 @@ def test_put_config_api_updates_all_fields(mock_save):
 
     payload = {
         "plate_recogniser": {
-            "direction": "entering",
             "fuzzy_match": 0.9,
             "frigate_url": "http://api-frigate:5000",
             "mqtt_server": "api-mqtt.local",
@@ -573,7 +569,6 @@ def test_put_config_api_updates_all_fields(mock_save):
     data = resp.get_json()
     pr = data["plate_recogniser"]
 
-    assert pr["direction"] == "entering"
     assert pr["fuzzy_match"] == 0.9
     assert pr["frigate_url"] == "http://api-frigate:5000"
     assert pr["mqtt_server"] == "api-mqtt.local"

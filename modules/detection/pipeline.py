@@ -546,7 +546,11 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
     entered_zones_list = list(entered_zones or [])
 
     for result in results:
-        detected_plate = result.ocr.text
+        detected_plate = (result.ocr.text or "").strip()
+        if not detected_plate:
+            # A plate box without OCR text is not a readable plate — storing it
+            # pollutes the list with empty "—" rows.
+            continue
         score = ocr_confidence_value(result.ocr.confidence)
         confidence = f"{score * 100:.0f}%"
         label = f"{detected_plate} ({confidence})"

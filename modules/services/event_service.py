@@ -5,18 +5,70 @@ from datetime import datetime, timedelta
 import requests
 from platebook.logger import setup_logger
 from platebook.queries.queries import (
+    delete_from_table,
     insert_into_table,
     select_from_table,
     update_table,
     update_table_conditional,
     select_from_table_dict,
 )
+from platebook.metrics.store import delete_event_metrics
 from platebook.timing_logger import append_timings
 from flask import send_file, jsonify, request, abort, Response
 
 logger = setup_logger(__name__)
 
 _frigate_token_cache = {"token": None, "ts": 0.0}
+
+
+def delete_event(config, event_id):
+    """Delete one event with its plate events, metrics and media files."""
+    plate_events = select_from_table_dict(
+        config,
+        where=f"event_id='{event_id}'",
+        table=config.plate_events_table_name,
+        return_list=True,
+    ) or []
+
+    # plate rows + their snapshots
+    for pe in plate_events:
+        delete_from_table(
+            config,
+            where="plate_event_id = ?",
+            params=(pe.get("plate_event_id"),),
+            table=config.plate_events_table_name,
+        )
+        snapshot = os.path.join(config.snapshots_path, f"{pe.get('plate_event_id')}.jpg")
+        if os.path.isfile(snapshot):
+            try:
+                os.remove(snapshot)
+            except OSError as e:
+                logger.warning(f"Failed to remove snapshot {snapshot}: {e}")
+
+    # event row itself
+    delete_from_table(
+        config,
+        where="event_id = ?",
+        params=(event_id,),
+        table=config.events_table_name,
+    )
+
+    # metrics row
+    delete_event_metrics(config, event_id)
+
+    # media: clip, overlay track, original test-stream upload
+    for directory in (config.clips_path, os.path.join(config.clips_path, "overlays"),
+                      getattr(config, "test_stream_dir", "") or ""):
+        if not directory or not os.path.isdir(directory):
+            continue
+        for ext in (".mp4", ".webm", ".json", ".jpg", ".mp4.temp", ".temp"):
+            path = os.path.join(directory, f"{event_id}{ext}")
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    logger.warning(f"Failed to remove media {path}: {e}")
+
 
 
 def _get_frigate_token(config, username, password):

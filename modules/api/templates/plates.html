@@ -6,7 +6,7 @@
     <title>PlateBook</title>
     <link rel="icon" type="image/png" href="/static/favicon-64.png">
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v={{ version }}">
     <script src="/static/htmx.min.js"></script>
     <script src="/static/alpine.min.js" defer></script>
     <script>
@@ -360,6 +360,25 @@
                             this.notify('Plate deleted successfully!');
                             htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                         } else this.notify('Failed to delete plate', 'error');
+                    } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
+                },
+                async deleteEvent() {
+                    const ev = this.selected;
+                    if (!ev || !ev.event_id) return;
+                    if (!confirm('Delete event ' + ev.event_id + '?\n\nThis removes the event, its detected plates, benchmark metrics and media files.')) return;
+                    this.showLoader('Deleting event...');
+                    try {
+                        const resp = await fetch('/events/' + encodeURIComponent(ev.event_id), { method: 'DELETE' });
+                        this.hideLoader();
+                        if (resp.ok) {
+                            this.notify('Event deleted successfully!');
+                            this.select('plate', null);
+                            this.selected = null;
+                            this.selectedPlateId = null;
+                            this.selectedPlate = null;
+                            this.eventPlates = [];
+                            await this.refreshEvents();
+                        } else this.notify('Failed to delete event', 'error');
                     } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
                 },
                 testResult: null,
@@ -742,13 +761,16 @@
                     <span id="detectionStatusBadge" class="badge"
                           :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
                           x-text="$store.ui.detectionStatusLabel"></span>
+                    <button class="btn btn-ghost btn-sm" x-show="$store.ui.selectedType === 'event' && $store.ui.selected"
+                            style="margin-left:auto;"
+                            @click="$store.ui.deleteEvent()">Delete Event</button>
                 </div>
                 <div id="eventsCard">
 {% include "_events_card.html" %}
                 </div>
 
                 <template x-if="$store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.metrics">
-                        <div x-data="{ m: $store.ui.selected.metrics.timings, mods: $store.ui.selected.metrics.models || {}, cfg: $store.ui.selected.metrics.settings || {} }" class="bench-card">
+                        <div x-data="{ get m() { return ($store.ui.selected?.metrics || {}).timings || {} }, get mods() { return ($store.ui.selected?.metrics || {}).models || {} }, get cfg() { return ($store.ui.selected?.metrics || {}).settings || {} } }" class="bench-card">
                             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                                 <h2 class="card-title" style="font-size:14px;">Event Details</h2>
                                 <span class="badge"
@@ -768,7 +790,7 @@
                                 <div class="bench-stats">
                                     <div><span class="muted">Plate detector</span><b class="mono" x-text="mods.plate_detector_model || '—'"></b></div>
                                     <div><span class="muted">OCR model</span><b class="mono" x-text="mods.ocr_model || '—'"></b></div>
-                                    <div><span class="muted">Vehicle model</span><b class="mono" x-text="mods.vehicle_model || '—'"></b></div>
+                                    <div x-show="(cfg.detection_mode || '') !== 'frigate'"><span class="muted">Vehicle model</span><b class="mono" x-text="mods.vehicle_model || '—'"></b></div>
                                 </div>
                             </div>
                             <div class="section">
