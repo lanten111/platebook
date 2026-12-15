@@ -55,6 +55,14 @@ class Config:
     default_objects: List = None
     frigate_mqtt_topic: Optional[str] = "frigate"
     discovery_topic: Optional[str] = "homeassistant"
+    destination_type: str = "mqtt"
+    webhook_url: str = ""
+    mqtt_use_frigate: bool = True
+    mqtt_destination_server: str = "localhost"
+    mqtt_destination_port: int = 1883
+    mqtt_destination_username: str = ""
+    mqtt_destination_password: str = ""
+    mqtt_destination_auth_enabled: bool = False
     days_to_keep_media: Optional[int] = None
     binary_sensor_reset_in_sec: Optional[int] = None
     cameras: List[Camera] = field(default_factory=list)
@@ -99,6 +107,14 @@ DEFAULT_CONFIG = {
         "server_port": 5556,
         "frigate_mqtt_topic": "frigate",
         "discovery_topic": "homeassistant",
+        "destination_type": "mqtt",
+        "webhook_url": "",
+        "mqtt_use_frigate": True,
+        "mqtt_destination_server": "localhost",
+        "mqtt_destination_port": 1883,
+        "mqtt_destination_username": "",
+        "mqtt_destination_password": "",
+        "mqtt_destination_auth_enabled": False,
         "fuzzy_match": 0.9,
         "objects": ["car", "motorcycle", "bus"],
         "fast_alpr": {
@@ -147,6 +163,35 @@ def _as_bool(value, default=True) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in ("false", "0", "no", "off", "")
     return bool(value)
+
+
+def _normalize_destination(value, default="mqtt") -> str:
+    destination = str(value or "").strip().lower()
+    return destination if destination in ("mqtt", "webhook") else default
+
+
+def _normalize_port(value, default=1883) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return default
+    return port if 0 < port <= 65535 else default
+
+
+def _normalize_destination_fields(config):
+    config.destination_type = _normalize_destination(getattr(config, "destination_type", None))
+    config.webhook_url = str(getattr(config, "webhook_url", "") or "").strip()
+    config.mqtt_use_frigate = _as_bool(getattr(config, "mqtt_use_frigate", True), True)
+    config.mqtt_destination_server = (
+        str(getattr(config, "mqtt_destination_server", "") or "localhost").strip() or "localhost"
+    )
+    config.mqtt_destination_port = _normalize_port(getattr(config, "mqtt_destination_port", 1883))
+    config.mqtt_destination_username = str(getattr(config, "mqtt_destination_username", "") or "")
+    config.mqtt_destination_password = str(getattr(config, "mqtt_destination_password", "") or "")
+    config.mqtt_destination_auth_enabled = _as_bool(
+        getattr(config, "mqtt_destination_auth_enabled", False), False
+    )
+    return config
 
 
 def create_default_config(config_path: str):
@@ -286,6 +331,29 @@ def get_yaml_config() -> dict[Any, Any] | Config:
             or "frigate"
         ),
         discovery_topic=data.get("plate_recogniser", {}).get("discovery_topic") or "homeassistant",
+        destination_type=_normalize_destination(
+            data.get("plate_recogniser", {}).get("destination_type"), "mqtt"
+        ),
+        webhook_url=str(data.get("plate_recogniser", {}).get("webhook_url") or "").strip(),
+        mqtt_use_frigate=_as_bool(
+            data.get("plate_recogniser", {}).get("mqtt_use_frigate"), True
+        ),
+        mqtt_destination_server=(
+            str(data.get("plate_recogniser", {}).get("mqtt_destination_server") or "localhost").strip()
+            or "localhost"
+        ),
+        mqtt_destination_port=_normalize_port(
+            data.get("plate_recogniser", {}).get("mqtt_destination_port", 1883)
+        ),
+        mqtt_destination_username=str(
+            data.get("plate_recogniser", {}).get("mqtt_destination_username") or ""
+        ),
+        mqtt_destination_password=str(
+            data.get("plate_recogniser", {}).get("mqtt_destination_password") or ""
+        ),
+        mqtt_destination_auth_enabled=_as_bool(
+            data.get("plate_recogniser", {}).get("mqtt_destination_auth_enabled"), False
+        ),
         days_to_keep_media=data.get("plate_recogniser", {}).get("days_to_keep_media"),
         binary_sensor_reset_in_sec=data.get("plate_recogniser", {}).get("binary_sensor_reset_in_sec"),
         cameras=cameras,
@@ -327,6 +395,14 @@ def config_to_dict(config: Config) -> dict:
             "frigate_auth_enabled": config.frigate_auth_enabled,
             "frigate_mqtt_topic": config.frigate_mqtt_topic,
             "discovery_topic": config.discovery_topic,
+            "destination_type": config.destination_type,
+            "webhook_url": config.webhook_url,
+            "mqtt_use_frigate": config.mqtt_use_frigate,
+            "mqtt_destination_server": config.mqtt_destination_server,
+            "mqtt_destination_port": config.mqtt_destination_port,
+            "mqtt_destination_username": config.mqtt_destination_username,
+            "mqtt_destination_password": config.mqtt_destination_password,
+            "mqtt_destination_auth_enabled": config.mqtt_destination_auth_enabled,
             "days_to_keep_media": config.days_to_keep_media,
             "binary_sensor_reset_in_sec": config.binary_sensor_reset_in_sec,
             "detection_timeout_in_sec": config.detection_timeout_in_sec,
@@ -409,6 +485,10 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "plates_table_name", "log_timings", "logger_level",
         "mqtt_auth_enabled", "frigate_auth_enabled",
         "frigate_username", "frigate_password",
+        "destination_type", "webhook_url", "mqtt_use_frigate",
+        "mqtt_destination_server", "mqtt_destination_port",
+        "mqtt_destination_username", "mqtt_destination_password",
+        "mqtt_destination_auth_enabled",
     }
     for field_name in simple_fields:
         if field_name in top_level:
@@ -440,6 +520,10 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "plates_table_name", "log_timings", "logger_level",
             "mqtt_auth_enabled", "frigate_auth_enabled",
             "frigate_username", "frigate_password",
+            "destination_type", "webhook_url", "mqtt_use_frigate",
+            "mqtt_destination_server", "mqtt_destination_port",
+            "mqtt_destination_username", "mqtt_destination_password",
+            "mqtt_destination_auth_enabled",
         }
         for field_name in scalar_fields:
             if field_name in pr:
@@ -482,4 +566,4 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
                     )
                 )
 
-    return config
+    return _normalize_destination_fields(config)

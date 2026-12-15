@@ -40,10 +40,10 @@
                             </div>
                         </div>
                     </template>
-                    <div title="MQTT broker used to publish detections and trigger results (default port 1883)." class="span-2">
+                    <div title="MQTT broker used for Frigate events (and for published results when 'Same MQTT as Frigate' is enabled)." class="span-2">
                         <div class="host-port-row">
                             <div style="flex:1;">
-                                <label class="label">Host</label>
+                                <label class="label">Frigate MQTT Host</label>
                                 <input type="text" x-model="cfg.mqtt_server" class="input mono">
                             </div>
                             <div>
@@ -74,6 +74,80 @@
                         </div>
                     </template>
                 </div>
+            </div>
+        </div>
+
+        <!-- DETECTION DESTINATION -->
+        <div class="card panel" style="margin-bottom:16px;">
+            <div class="card-header"><h2 class="card-title">Detection Destination</h2></div>
+            <div class="card-body">
+                <div class="form-grid">
+                    <div title="Only one destination is active: publish matched enabled plates to MQTT or send them to a webhook.">
+                        <label class="label">Destination</label>
+                        <select x-model="cfg.destination_type" class="input">
+                            <option value="mqtt">MQTT</option>
+                            <option value="webhook">Webhook</option>
+                        </select>
+                    </div>
+                </div>
+                <template x-if="cfg.destination_type === 'webhook'">
+                    <div class="form-grid" style="margin-top:12px;">
+                        <div class="span-2" title="URL that receives a JSON POST for each matched enabled plate.">
+                            <label class="label">Webhook URL</label>
+                            <input type="url" x-model="cfg.webhook_url" class="input mono" placeholder="https://example.com/webhook">
+                        </div>
+                    </div>
+                </template>
+                <template x-if="cfg.destination_type === 'mqtt'">
+                    <div class="form-grid" style="margin-top:12px;">
+                        <div class="toggle-row" style="grid-column: 1 / -1;">
+                            <label class="toggle">
+                                <input type="checkbox" x-model="cfg.mqtt_use_frigate">
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <div title="Reuse the Frigate/main MQTT broker settings above. When off, configure a separate broker for destination results.">
+                                <span class="toggle-state">Same MQTT as Frigate</span>
+                            </div>
+                        </div>
+                        <div title="Base topic for published detection results, e.g. homeassistant.">
+                            <label class="label">Result topic</label>
+                            <input type="text" x-model="cfg.discovery_topic" class="input mono">
+                        </div>
+                        <template x-if="!cfg.mqtt_use_frigate">
+                            <div class="form-grid" style="grid-column: 1 / -1;">
+                                <div title="Broker used only for publishing detection results.">
+                                    <label class="label">Destination MQTT Host</label>
+                                    <input type="text" x-model="cfg.mqtt_destination_server" class="input mono" placeholder="localhost">
+                                </div>
+                                <div>
+                                    <label class="label">Port</label>
+                                    <input type="number" x-model.number="cfg.mqtt_destination_port" class="input" style="width:120px;">
+                                </div>
+                                <div class="toggle-row" style="grid-column: 1 / -1;">
+                                    <label class="toggle">
+                                        <input type="checkbox" x-model="cfg.mqtt_destination_auth_enabled">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                    <div title="Enable only if the destination broker requires a username and password.">
+                                        <span class="toggle-state">Destination MQTT Authentication</span>
+                                    </div>
+                                </div>
+                                <template x-if="cfg.mqtt_destination_auth_enabled">
+                                    <div class="form-grid" style="grid-column: 1 / -1;">
+                                        <div>
+                                            <label class="label">Destination MQTT Username</label>
+                                            <input type="text" x-model="cfg.mqtt_destination_username" class="input" autocomplete="off">
+                                        </div>
+                                        <div>
+                                            <label class="label">Destination MQTT Password</label>
+                                            <input type="password" x-model="cfg.mqtt_destination_password" class="input" autocomplete="new-password">
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </template>
             </div>
         </div>
 
@@ -209,10 +283,6 @@
                     <div title="Topic where Frigate publishes events." x-show="cfg.detection_mode === 'frigate'">
                         <label class="label">Event topic</label>
                         <input type="text" x-model="cfg.frigate_mqtt_topic" class="input mono">
-                    </div>
-                    <div title="Base topic for trigger results, e.g. homeassistant.">
-                        <label class="label">Result topic</label>
-                        <input type="text" x-model="cfg.discovery_topic" class="input mono">
                     </div>
                     <div class="toggle-row" style="grid-column: 1 / -1; align-items:flex-start;">
                         <label class="toggle" style="margin-top:2px;">

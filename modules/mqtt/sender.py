@@ -9,6 +9,93 @@ from platebook.timing_logger import append_timings
 logger = setup_logger(__name__)
 
 
+def _as_bool(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off", "")
+    return bool(value)
+
+
+def build_vehicle_data(
+    frigate_event_id,
+    matched_plate=None,
+    detected_plate=None,
+    fuzzy_score=None,
+    direction=None,
+    identified=None,
+    confidence=None,
+    is_trigger_zone_reached=None,
+    trigger_zones=None,
+    entered_zones=None,
+    image_path=None,
+    detected_at=None,
+    identified_at=None,
+    camera_name=None,
+    message_sent_time=None,
+):
+    """Build the detection payload shared by MQTT and webhook destinations."""
+    return {
+        "trigger_zone_reached": (bool(is_trigger_zone_reached) if is_trigger_zone_reached is not None else None),
+        "identified": bool(identified) if identified is not None else None,
+        "detected": True,
+        "fuzzy_score": fuzzy_score if fuzzy_score is not None else None,
+        "detected_plate": (detected_plate.upper() if detected_plate is not None else None),
+        "vehicle_plate": matched_plate["number"] if matched_plate is not None else None,
+        "entered_zones": ", ".join(entered_zones or []),
+        "trigger_zones": ", ".join(trigger_zones or []),
+        "frigate_event_id": frigate_event_id if frigate_event_id is not None else None,
+        "camera_name": camera_name if camera_name is not None else None,
+        "confidence": confidence if confidence is not None else None,
+        "direction": direction if direction is not None else None,
+        "vehicle_owner": (matched_plate["vehicle_owner"] if matched_plate is not None else None),
+        "vehicle_brand": (matched_plate["vehicle_brand"] if matched_plate is not None else None),
+        "vehicle_model": (matched_plate["vehicle_model"] if matched_plate is not None else None),
+        "identified_at": identified_at if identified_at is not None else None,
+        "detected_at": detected_at if detected_at is not None else None,
+        "message_sent_time": str(message_sent_time if message_sent_time is not None else datetime.now()),
+        "image_path": image_path if image_path is not None else None,
+    }
+
+
+def _get_destination_client(config):
+    """Lazily create a publish-only client for a separate MQTT destination."""
+    existing = getattr(config, "_destination_mqtt_client", None)
+    if existing is not None:
+        return existing
+
+    lock = getattr(config, "_destination_mqtt_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        try:
+            config._destination_mqtt_lock = lock
+        except Exception:
+            pass
+
+    with lock:
+        existing = getattr(config, "_destination_mqtt_client", None)
+        if existing is not None:
+            return existing
+        from modules.mqtt.receiver import create_publisher_client, get_publisher_connection
+
+        settings = get_publisher_connection(config)
+        server = settings.get("server")
+        if not server:
+            logger.error("Destination MQTT broker is not configured")
+            return None
+        client = create_publisher_client(config)
+        client.connect_async(server, int(settings.get("port") or 1883))
+        client.loop_start()
+        try:
+            config._destination_mqtt_client = client
+        except Exception:
+            pass
+        logger.info(
+            f"Destination MQTT publisher started for {server}:{settings.get('port') or 1883}"
+        )
+        return client
+
+
 def send_mqtt_message(
     config,
     frigate_event_id,
@@ -28,33 +115,38 @@ def send_mqtt_message(
     identified_at=None,
 ):
     # test/debug runs process the real pipeline with no MQTT client — never publish
-    if mqtt_client is None:
+    if frigate_event_id is not None and str(frigate_event_id).startswith("test-"):
         logger.info(f"[{frigate_event_id}] test run — MQTT message skipped for plate {detected_plate}")
         return
 
     start_time = time.time()
 
-    vehicle_data = {
-        "trigger_zone_reached": (bool(is_trigger_zone_reached) if is_trigger_zone_reached is not None else None),
-        "identified": bool(identified) if identified is not None else None,
-        "detected": True,
-        "fuzzy_score": fuzzy_score if fuzzy_score is not None else None,
-        "detected_plate": (detected_plate.upper() if detected_plate is not None else None),
-        "vehicle_plate": matched_plate["number"] if matched_plate is not None else None,
-        "entered_zones": ", ".join(entered_zones or []),
-        "trigger_zones": ", ".join(trigger_zones or []),
-        "frigate_event_id": frigate_event_id if frigate_event_id is not None else None,
-        "camera_name": camera_name if camera_name is not None else None,
-        "confidence": confidence if confidence is not None else None,
-        "direction": direction if direction is not None else None,
-        "vehicle_owner": (matched_plate["vehicle_owner"] if matched_plate is not None else None),
-        "vehicle_brand": (matched_plate["vehicle_brand"] if matched_plate is not None else None),
-        "vehicle_model": (matched_plate["vehicle_model"] if matched_plate is not None else None),
-        "identified_at": identified_at if identified_at is not None else None,
-        "detected_at": detected_at if detected_at is not None else None,
-        "message_sent_time": str(datetime.now()),
-        "image_path": image_path if image_path is not None else None
-    }
+    if _as_bool(getattr(config, "mqtt_use_frigate", True), True):
+        client = mqtt_client
+        if client is None:
+            logger.info(f"[{frigate_event_id}] no MQTT client — MQTT message skipped for plate {detected_plate}")
+            return
+    else:
+        client = _get_destination_client(config)
+        if client is None:
+            return
+
+    vehicle_data = build_vehicle_data(
+        frigate_event_id,
+        matched_plate=matched_plate,
+        detected_plate=detected_plate,
+        fuzzy_score=fuzzy_score,
+        direction=direction,
+        identified=identified,
+        confidence=confidence,
+        is_trigger_zone_reached=is_trigger_zone_reached,
+        trigger_zones=trigger_zones,
+        entered_zones=entered_zones,
+        image_path=image_path,
+        detected_at=detected_at,
+        identified_at=identified_at,
+        camera_name=camera_name,
+    )
 
     device_config = {
         # "name": f"{payload.get('camera_name')} Plate Detection",
@@ -87,7 +179,7 @@ def send_mqtt_message(
                     state_topic,
                     payload,
                     value,
-                    mqtt_client,
+                    client,
                 )
         elif key == "image_path":
             if value is not None:
@@ -105,7 +197,7 @@ def send_mqtt_message(
                         "device": device_config,
                         "device_class": "camera",
                     }
-                config.executor.submit(publish_message,config, discovery_topic, state_topic,payload, value, mqtt_client)
+                config.executor.submit(publish_message, config, discovery_topic, state_topic, payload, value, client)
         else:
             if value is not None:
                 discovery_topic = f"{base_topic}/sensor/vehicle_data/{key}/config"
@@ -126,7 +218,7 @@ def send_mqtt_message(
                     state_topic,
                     payload,
                     value,
-                    mqtt_client,
+                    client,
                 )
     config.executor.submit(
         reset_binary_sensor_state_after_delay,
@@ -134,7 +226,7 @@ def send_mqtt_message(
         "detected",
         config.binary_sensor_reset_in_sec,
         False,
-        mqtt_client,
+        client,
     )
     config.executor.submit(
         reset_binary_sensor_state_after_delay,
@@ -142,7 +234,7 @@ def send_mqtt_message(
         "trigger_zone_reached",
         config.binary_sensor_reset_in_sec,
         False,
-        mqtt_client,
+        client,
     )
     append_timings("send_mqtt_message", time.time() - start_time)
     logger.info("mqtt message sent successfully..")

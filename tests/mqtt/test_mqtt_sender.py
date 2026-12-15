@@ -158,3 +158,68 @@ def test_send_mqtt_message_falls_back_to_homeassistant():
 
     topics = [c.args[0] for c in mqtt_client.publish.call_args_list]
     assert any(t.startswith("homeassistant/binary_sensor/") for t in topics), topics
+
+
+def test_send_mqtt_message_uses_custom_destination_broker():
+    class Cfg:
+        pass
+
+    cfg = Cfg()
+    cfg.manufacturer = "PlateBook"
+    cfg.discovery_topic = "homeassistant"
+    cfg.binary_sensor_reset_in_sec = 0
+    cfg.mqtt_use_frigate = False
+    cfg.mqtt_destination_server = "dest.local"
+    cfg.mqtt_destination_port = 1884
+    cfg.mqtt_destination_auth_enabled = False
+    cfg.mqtt_destination_username = ""
+    cfg.mqtt_destination_password = ""
+    cfg.executor = Mock()
+    cfg.executor.submit = lambda fn, *a, **k: fn(*a, **k)
+
+    frigate_client = Mock()
+    dest_client = Mock()
+    with patch("modules.mqtt.receiver.create_publisher_client", return_value=dest_client) as mock_create:
+        sender.send_mqtt_message(
+            cfg, "evt1", frigate_client,
+            matched_plate={"number": "ABC123", "vehicle_owner": "O",
+                           "vehicle_brand": "B", "vehicle_model": "M"},
+            detected_plate="ABC123", identified=True,
+        )
+
+    mock_create.assert_called_once_with(cfg)
+    dest_client.connect_async.assert_called_once_with("dest.local", 1884)
+    dest_client.loop_start.assert_called_once()
+    assert dest_client.publish.called
+    frigate_client.publish.assert_not_called()
+    assert cfg._destination_mqtt_client is dest_client
+
+
+def test_get_publisher_connection_uses_frigate_or_custom_settings():
+    from modules.mqtt.receiver import get_publisher_connection
+
+    shared = type("C", (), {
+        "mqtt_use_frigate": True,
+        "mqtt_server": "frigate.local",
+        "mqtt_port": 1883,
+        "mqtt_auth_enabled": True,
+        "mqtt_username": "u",
+        "mqtt_password": "p",
+        "mqtt_destination_server": "dest.local",
+        "mqtt_destination_port": 1884,
+        "mqtt_destination_auth_enabled": False,
+        "mqtt_destination_username": "du",
+        "mqtt_destination_password": "dp",
+    })()
+    conn = get_publisher_connection(shared)
+    assert conn["server"] == "frigate.local"
+    assert conn["port"] == 1883
+    assert conn["auth_enabled"] is True
+    assert conn["username"] == "u"
+
+    shared.mqtt_use_frigate = False
+    conn = get_publisher_connection(shared)
+    assert conn["server"] == "dest.local"
+    assert conn["port"] == 1884
+    assert conn["auth_enabled"] is False
+    assert conn["username"] == "du"

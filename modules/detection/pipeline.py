@@ -19,7 +19,7 @@ from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
 from platebook.timing_logger import append_timings
 
 from modules.configuration.settings import Config
-from modules.mqtt.sender import send_mqtt_message
+from modules.notifications import send_detection_notification
 from modules.services.event_service import get_event, update_event
 from modules.services.plate_event_service import (
     create_plate_event,
@@ -593,11 +593,11 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                     if matched_plate["enabled"] == 1:
                         plate_identified_store[store_key] = True
                         mqtt_message_sent = 1
-                        logger.debug(f"[{event_id}] Sending MQTT message for matched plate {matched_number} with score {fuzzy_score}")
+                        logger.debug(f"[{event_id}] Sending detection notification for matched plate {matched_number} with score {fuzzy_score}")
                         draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
                         cv2.imwrite(plate_snapshot_path, frame)
                         config.executor.submit(
-                            send_mqtt_message, config, event_id, mqtt_client, camera_name=camera_name,
+                            send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
                             detected_plate=detected_plate, matched_plate=matched_plate,
                             fuzzy_score=fuzzy_score, identified=True,
                             is_trigger_zone_reached=False, trigger_zones="",
@@ -605,9 +605,9 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                             entered_zones=entered_zones_list, detected_at=detected_at,
                             identified_at=group["identified_at"], image_path=plate_snapshot_path)
                     else:
-                        logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping MQTT message")
+                        logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping notification")
                 else:
-                    logger.debug(f"[{event_id}] MQTT message already sent for plate {matched_number}, skipping...")
+                    logger.debug(f"[{event_id}] Notification already sent for plate {matched_number}, skipping...")
             if better or is_new:
                 group["score"] = score
                 group["text"] = detected_plate

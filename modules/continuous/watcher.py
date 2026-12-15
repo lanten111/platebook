@@ -18,7 +18,7 @@ from platebook.logger import setup_logger
 
 from modules.configuration.settings import Config
 from modules.continuous.gates import MotionGate, VehicleGate
-from modules.mqtt.receiver import create_publisher_client
+from modules.mqtt.receiver import create_publisher_client, get_publisher_connection
 from modules.services.event_service import claim_event, create_event, update_event
 from modules.detection.pipeline import (
     plate_event_groups,
@@ -61,7 +61,9 @@ class ContinuousWatcher:
         )
 
     def start(self):
-        threading.Thread(target=self._connect_mqtt, daemon=True, name="mqtt-publisher").start()
+        destination = str(getattr(self.config, "destination_type", "mqtt") or "mqtt").strip().lower()
+        if destination != "webhook":
+            threading.Thread(target=self._connect_mqtt, daemon=True, name="mqtt-publisher").start()
         cameras = [
             cam for cam in (self.config.cameras or [])
             if cam.enabled and cam.rtsp_url
@@ -131,13 +133,16 @@ class ContinuousWatcher:
             self._finish_session(camera_name, session)
 
     def _connect_mqtt(self):
+        connection = get_publisher_connection(self.config)
+        server = connection["server"]
+        port = int(connection["port"] or 1883)
         while not self._stop.is_set():
             client = create_publisher_client(self.config)
             try:
-                client.connect(self.config.mqtt_server, int(self.config.mqtt_port or 1883))
+                client.connect(server, port)
                 client.loop_start()
                 self.mqtt_client = client
-                logger.info(f"Continuous mode MQTT publisher connected to {self.config.mqtt_server}")
+                logger.info(f"Continuous mode MQTT publisher connected to {server}:{port}")
                 return
             except Exception as e:
                 logger.warning(f"Continuous mode MQTT connect failed ({e}), retrying in 10 seconds")

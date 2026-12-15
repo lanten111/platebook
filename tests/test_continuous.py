@@ -167,6 +167,29 @@ def test_start_caps_cameras_and_connects_publisher():
     assert any(getattr(target, "__name__", "") == "_connect_mqtt" for target, _ in started)
 
 
+def test_start_skips_mqtt_connector_for_webhook_destination():
+    config = _config()
+    config.destination_type = "webhook"
+    config.cameras = [Camera(name="c0", rtsp_url="rtsp://cam/0", enabled=True)]
+    watcher = ContinuousWatcher(config)
+
+    started = []
+
+    class FakeThread:
+        def __init__(self, target=None, args=(), **kwargs):
+            self.target = target
+            self.args = args
+
+        def start(self):
+            started.append((self.target, self.args))
+
+    with patch("modules.continuous.watcher.threading.Thread", FakeThread):
+        watcher.start()
+
+    assert not any(getattr(target, "__name__", "") == "_connect_mqtt" for target, _ in started)
+    assert any(target == watcher._watch_camera for target, _ in started)
+
+
 def test_sliding_window_reuses_event_and_skips_after_identify():
     config = _config()
     config.overlay_replays = False

@@ -56,7 +56,7 @@ def test_process_results_persists_and_publishes_direction():
     assert kwargs["direction"] == "entering"
     mock_update.assert_not_called()
 
-    mqtt_call = next(c for c in config.executor.submit.call_args_list
-                     if c.args and getattr(c.args[0], "__name__", "") == "send_mqtt_message")
-    assert mqtt_call.kwargs["direction"] == "entering"
-    assert mqtt_call.kwargs["entered_zones"] == ["driveway"]
+    notify_call = next(c for c in config.executor.submit.call_args_list
+                       if c.args and getattr(c.args[0], "__name__", "") == "send_detection_notification")
+    assert notify_call.kwargs["direction"] == "entering"
+    assert notify_call.kwargs["entered_zones"] == ["driveway"]
