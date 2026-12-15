@@ -105,6 +105,38 @@ def test_create_plate_api_calls_service_and_returns_json(mock_create_plate):
     assert called_args[4] == "NUM"
 
 
+@patch("modules.api.server.create_plate")
+def test_create_plate_api_passes_guest_fields(mock_create_plate):
+    server.config = type("C", (), {})()
+    mock_create_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    resp = client.post("/plates", data={
+        "number": "GUEST9",
+        "is_guest": "1",
+        "expiry_hours": "6",
+    })
+
+    assert resp.status_code == 200
+    kwargs = mock_create_plate.call_args.kwargs
+    assert kwargs["is_guest"] == "1"
+    assert kwargs["guest_expiry_hours"] == "6"
+
+
+@patch("modules.api.server.get_plates")
+@patch("modules.api.server.update_plate")
+def test_update_plate_api_sets_guest_expiry(mock_update_plate, mock_get_plates):
+    server.config = type("C", (), {"guest_plate_expiry_hours": 24})()
+    mock_get_plates.return_value = {"plate_id": "p1", "is_guest": 1, "expires_at": None}
+    mock_update_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    resp = client.put("/plates/p1", data={"is_guest": "1", "expiry_hours": "6"})
+
+    assert resp.status_code == 200
+    kwargs = mock_update_plate.call_args.kwargs
+    assert kwargs["is_guest"] == 1
+    assert kwargs["expires_at"]
+
+
 @patch("modules.api.server.update_plate")
 def test_update_plate_api_calls_update(mock_update_plate):
     server.config = type("C", (), {})()

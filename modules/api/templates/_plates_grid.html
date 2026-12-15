@@ -10,6 +10,7 @@
                 <div class="plate-id">ID: {{ plate.plate_id or 'N/A' }} · Last seen: {{ plate.last_seen_at or 'N/A' }}</div>
                 <div style="margin-top:5px;">
                     <span class="badge {{ 'badge-green' if plate.enabled else 'badge-red' }}">{{ '✓ Enabled' if plate.enabled else '✗ Disabled' }}</span>
+                    {% if plate.is_guest %}<span class="badge badge-amber">Guest</span>{% endif %}
                 </div>
             </div>
             <label class="toggle">
@@ -22,6 +23,9 @@
             <div class="kv-row"><span class="kv-key">Owner</span><span class="kv-val">{{ plate.vehicle_owner or 'N/A' }}</span></div>
             <div class="kv-row"><span class="kv-key">Brand</span><span class="kv-val">{{ plate.vehicle_brand or 'N/A' }}</span></div>
             <div class="kv-row"><span class="kv-key">Model</span><span class="kv-val">{{ plate.vehicle_model or 'N/A' }}</span></div>
+            {% if plate.is_guest %}
+            <div class="kv-row"><span class="kv-key">Expires</span><span class="kv-val">{{ plate.expires_at or 'N/A' }}</span></div>
+            {% endif %}
         </div>
         <div class="card-actions">
             <button class="btn btn-primary btn-sm" @click='$store.ui.openModal("edit", {{ plate|tojson }})'>Edit</button>
