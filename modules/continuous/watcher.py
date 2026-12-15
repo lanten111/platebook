@@ -174,7 +174,7 @@ class ContinuousWatcher:
             if getattr(self.vehicle_gate, "_failed", False):
                 return True
             height, width = frame.shape[:2]
-            return bool(filter_vehicle_detections(detections, polygons, width, height))
+            return bool(filter_vehicle_detections(detections, polygons, width, height, camera))
 
         try:
             capture = initialize_video(self.config, camera)[0]
@@ -258,7 +258,7 @@ class ContinuousWatcher:
                 car_detections = self.vehicle_gate.detect(frame)
                 if polygons:
                     height, width = frame.shape[:2]
-                    car_detections = filter_vehicle_detections(car_detections, polygons, width, height)
+                    car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
                 logger.info(f"[{camera.name}] vehicle confirmed — processing episode {event_id}")
                 try:
                     process_stream(

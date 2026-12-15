@@ -338,6 +338,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     alpr_results = filter_plate_results(
                         alpr_results, camera_polygons,
                         processing_resolution[0], processing_resolution[1],
+                        current_camera,
                     )
                 predict_elapsed = time.perf_counter() - t0
                 t_predict += predict_elapsed

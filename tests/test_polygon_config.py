@@ -28,9 +28,9 @@ def test_apply_config_updates_polygons_and_zone_filter():
                 "first_zone": "entrance",
                 "last_zone": "exit",
                 "polygons": [
-                    {"name": "driveway", "role": "include", "points": [[0.1, 0.5], [0.9, 0.5], [0.9, 0.9]]},
-                    {"name": "bad", "role": "nope", "points": [[0.1, 0.1], [0.2, 0.2]]},
-                    {"name": "outside", "role": "include", "points": [[1.5, 0.1], [0.2, 0.2], [0.3, 0.3]]},
+                    {"name": "driveway", "points": [[0.1, 0.5], [0.9, 0.5], [0.9, 0.9]]},
+                    {"name": "bad", "points": [[0.1, 0.1], [0.2, 0.2]]},
+                    {"name": "outside", "points": [[1.5, 0.1], [0.2, 0.2], [0.3, 0.3]]},
                 ],
             }],
         }
@@ -40,7 +40,7 @@ def test_apply_config_updates_polygons_and_zone_filter():
     assert len(cfg.cameras) == 1
     cam = cfg.cameras[0]
     assert cam.polygons == [
-        {"name": "driveway", "role": "include", "points": [[0.1, 0.5], [0.9, 0.5], [0.9, 0.9]]},
+        {"name": "driveway", "points": [[0.1, 0.5], [0.9, 0.5], [0.9, 0.9]]},
     ]
 
     data = config_to_dict(cfg)["plate_recogniser"]
@@ -50,5 +50,7 @@ def test_apply_config_updates_polygons_and_zone_filter():
 
 def test_normalize_polygons_rejects_bad_values():
     assert _normalize_polygons(None) == []
-    assert _normalize_polygons([{"name": "x", "role": "include", "points": [[0.1, 0.1]]}]) == []
-    assert _normalize_polygons([{"name": "x", "role": "include", "points": [[2, 0.1], [0.2, 0.2], [0.3, 0.3]]}]) == []
+    assert _normalize_polygons([{"name": "x", "points": [[0.1, 0.1]]}]) == []
+    assert _normalize_polygons([{"name": "x", "points": [[2, 0.1], [0.2, 0.2], [0.3, 0.3]]}]) == []
+    # legacy role values are dropped, the zone still validates
+    assert _normalize_polygons([{"name": "x", "role": "include", "points": [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]]}]) == [{"name": "x", "points": [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]]}]

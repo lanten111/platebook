@@ -28,34 +28,70 @@ def point_in_polygon(x, y, polygon):
     return inside
 
 
-def zones_at(x, y, polygons, roles=None):
-    """Return names of zones containing the point, optionally filtered by role."""
+def zones_at(x, y, polygons):
+    """Return names of zones containing the point."""
     names = []
     for zone in _as_list(polygons):
-        role = str(zone.get("role") or "include").strip().lower()
-        if roles is not None and role not in roles:
-            continue
         if point_in_polygon(x, y, zone.get("points") or []):
             names.append(str(zone.get("name") or ""))
     return [name for name in names if name]
 
 
-def zone_flags(x, y, polygons):
-    roles = {}
+def zone_functions(camera):
+    """Map polygon zone names to their function, based on the camera's fields.
+
+    A drawn zone means nothing on its own — where its name is referenced in
+    the camera configuration decides what it does: ``zones`` makes it part of
+    the detection area, ``trigger_zones`` fires the HA binary sensor, and
+    ``first_zone``/``last_zone`` define the entry/exit markers used for travel
+    direction.
+    """
+    functions = {}
+
+    def add(name, role):
+        name = str(name or "").strip().lower()
+        if name:
+            functions.setdefault(name, set()).add(role)
+
+    for name in _as_list(getattr(camera, "zones", None)):
+        add(name, "include")
+    for name in _as_list(getattr(camera, "trigger_zones", None)):
+        add(name, "trigger")
+    add(getattr(camera, "first_zone", None), "first")
+    add(getattr(camera, "last_zone", None), "last")
+    return functions
+
+
+def zone_flags(x, y, polygons, camera=None):
+    """Where the point sits, relative to zones wired up by the camera fields."""
+    functions = zone_functions(camera) if camera is not None else {}
+    included = False
+    has_include = False
+    trigger, first, last = [], [], []
     for zone in _as_list(polygons):
-        role = str(zone.get("role") or "include").strip().lower()
-        roles.setdefault(role, []).append(zone)
+        name = str(zone.get("name") or "").strip()
+        if not name:
+            continue
+        roles = functions.get(name.lower(), set())
+        if "include" in roles:
+            has_include = True
+        if not point_in_polygon(x, y, zone.get("points") or []):
+            continue
+        if "include" in roles:
+            included = True
+        if "trigger" in roles:
+            trigger.append(name)
+        if "first" in roles:
+            first.append(name)
+        if "last" in roles:
+            last.append(name)
     return {
-        "included": any(
-            point_in_polygon(x, y, z.get("points") or []) for z in roles.get("include", [])
-        ),
-        "has_include": bool(roles.get("include")),
-        "excluded": any(
-            point_in_polygon(x, y, z.get("points") or []) for z in roles.get("exclude", [])
-        ),
-        "trigger": zones_at(x, y, roles.get("trigger")),
-        "first": zones_at(x, y, roles.get("first")),
-        "last": zones_at(x, y, roles.get("last")),
+        "included": included,
+        "has_include": has_include,
+        "excluded": False,
+        "trigger": trigger,
+        "first": first,
+        "last": last,
     }
 
 
@@ -94,8 +130,8 @@ def vehicle_anchor(detection, width, height):
     return anchor_from_box(_box_coords(detection), width, height)
 
 
-def _point_allowed(x, y, polygons):
-    flags = zone_flags(x, y, polygons)
+def _point_allowed(x, y, polygons, camera=None):
+    flags = zone_flags(x, y, polygons, camera)
     if flags["excluded"]:
         return False
     if flags["has_include"] and not flags["included"]:
@@ -103,19 +139,19 @@ def _point_allowed(x, y, polygons):
     return True
 
 
-def filter_vehicle_detections(detections, polygons, width, height):
+def filter_vehicle_detections(detections, polygons, width, height, camera=None):
     """Keep only vehicle detections whose anchor is inside the include zones."""
     if not _as_list(polygons):
         return list(detections or [])
     kept = []
     for detection in detections or []:
         anchor = vehicle_anchor(detection, width, height)
-        if anchor is None or _point_allowed(anchor[0], anchor[1], polygons):
+        if anchor is None or _point_allowed(anchor[0], anchor[1], polygons, camera):
             kept.append(detection)
     return kept
 
 
-def filter_plate_results(results, polygons, width, height):
+def filter_plate_results(results, polygons, width, height, camera=None):
     """Keep only plate reads whose box anchor is inside the include zones."""
     if not _as_list(polygons):
         return list(results or [])
@@ -123,7 +159,7 @@ def filter_plate_results(results, polygons, width, height):
     for result in results or []:
         box = _box_coords(getattr(result, "detection", None))
         anchor = anchor_from_box(box, width, height)
-        if anchor is None or _point_allowed(anchor[0], anchor[1], polygons):
+        if anchor is None or _point_allowed(anchor[0], anchor[1], polygons, camera):
             kept.append(result)
     return kept
 
@@ -140,15 +176,9 @@ def update_zone_sequence(sequence, x, y, polygons):
 
 
 def direction_names(camera):
+    """Entry/exit zone names for travel direction, straight from the camera fields."""
     first = str(getattr(camera, "first_zone", None) or "").strip().lower()
     last = str(getattr(camera, "last_zone", None) or "").strip().lower()
-    for zone in _as_list(getattr(camera, "polygons", None)):
-        role = str(zone.get("role") or "").strip().lower()
-        name = str(zone.get("name") or "").strip().lower()
-        if role == "first":
-            first = name
-        elif role == "last":
-            last = name
     return first, last
 
 

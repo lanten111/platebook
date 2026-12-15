@@ -172,11 +172,13 @@ def _as_bool(value, default=True) -> bool:
     return bool(value)
 
 
-POLYGON_ROLES = ("include", "exclude", "trigger", "first", "last")
-
-
 def _normalize_polygons(raw) -> list:
-    """Validate camera polygons: named roles with >=3 normalized points."""
+    """Validate camera polygons: unique names with >=3 normalized points.
+
+    A zone's function is decided by which camera field references its name
+    (``zones``/``trigger_zones``/``first_zone``/``last_zone``), so only the
+    geometry is stored here.
+    """
     if not isinstance(raw, list):
         return []
     result = []
@@ -184,9 +186,6 @@ def _normalize_polygons(raw) -> list:
         if not isinstance(zone, dict):
             continue
         name = str(zone.get("name") or "").strip()
-        role = str(zone.get("role") or "include").strip().lower()
-        if role not in POLYGON_ROLES:
-            role = "include"
         points = []
         for point in zone.get("points") or []:
             try:
@@ -197,7 +196,7 @@ def _normalize_polygons(raw) -> list:
                 points.append([x, y])
         if not name or len(points) < 3:
             continue
-        result.append({"name": name, "role": role, "points": points})
+        result.append({"name": name, "points": points})
     return result
 
 

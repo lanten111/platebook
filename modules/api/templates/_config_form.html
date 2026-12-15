@@ -410,8 +410,8 @@
                                     <input type="text" x-model="cam.zones" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'include')"
-                                            x-text="(cam.polygons || []).some(z => z.role === 'include') ? 'Edit zone' : 'Add zone'"></button>
+                                            @click="openPolygonEditor(i, 'zones')"
+                                            x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
                             <div title="Zones that drive a Home Assistant binary sensor (e.g. a gate).">
@@ -420,8 +420,8 @@
                                     <input type="text" x-model="cam.trigger_zones" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'trigger')"
-                                            x-text="(cam.polygons || []).some(z => z.role === 'trigger') ? 'Edit zone' : 'Add zone'"></button>
+                                            @click="openPolygonEditor(i, 'trigger_zones')"
+                                            x-text="cam.trigger_zones ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
                             <div>
@@ -430,8 +430,8 @@
                                     <input type="text" x-model="cam.first_zone" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'first')"
-                                            x-text="(cam.polygons || []).some(z => z.role === 'first') ? 'Edit zone' : 'Add zone'"></button>
+                                            @click="openPolygonEditor(i, 'first_zone')"
+                                            x-text="cam.first_zone ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
                             <div>
@@ -440,8 +440,8 @@
                                     <input type="text" x-model="cam.last_zone" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'last')"
-                                            x-text="(cam.polygons || []).some(z => z.role === 'last') ? 'Edit zone' : 'Add zone'"></button>
+                                            @click="openPolygonEditor(i, 'last_zone')"
+                                            x-text="cam.last_zone ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
                             <div class="span-2" style="display:flex; justify-content:flex-end;">
@@ -459,12 +459,12 @@
         <template x-if="polygonCameraIndex !== null">
             <div class="modal-overlay" @keydown.escape.window="closePolygonEditor()" @click.self="closePolygonEditor()">
                 <div class="modal polygon-modal"
-                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor())">
-                    <h3 class="modal-title">Polygon Zones — <span x-text="camera.name || 'Camera'"></span></h3>
+                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField)">
+                    <h3 class="modal-title">Zone — <span x-text="camera.name || 'Camera'"></span><span x-show="field" class="muted" x-text="' · ' + field"></span></h3>
                     <div class="polygon-toolbar">
                         <select x-model.number="active" class="input" style="width:auto;">
                             <template x-for="(zone, zi) in zones" :key="zi">
-                                <option :value="zi" x-text="zone.name + ' (' + zone.role + ')'"></option>
+                                <option :value="zi" x-text="zoneLabel(zone)"></option>
                             </template>
                         </select>
                         <button type="button" class="btn btn-success btn-sm" @click="addZone()">Add zone</button>
@@ -475,16 +475,6 @@
                             <div>
                                 <label class="label">Name</label>
                                 <input type="text" x-model="activeZone.name" class="input" style="width:180px;">
-                            </div>
-                            <div>
-                                <label class="label">Role</label>
-                                <select x-model="activeZone.role" class="input" style="width:180px;">
-                                    <option value="include">Include</option>
-                                    <option value="exclude">Exclude</option>
-                                    <option value="trigger">Trigger</option>
-                                    <option value="first">First (entry)</option>
-                                    <option value="last">Last (exit)</option>
-                                </select>
                             </div>
                             <button type="button" class="btn btn-ghost btn-sm" @click="clearPoints()">Clear points</button>
                         </div>

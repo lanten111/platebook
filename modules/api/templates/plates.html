@@ -46,28 +46,14 @@
                     saving: false,
                     openCameras: [],
                     polygonCameraIndex: null,
-                    polygonRole: null,
-                    openPolygonEditor(i, role) {
+                    polygonField: null,
+                    openPolygonEditor(i, field) {
                         this.polygonCameraIndex = i;
-                        this.polygonRole = role || null;
+                        this.polygonField = field || null;
                     },
                     closePolygonEditor() {
-                        if (this.polygonCameraIndex !== null && (this.cfg.detection_mode || '') === 'continuous') {
-                            this.syncZoneFields(this.cfg.cameras[this.polygonCameraIndex]);
-                        }
                         this.polygonCameraIndex = null;
-                        this.polygonRole = null;
-                    },
-                    // keep the zone text fields in step with the drawn polygons
-                    syncZoneFields(cam) {
-                        if (!cam) return;
-                        const names = r => (cam.polygons || []).filter(z => z.role === r).map(z => z.name).filter(Boolean);
-                        const inc = names('include'), trg = names('trigger');
-                        if (inc.length) cam.zones = inc.join(', ');
-                        if (trg.length) cam.trigger_zones = trg.join(', ');
-                        const first = names('first')[0], last = names('last')[0];
-                        if (first !== undefined) cam.first_zone = first;
-                        if (last !== undefined) cam.last_zone = last;
+                        this.polygonField = null;
                     },
                     customObject: '',
                     downloadingModels: false,
@@ -179,16 +165,29 @@
                 };
             };
 
-            window.polygonEditor = function (camera, close, targetRole) {
-                const COLORS = {
-                    include: '#22c55e', exclude: '#ef4444', trigger: '#3b82f6',
-                    first: '#a855f7', last: '#f59e0b',
+            window.polygonEditor = function (camera, close, targetField) {
+                // one polygon per zone; what a zone *does* comes from which
+                // camera field references its name, so the editor only handles
+                // geometry and naming
+                const PALETTE = ['#22c55e', '#3b82f6', '#a855f7', '#f59e0b', '#ef4444', '#06b6d4', '#e879f9'];
+                const DEFAULT_NAMES = {
+                    zones: n => 'Zone ' + n,
+                    trigger_zones: n => n > 1 ? 'Trigger zone ' + n : 'Trigger zone',
+                    first_zone: () => 'First zone',
+                    last_zone: () => 'Last zone',
                 };
-                const ROLE_SUFFIX = { include: 'zone', exclude: 'excluded', trigger: 'trigger', first: 'entry', last: 'exit' };
+                const lower = s => String(s || '').trim().toLowerCase();
                 return {
                     camera,
                     zones: camera.polygons || [],
                     original: JSON.parse(JSON.stringify(camera.polygons || [])),
+                    // per-zone name at open time, to sync renames into the fields
+                    nameAtInit: new Map(),
+                    originalFields: {
+                        zones: camera.zones, trigger_zones: camera.trigger_zones,
+                        first_zone: camera.first_zone, last_zone: camera.last_zone,
+                    },
+                    field: targetField || null,
                     active: 0,
                     dragging: -1,
                     streamError: false,
@@ -199,16 +198,65 @@
                     ctx: null,
                     observer: null,
                     close,
+                    zoneColor(i) { return PALETTE[i % PALETTE.length]; },
+                    fieldNames(field) {
+                        return String(this.camera[field] || '')
+                            .split(',').map(s => s.trim()).filter(Boolean);
+                    },
+                    fieldAdd(field, name) {
+                        if (!field) return;
+                        const names = this.fieldNames(field);
+                        if (!names.some(n => lower(n) === lower(name))) names.push(name);
+                        this.camera[field] = names.join(', ');
+                    },
+                    fieldReplace(oldName, newName) {
+                        ['zones', 'trigger_zones', 'first_zone', 'last_zone'].forEach(field => {
+                            const names = this.fieldNames(field);
+                            const i = names.findIndex(n => lower(n) === lower(oldName));
+                            if (i >= 0) {
+                                if (names.some(n => lower(n) === lower(newName))) names.splice(i, 1);
+                                else names[i] = newName;
+                                this.camera[field] = names.join(', ');
+                            }
+                        });
+                    },
+                    fieldRemove(name) {
+                        ['zones', 'trigger_zones', 'first_zone', 'last_zone'].forEach(field => {
+                            const names = this.fieldNames(field);
+                            const i = names.findIndex(n => lower(n) === lower(name));
+                            if (i >= 0) {
+                                names.splice(i, 1);
+                                this.camera[field] = names.join(', ');
+                            }
+                        });
+                    },
+                    zoneLabel(zone) {
+                        const parts = [];
+                        if (this.fieldNames('zones').some(n => lower(n) === lower(zone.name))) parts.push('detection');
+                        if (this.fieldNames('trigger_zones').some(n => lower(n) === lower(zone.name))) parts.push('trigger');
+                        if (this.fieldNames('first_zone').some(n => lower(n) === lower(zone.name))) parts.push('entry');
+                        if (this.fieldNames('last_zone').some(n => lower(n) === lower(zone.name))) parts.push('exit');
+                        return parts.length ? zone.name + ' · ' + parts.join('/') : zone.name;
+                    },
                     init() {
                         this.camera.polygons = this.zones;
-                        if (targetRole) {
-                            const idx = this.zones.findIndex(z => z.role === targetRole);
-                            if (idx >= 0) {
-                                this.active = idx;
+                        this.zones.forEach(z => this.nameAtInit.set(z, z.name));
+                        if (this.field) {
+                            const wanted = this.fieldNames(this.field)[0];
+                            if (wanted) {
+                                const idx = this.zones.findIndex(z => lower(z.name) === lower(wanted));
+                                if (idx >= 0) this.active = idx;
+                                else {
+                                    this.zones.push({ name: wanted, points: [] });
+                                    this.nameAtInit.set(this.zones[this.zones.length - 1], wanted);
+                                    this.active = this.zones.length - 1;
+                                }
                             } else {
-                                const name = ((camera.name || 'camera') + '-' + (ROLE_SUFFIX[targetRole] || targetRole));
-                                this.zones.push({ name, role: targetRole, points: [] });
+                                const name = this.nextName();
+                                this.zones.push({ name, points: [] });
+                                this.nameAtInit.set(this.zones[this.zones.length - 1], name);
                                 this.active = this.zones.length - 1;
+                                this.fieldAdd(this.field, name);
                             }
                         }
                         this.$nextTick(() => {
@@ -236,9 +284,19 @@
                         if (this.observer) this.observer.disconnect();
                     },
                     get activeZone() { return this.zones[this.active] || null; },
+                    nextName() {
+                        const make = (DEFAULT_NAMES[this.field] || DEFAULT_NAMES.zones);
+                        let name, n = 1;
+                        do { name = make(n); n++; }
+                        while (this.zones.some(z => lower(z.name) === lower(name))
+                               || this.fieldNames('zones').some(s => lower(s) === lower(name)));
+                        return name;
+                    },
                     addZone() {
-                        const name = 'Zone ' + (this.zones.length + 1);
-                        this.zones.push({ name, role: 'include', points: [] });
+                        const name = this.nextName();
+                        this.zones.push({ name, points: [] });
+                        this.nameAtInit.set(this.zones[this.zones.length - 1], name);
+                        this.fieldAdd(this.field || 'zones', name);
                         this.active = this.zones.length - 1;
                         this.redraw();
                     },
@@ -304,11 +362,19 @@
                     finish() {
                         this.zones = this.zones.filter(z => (z.points || []).length >= 3);
                         this.camera.polygons = this.zones;
+                        // renames: keep the text fields pointing at the zone
+                        const kept = new Set(this.zones);
+                        this.nameAtInit.forEach((origName, zone) => {
+                            if (!kept.has(zone)) { this.fieldRemove(origName); return; }
+                            if (zone.name && zone.name !== origName) this.fieldReplace(origName, zone.name);
+                            if (!zone.name) this.fieldRemove(origName);
+                        });
                         this.destroy();
                         this.close();
                     },
                     cancel() {
                         this.camera.polygons = this.original;
+                        Object.assign(this.camera, this.originalFields);
                         this.destroy();
                         this.close();
                     },
@@ -324,7 +390,7 @@
                         this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                         this.ctx.clearRect(0, 0, rect.width, rect.height);
                         this.zones.forEach((zone, i) => {
-                            const color = COLORS[zone.role] || '#22c55e';
+                            const color = this.zoneColor(i);
                             const pts = zone.points || [];
                             if (pts.length < 2) return;
                             this.ctx.beginPath();
