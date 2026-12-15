@@ -44,8 +44,29 @@
                     saving: false,
                     openCameras: [],
                     polygonCameraIndex: null,
-                    openPolygonEditor(i) { this.polygonCameraIndex = i; },
-                    closePolygonEditor() { this.polygonCameraIndex = null; },
+                    polygonRole: null,
+                    openPolygonEditor(i, role) {
+                        this.polygonCameraIndex = i;
+                        this.polygonRole = role || null;
+                    },
+                    closePolygonEditor() {
+                        if (this.polygonCameraIndex !== null && (this.cfg.detection_mode || '') === 'continuous') {
+                            this.syncZoneFields(this.cfg.cameras[this.polygonCameraIndex]);
+                        }
+                        this.polygonCameraIndex = null;
+                        this.polygonRole = null;
+                    },
+                    // keep the zone text fields in step with the drawn polygons
+                    syncZoneFields(cam) {
+                        if (!cam) return;
+                        const names = r => (cam.polygons || []).filter(z => z.role === r).map(z => z.name).filter(Boolean);
+                        const inc = names('include'), trg = names('trigger');
+                        if (inc.length) cam.zones = inc.join(', ');
+                        if (trg.length) cam.trigger_zones = trg.join(', ');
+                        const first = names('first')[0], last = names('last')[0];
+                        if (first !== undefined) cam.first_zone = first;
+                        if (last !== undefined) cam.last_zone = last;
+                    },
                     customObject: '',
                     downloadingModels: false,
                     modelDownloadStatus: '',
@@ -156,11 +177,12 @@
                 };
             };
 
-            window.polygonEditor = function (camera, close) {
+            window.polygonEditor = function (camera, close, targetRole) {
                 const COLORS = {
                     include: '#22c55e', exclude: '#ef4444', trigger: '#3b82f6',
                     first: '#a855f7', last: '#f59e0b',
                 };
+                const ROLE_SUFFIX = { include: 'zone', exclude: 'excluded', trigger: 'trigger', first: 'entry', last: 'exit' };
                 return {
                     camera,
                     zones: camera.polygons || [],
@@ -177,6 +199,16 @@
                     close,
                     init() {
                         this.camera.polygons = this.zones;
+                        if (targetRole) {
+                            const idx = this.zones.findIndex(z => z.role === targetRole);
+                            if (idx >= 0) {
+                                this.active = idx;
+                            } else {
+                                const name = ((camera.name || 'camera') + '-' + (ROLE_SUFFIX[targetRole] || targetRole));
+                                this.zones.push({ name, role: targetRole, points: [] });
+                                this.active = this.zones.length - 1;
+                            }
+                        }
                         this.$nextTick(() => {
                             this.img = this.$refs.stream;
                             this.canvas = this.$refs.canvas;

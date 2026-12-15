@@ -384,21 +384,45 @@
                                 <label class="label">RTSP URL</label>
                                 <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
                             </div>
-                            <div title="Zones defining this camera&#x27;s detection area.">
+                            <div title="Zones defining this camera&#x27;s detection area. Drawn zones filter what continuous mode detects.">
                                 <label class="label">Zones</label>
-                                <input type="text" x-model="cam.zones" class="input">
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" x-model="cam.zones" class="input">
+                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
+                                            x-show="cfg.detection_mode === 'continuous'"
+                                            @click="openPolygonEditor(i, 'include')"
+                                            x-text="(cam.polygons || []).some(z => z.role === 'include') ? 'Edit zone' : 'Add zone'"></button>
+                                </div>
                             </div>
                             <div title="Zones that drive a Home Assistant binary sensor (e.g. a gate).">
                                 <label class="label">Trigger zones</label>
-                                <input type="text" x-model="cam.trigger_zones" class="input">
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" x-model="cam.trigger_zones" class="input">
+                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
+                                            x-show="cfg.detection_mode === 'continuous'"
+                                            @click="openPolygonEditor(i, 'trigger')"
+                                            x-text="(cam.polygons || []).some(z => z.role === 'trigger') ? 'Edit zone' : 'Add zone'"></button>
+                                </div>
                             </div>
                             <div>
                                 <label class="label">First Zone</label>
-                                <input type="text" x-model="cam.first_zone" class="input">
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" x-model="cam.first_zone" class="input">
+                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
+                                            x-show="cfg.detection_mode === 'continuous'"
+                                            @click="openPolygonEditor(i, 'first')"
+                                            x-text="(cam.polygons || []).some(z => z.role === 'first') ? 'Edit zone' : 'Add zone'"></button>
+                                </div>
                             </div>
                             <div>
                                 <label class="label">Last Zone</label>
-                                <input type="text" x-model="cam.last_zone" class="input">
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" x-model="cam.last_zone" class="input">
+                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
+                                            x-show="cfg.detection_mode === 'continuous'"
+                                            @click="openPolygonEditor(i, 'last')"
+                                            x-text="(cam.polygons || []).some(z => z.role === 'last') ? 'Edit zone' : 'Add zone'"></button>
+                                </div>
                             </div>
                             <div class="span-2" style="display:flex; justify-content:flex-end;">
                                 <button type="button" class="btn btn-danger btn-sm" @click="removeCamera(i)">Remove Camera</button>
