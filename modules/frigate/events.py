@@ -114,6 +114,7 @@ def process_plate_recognition(
             detected_at,
             detection_start_time,
             mqtt_client,
+            entered_zones=entered_zones,
         )
         append_timings("whole_process", time.time() - detection_start_time)
         print_averages(event_id)
