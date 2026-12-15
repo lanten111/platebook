@@ -17,6 +17,8 @@
             currentDetector: {{ current_detector|tojson }},
             currentOcr: {{ current_ocr|tojson }},
             currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
+            guestExpiryHours: {{ guest_expiry_hours|default(24)|tojson }},
+            guestExpiryAction: {{ guest_expiry_action|default('disable')|tojson }},
         };
         document.addEventListener('alpine:init', () => {
             window.configForm = function (data, vehicleObjects) {
@@ -76,7 +78,7 @@
                               'continuous_motion_threshold', 'continuous_inactivity_sec',
                               'continuous_event_window_sec', 'continuous_cooldown_sec',
                               'continuous_max_cameras', 'continuous_sweep_interval_sec',
-                              'mqtt_destination_port'],
+                              'mqtt_destination_port', 'guest_plate_expiry_hours'],
                     FLOAT: ['fuzzy_match', 'detection_resize_factor'],
                     toggleObject(obj) {
                         const i = this.cfg.objects.indexOf(obj);
@@ -358,7 +360,7 @@
                 media: 'snapshot',
                 modalOpen: false,
                 modalMode: 'add',
-                modalData: { plate_id: '', number: '', vehicle_owner: '', vehicle_brand: '', vehicle_model: '' },
+                modalData: { plate_id: '', number: '', vehicle_owner: '', vehicle_brand: '', vehicle_model: '', is_guest: false, expiry_hours: 24 },
                 notif: { show: false, type: 'success', text: '' },
                 loading: false,
                 loadingText: '',
@@ -471,12 +473,23 @@
                 },
                 openModal(mode, data = {}) {
                     this.modalMode = mode;
+                    const defaultHours = window.PLATEBOOK?.guestExpiryHours || 24;
+                    let expiryHours = defaultHours;
+                    if (data.expires_at) {
+                        const expiresMs = new Date(String(data.expires_at).slice(0, 19).replace(' ', 'T')).getTime();
+                        const remaining = expiresMs - Date.now();
+                        if (Number.isFinite(remaining) && remaining > 0) {
+                            expiryHours = Math.max(1, Math.ceil(remaining / 3600000));
+                        }
+                    }
                     this.modalData = {
                         plate_id: data.plate_id || '',
                         number: data.number || data.detected_plate || '',
                         vehicle_owner: data.vehicle_owner || '',
                         vehicle_brand: data.vehicle_brand || '',
                         vehicle_model: data.vehicle_model || '',
+                        is_guest: data.is_guest == 1 || data.is_guest === true,
+                        expiry_hours: expiryHours,
                     };
                     this.modalOpen = true;
                     if (mode === 'add' && (data.detected_plate || data.number)) {
@@ -538,7 +551,9 @@
                         const body = new URLSearchParams({
                             number: d.number, vehicle_owner: d.vehicle_owner, vehicle_brand: d.vehicle_brand,
                             vehicle_model: d.vehicle_model,
+                            is_guest: d.is_guest ? '1' : '0',
                         });
+                        if (d.is_guest) body.append('expiry_hours', String(d.expiry_hours || window.PLATEBOOK?.guestExpiryHours || 24));
                         const url = isEdit ? '/plates/' + d.plate_id : '/plates';
                         const resp = await fetch(url, { method: isEdit ? 'PUT' : 'POST', body });
                         this.hideLoader();
@@ -1351,6 +1366,20 @@
                 <div style="margin-bottom:16px;">
                     <label class="label">Vehicle Model</label>
                     <input type="text" x-model="$store.ui.modalData.vehicle_model" class="input">
+                </div>
+                <div style="margin-bottom:16px;">
+                    <div class="toggle-row">
+                        <label class="toggle">
+                            <input type="checkbox" x-model="$store.ui.modalData.is_guest">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span class="toggle-state">Guest plate (temporary)</span>
+                    </div>
+                </div>
+                <div style="margin-bottom:16px;" x-show="$store.ui.modalData.is_guest">
+                    <label class="label">Expires after (hours)</label>
+                    <input type="number" min="1" step="1" x-model.number="$store.ui.modalData.expiry_hours" class="input"
+                           :placeholder="window.PLATEBOOK?.guestExpiryHours || 24">
                 </div>
                 <div class="modal-actions">
                     <button type="button" class="btn" @click="$store.ui.closeModal()">Cancel</button>

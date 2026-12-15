@@ -306,6 +306,26 @@
             </div>
         </div>
 
+        <!-- GUEST PLATES -->
+        <div class="card panel" style="margin-bottom:16px;">
+            <div class="card-header"><h2 class="card-title">Guest Plates</h2></div>
+            <div class="card-body">
+                <div class="form-grid">
+                    <div title="Default number of hours a guest plate stays active before it expires.">
+                        <label class="label">Default expiry (hours)</label>
+                        <input type="number" min="1" x-model.number="cfg.guest_plate_expiry_hours" class="input">
+                    </div>
+                    <div title="What happens to a guest plate when its expiry time is reached.">
+                        <label class="label">When expired</label>
+                        <select x-model="cfg.guest_plate_expiry_action" class="input">
+                            <option value="disable">Disable plate</option>
+                            <option value="delete">Delete plate</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- CONTINUOUS MODE -->
         <template x-if="cfg.detection_mode === 'continuous'">
             <div class="card panel" style="margin-bottom:16px;">

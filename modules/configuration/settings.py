@@ -88,6 +88,8 @@ class Config:
     events_table_name: str = None
     plate_events_table_name: str = None
     plates_table_name: Optional[str] = None
+    guest_plate_expiry_hours: int = 24
+    guest_plate_expiry_action: str = "disable"
     alpr: Optional[any] = None
     log_timings: bool = None
 
@@ -154,6 +156,8 @@ DEFAULT_CONFIG = {
         "events_table_name": "events",
         "plate_events_table_name": "plate_events",
         "plates_table_name": "plates",
+        "guest_plate_expiry_hours": 24,
+        "guest_plate_expiry_action": "disable",
         "cameras": [],
     }
 }
@@ -235,6 +239,19 @@ def _normalize_destination_fields(config):
         getattr(config, "notification_zones", [])
     )
     return config
+
+
+def _normalize_expiry_hours(value, default=24) -> int:
+    try:
+        hours = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return hours if hours > 0 else default
+
+
+def _normalize_expiry_action(value, default="disable") -> str:
+    action = str(value or "").strip().lower()
+    return action if action in ("disable", "delete") else default
 
 
 def create_default_config(config_path: str):
@@ -332,6 +349,12 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         events_table_name=data.get("plate_recogniser", {}).get("event_table_name", "events"),
         detection_resize_factor=data.get("plate_recogniser", {}).get("detection_resize_factor", 1.0),
         plates_table_name=data.get("plate_recogniser", {}).get("plates_table_name", "plates"),
+        guest_plate_expiry_hours=_normalize_expiry_hours(
+            data.get("plate_recogniser", {}).get("guest_plate_expiry_hours"), 24
+        ),
+        guest_plate_expiry_action=_normalize_expiry_action(
+            data.get("plate_recogniser", {}).get("guest_plate_expiry_action"), "disable"
+        ),
         config_dir=config_dir,
         log_timings=data.get("plate_recogniser", {}).get("log_timings", False),
         db_path=db_path,
@@ -470,6 +493,8 @@ def config_to_dict(config: Config) -> dict:
             "events_table_name": config.events_table_name,
             "plate_events_table_name": config.plate_events_table_name,
             "plates_table_name": config.plates_table_name,
+            "guest_plate_expiry_hours": config.guest_plate_expiry_hours,
+            "guest_plate_expiry_action": config.guest_plate_expiry_action,
             "log_timings": config.log_timings,
             "logger_level": config.logger_level,
             "objects": config.objects,
@@ -531,7 +556,8 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "continuous_max_cameras", "continuous_vehicle_model",
         "continuous_sweep_interval_sec",
         "frame_skip", "events_table_name", "plate_events_table_name",
-        "plates_table_name", "log_timings", "logger_level",
+        "plates_table_name", "guest_plate_expiry_hours",
+        "guest_plate_expiry_action", "log_timings", "logger_level",
         "mqtt_auth_enabled", "frigate_auth_enabled",
         "frigate_username", "frigate_password",
         "destination_type", "webhook_url", "mqtt_use_frigate",
@@ -542,6 +568,12 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
     for field_name in simple_fields:
         if field_name in top_level:
             setattr(config, field_name, top_level[field_name])
+    if "guest_plate_expiry_hours" in top_level:
+        config.guest_plate_expiry_hours = _normalize_expiry_hours(config.guest_plate_expiry_hours)
+    if "guest_plate_expiry_action" in top_level:
+        config.guest_plate_expiry_action = _normalize_expiry_action(
+            config.guest_plate_expiry_action, "disable"
+        )
 
     # Legacy name still accepted from older API clients / config.yml files.
     if "main_topic" in top_level and "frigate_mqtt_topic" not in top_level:
@@ -566,7 +598,8 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "continuous_sweep_interval_sec",
             "frame_skip",
             "events_table_name", "plate_events_table_name",
-            "plates_table_name", "log_timings", "logger_level",
+            "plates_table_name", "guest_plate_expiry_hours",
+            "guest_plate_expiry_action", "log_timings", "logger_level",
             "mqtt_auth_enabled", "frigate_auth_enabled",
             "frigate_username", "frigate_password",
             "destination_type", "webhook_url", "mqtt_use_frigate",
@@ -577,6 +610,14 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         for field_name in scalar_fields:
             if field_name in pr:
                 setattr(config, field_name, pr[field_name])
+        if "guest_plate_expiry_hours" in pr:
+            config.guest_plate_expiry_hours = _normalize_expiry_hours(
+                config.guest_plate_expiry_hours
+            )
+        if "guest_plate_expiry_action" in pr:
+            config.guest_plate_expiry_action = _normalize_expiry_action(
+                config.guest_plate_expiry_action, "disable"
+            )
         if "main_topic" in pr and "frigate_mqtt_topic" not in pr:
             config.frigate_mqtt_topic = pr["main_topic"]
 

@@ -14,6 +14,7 @@ from fast_alpr import ALPR
 
 from modules.configuration.settings import Config
 from modules.services.event_service import finish_stale_events
+from modules.services.plates_service import expire_guest_plates
 
 
 logger = setup_logger(__name__)
@@ -25,6 +26,10 @@ def add_scheduler(config):
 
         prune_metrics(config, getattr(config, "days_to_keep_media", None))
         finish_stale_events(config)
+        try:
+            expire_guest_plates(config)
+        except Exception as e:
+            logger.error(f"Failed to expire guest plates: {e}")
         events = select_from_table(config, table=config.events_table_name, return_list=True)
         if events:
             delete_old_entries(

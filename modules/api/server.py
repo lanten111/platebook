@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import typing
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fast_plate_ocr.inference.hub import OcrModel
 from open_image_models.detection.core.hub import PlateDetectorModel
@@ -187,6 +187,8 @@ def get_events_api():
         current_detector=getattr(fast_alpr, "plate_detector_model", None),
         current_ocr=getattr(fast_alpr, "ocr_model", None),
         current_vehicle_model=getattr(config, "continuous_vehicle_model", None),
+        guest_expiry_hours=getattr(config, "guest_plate_expiry_hours", 24) or 24,
+        guest_expiry_action=getattr(config, "guest_plate_expiry_action", "disable") or "disable",
     )
 
 
@@ -257,6 +259,8 @@ def create_plate_api():
     plate_number = request.form.get("number")
     enabled = request.form.get("enabled", 1)
     access_level = request.form.get("access_level", None)
+    is_guest = request.form.get("is_guest", 0)
+    expiry_hours = request.form.get("expiry_hours", None)
     return jsonify(
         create_plate(
             config,
@@ -266,6 +270,8 @@ def create_plate_api():
             plate_number,
             enabled=enabled,
             access_level=access_level,
+            is_guest=is_guest,
+            guest_expiry_hours=expiry_hours,
         )
     )
 
@@ -278,6 +284,29 @@ def update_plate_api(plate_id):
     plate_number = request.form.get("number", None)
     enabled = request.form.get("enabled", None)
     access_level = request.form.get("access_level", None)
+    is_guest_raw = request.form.get("is_guest", None)
+    is_guest = None if is_guest_raw is None else (
+        1 if str(is_guest_raw).strip().lower() in ("1", "true", "yes", "on") else 0
+    )
+    expiry_hours = request.form.get("expiry_hours", None)
+    expires_at = None
+    if is_guest == 1:
+        existing = get_plates(config, plate_id)
+        if isinstance(existing, list):
+            existing = existing[0] if existing else {}
+        existing = existing or {}
+        raw_hours = expiry_hours
+        if raw_hours in (None, "") and not existing.get("expires_at"):
+            raw_hours = getattr(config, "guest_plate_expiry_hours", 24)
+        if raw_hours not in (None, ""):
+            try:
+                hours = float(raw_hours)
+            except (TypeError, ValueError):
+                hours = 0
+            if hours > 0:
+                expires_at = (datetime.now() + timedelta(hours=hours)).strftime(
+                    "%Y-%m-%d %H:%M:%S.%f"
+                )
     return jsonify(
         update_plate(
             config,
@@ -289,6 +318,8 @@ def update_plate_api(plate_id):
             enabled=enabled,
             access_level=access_level,
             last_seen_at=None,
+            is_guest=is_guest,
+            expires_at=expires_at,
         )
     )
 
