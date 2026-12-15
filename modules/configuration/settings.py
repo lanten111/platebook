@@ -16,6 +16,7 @@ class Camera:
     trigger_zones: List[str] = field(default_factory=list)
     first_zone: Optional[str] = None
     last_zone: Optional[str] = None
+    polygons: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -63,6 +64,7 @@ class Config:
     mqtt_destination_username: str = ""
     mqtt_destination_password: str = ""
     mqtt_destination_auth_enabled: bool = False
+    notification_zones: List[str] = field(default_factory=list)
     days_to_keep_media: Optional[int] = None
     binary_sensor_reset_in_sec: Optional[int] = None
     cameras: List[Camera] = field(default_factory=list)
@@ -115,6 +117,7 @@ DEFAULT_CONFIG = {
         "mqtt_destination_username": "",
         "mqtt_destination_password": "",
         "mqtt_destination_auth_enabled": False,
+        "notification_zones": [],
         "fuzzy_match": 0.9,
         "objects": ["car", "motorcycle", "bus"],
         "fast_alpr": {
@@ -165,6 +168,43 @@ def _as_bool(value, default=True) -> bool:
     return bool(value)
 
 
+POLYGON_ROLES = ("include", "exclude", "trigger", "first", "last")
+
+
+def _normalize_polygons(raw) -> list:
+    """Validate camera polygons: named roles with >=3 normalized points."""
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for zone in raw:
+        if not isinstance(zone, dict):
+            continue
+        name = str(zone.get("name") or "").strip()
+        role = str(zone.get("role") or "include").strip().lower()
+        if role not in POLYGON_ROLES:
+            role = "include"
+        points = []
+        for point in zone.get("points") or []:
+            try:
+                x, y = float(point[0]), float(point[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+                points.append([x, y])
+        if not name or len(points) < 3:
+            continue
+        result.append({"name": name, "role": role, "points": points})
+    return result
+
+
+def _normalize_zone_list(value) -> list:
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return []
+
+
 def _normalize_destination(value, default="mqtt") -> str:
     destination = str(value or "").strip().lower()
     return destination if destination in ("mqtt", "webhook") else default
@@ -190,6 +230,9 @@ def _normalize_destination_fields(config):
     config.mqtt_destination_password = str(getattr(config, "mqtt_destination_password", "") or "")
     config.mqtt_destination_auth_enabled = _as_bool(
         getattr(config, "mqtt_destination_auth_enabled", False), False
+    )
+    config.notification_zones = _normalize_zone_list(
+        getattr(config, "notification_zones", [])
     )
     return config
 
@@ -240,6 +283,7 @@ def get_yaml_config() -> dict[Any, Any] | Config:
                 last_zone=camera.get("last_zone", None),
                 zones=camera.get("zones", []),
                 trigger_zones=camera.get("trigger_zones", []),
+                polygons=_normalize_polygons(camera.get("polygons")),
                 name=camera.get("name", []),
             )
         )
@@ -331,6 +375,9 @@ def get_yaml_config() -> dict[Any, Any] | Config:
             or "frigate"
         ),
         discovery_topic=data.get("plate_recogniser", {}).get("discovery_topic") or "homeassistant",
+        notification_zones=_normalize_zone_list(
+            data.get("plate_recogniser", {}).get("notification_zones")
+        ),
         destination_type=_normalize_destination(
             data.get("plate_recogniser", {}).get("destination_type"), "mqtt"
         ),
@@ -403,6 +450,7 @@ def config_to_dict(config: Config) -> dict:
             "mqtt_destination_username": config.mqtt_destination_username,
             "mqtt_destination_password": config.mqtt_destination_password,
             "mqtt_destination_auth_enabled": config.mqtt_destination_auth_enabled,
+            "notification_zones": config.notification_zones,
             "days_to_keep_media": config.days_to_keep_media,
             "binary_sensor_reset_in_sec": config.binary_sensor_reset_in_sec,
             "detection_timeout_in_sec": config.detection_timeout_in_sec,
@@ -439,6 +487,7 @@ def config_to_dict(config: Config) -> dict:
                     "trigger_zones": cam.trigger_zones,
                     "first_zone": cam.first_zone,
                     "last_zone": cam.last_zone,
+                    "polygons": cam.polygons or [],
                 }
                 for cam in (config.cameras or [])
             ],
@@ -488,7 +537,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "destination_type", "webhook_url", "mqtt_use_frigate",
         "mqtt_destination_server", "mqtt_destination_port",
         "mqtt_destination_username", "mqtt_destination_password",
-        "mqtt_destination_auth_enabled",
+        "mqtt_destination_auth_enabled", "notification_zones",
     }
     for field_name in simple_fields:
         if field_name in top_level:
@@ -523,7 +572,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "destination_type", "webhook_url", "mqtt_use_frigate",
             "mqtt_destination_server", "mqtt_destination_port",
             "mqtt_destination_username", "mqtt_destination_password",
-            "mqtt_destination_auth_enabled",
+            "mqtt_destination_auth_enabled", "notification_zones",
         }
         for field_name in scalar_fields:
             if field_name in pr:
@@ -563,6 +612,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
                         trigger_zones=cam_data.get("trigger_zones", []),
                         first_zone=cam_data.get("first_zone"),
                         last_zone=cam_data.get("last_zone"),
+                        polygons=_normalize_polygons(cam_data.get("polygons")),
                     )
                 )
 

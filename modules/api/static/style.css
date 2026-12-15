@@ -624,3 +624,26 @@ textarea.input { resize: vertical; }
   border: 2px solid var(--border-2); border-top-color: var(--accent);
   border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -2px;
 }
+
+/* ---------- Polygon zone editor ---------- */
+.polygon-modal { max-width: 940px; width: 94vw; }
+.polygon-toolbar { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.polygon-help {
+  margin: 10px 0; font-size: 12px; color: var(--faint); line-height: 1.5;
+}
+.polygon-stage {
+  position: relative; width: 100%; max-height: 60vh; overflow: hidden;
+  background: #000; border: 1px solid var(--border-2); border-radius: 8px;
+}
+.polygon-stage img { display: block; width: 100%; height: auto; }
+.polygon-stage canvas {
+  position: absolute; inset: 0; touch-action: none; cursor: crosshair;
+}
+.polygon-points {
+  max-height: 110px; overflow-y: auto; margin-top: 10px;
+  border: 1px solid var(--border-2); border-radius: 8px; padding: 6px 10px;
+}
+.polygon-point {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12px; font-family: var(--mono, monospace); padding: 2px 0;
+}

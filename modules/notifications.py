@@ -10,6 +10,21 @@ def get_destination_type(config):
     return value if value in ("mqtt", "webhook") else "mqtt"
 
 
+def notification_allowed(config, zones):
+    """Return False when the configured zone filter excludes this detection.
+
+    An empty ``notification_zones`` list means every zone is allowed.
+    """
+    allowed = getattr(config, "notification_zones", None)
+    if not isinstance(allowed, (list, tuple)):
+        allowed = []
+    if not allowed:
+        return True
+    allowed_names = {str(zone).strip().lower() for zone in allowed}
+    seen = {str(zone).strip().lower() for zone in (zones or [])}
+    return bool(allowed_names & seen)
+
+
 def send_detection_notification(
     config,
     frigate_event_id,

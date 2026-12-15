@@ -23,11 +23,14 @@
                 const cfg = JSON.parse(JSON.stringify(data));
                 const VEHICLE_OBJECTS = vehicleObjects || ["car", "motorcycle", "bus", "truck", "van", "taxi", "bicycle", "license_plate"];
                 if (!Array.isArray(cfg.objects)) cfg.objects = [];
+                if (!Array.isArray(cfg.notification_zones)) cfg.notification_zones = [];
+                cfg.notification_zones = cfg.notification_zones.join(', ');
                 (cfg.cameras || []).forEach(cam => {
                     cam.zones = (cam.zones || []).join(', ');
                     cam.trigger_zones = (cam.trigger_zones || []).join(', ');
+                    if (!Array.isArray(cam.polygons)) cam.polygons = [];
                 });
-                const savedCfg = JSON.parse(JSON.stringify(data));
+                const savedCfg = JSON.parse(JSON.stringify(cfg));
                 return {
                     cfg,
                     savedCfg,
@@ -40,6 +43,9 @@
                     },
                     saving: false,
                     openCameras: [],
+                    polygonCameraIndex: null,
+                    openPolygonEditor(i) { this.polygonCameraIndex = i; },
+                    closePolygonEditor() { this.polygonCameraIndex = null; },
                     customObject: '',
                     downloadingModels: false,
                     modelDownloadStatus: '',
@@ -97,7 +103,10 @@
                         (out.cameras || []).forEach(cam => {
                             cam.zones = String(cam.zones || '').split(',').map(s => s.trim()).filter(Boolean);
                             cam.trigger_zones = String(cam.trigger_zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                            cam.polygons = Array.isArray(cam.polygons) ? cam.polygons : [];
                         });
+                        out.notification_zones = String(out.notification_zones || '').split(',')
+                            .map(s => s.trim()).filter(Boolean);
                         this.NUMERIC.forEach(k => { out[k] = Number(out[k]) || 0; });
                         this.FLOAT.forEach(k => { const v = parseFloat(out[k]); out[k] = isNaN(v) ? 0 : v; });
                         try {
@@ -140,9 +149,172 @@
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
                         this.cfg.cameras.push({
                             name: '', rtsp_url: '', video_file_name: '', enabled: true,
-                            zones: '', trigger_zones: '', first_zone: '', last_zone: '',
+                            zones: '', trigger_zones: '', first_zone: '', last_zone: '', polygons: [],
                         });
                         this.openCameras.push(this.cfg.cameras.length - 1);
+                    },
+                };
+            };
+
+            window.polygonEditor = function (camera, close) {
+                const COLORS = {
+                    include: '#22c55e', exclude: '#ef4444', trigger: '#3b82f6',
+                    first: '#a855f7', last: '#f59e0b',
+                };
+                return {
+                    camera,
+                    zones: camera.polygons || [],
+                    original: JSON.parse(JSON.stringify(camera.polygons || [])),
+                    active: 0,
+                    dragging: -1,
+                    streamError: false,
+                    frameWidth: 0,
+                    frameHeight: 0,
+                    img: null,
+                    canvas: null,
+                    ctx: null,
+                    observer: null,
+                    close,
+                    init() {
+                        this.camera.polygons = this.zones;
+                        this.$nextTick(() => {
+                            this.img = this.$refs.stream;
+                            this.canvas = this.$refs.canvas;
+                            if (!this.img || !this.canvas) return;
+                            this.ctx = this.canvas.getContext('2d');
+                            this.img.addEventListener('load', () => this.redraw());
+                            this.img.addEventListener('error', () => { this.streamError = true; });
+                            if (window.ResizeObserver) {
+                                this.observer = new ResizeObserver(() => this.redraw());
+                                this.observer.observe(this.img);
+                            }
+                            fetch('/cameras/' + encodeURIComponent(this.camera.name || '') + '/frame-info')
+                                .then(r => r.ok ? r.json() : {})
+                                .then(data => {
+                                    this.frameWidth = data.width || 0;
+                                    this.frameHeight = data.height || 0;
+                                })
+                                .catch(() => {});
+                            this.redraw();
+                        });
+                    },
+                    destroy() {
+                        if (this.observer) this.observer.disconnect();
+                    },
+                    get activeZone() { return this.zones[this.active] || null; },
+                    addZone() {
+                        const name = 'Zone ' + (this.zones.length + 1);
+                        this.zones.push({ name, role: 'include', points: [] });
+                        this.active = this.zones.length - 1;
+                        this.redraw();
+                    },
+                    removeZone(i) {
+                        if (!confirm('Delete ' + (this.zones[i]?.name || 'zone') + '?')) return;
+                        this.zones.splice(i, 1);
+                        if (this.active >= this.zones.length) this.active = Math.max(0, this.zones.length - 1);
+                        this.redraw();
+                    },
+                    pointFromEvent(evt) {
+                        if (!this.img) return null;
+                        const rect = this.img.getBoundingClientRect();
+                        if (!rect.width || !rect.height) return null;
+                        const x = (evt.clientX - rect.left) / rect.width;
+                        const y = (evt.clientY - rect.top) / rect.height;
+                        if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+                        return [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000];
+                    },
+                    nearestVertex(evt) {
+                        const p = this.pointFromEvent(evt);
+                        if (!p || !this.activeZone) return -1;
+                        let best = -1, bestDist = 0.02;
+                        this.activeZone.points.forEach((v, i) => {
+                            const d = Math.hypot(v[0] - p[0], v[1] - p[1]);
+                            if (d < bestDist) { bestDist = d; best = i; }
+                        });
+                        return best;
+                    },
+                    onPointerDown(evt) {
+                        if (!this.activeZone) return;
+                        this.canvas.setPointerCapture?.(evt.pointerId);
+                        const near = this.nearestVertex(evt);
+                        if (near >= 0) {
+                            this.dragging = near;
+                        } else {
+                            const p = this.pointFromEvent(evt);
+                            if (p) this.activeZone.points.push(p);
+                        }
+                        this.redraw();
+                    },
+                    onPointerMove(evt) {
+                        if (this.dragging < 0 || !this.activeZone) return;
+                        const p = this.pointFromEvent(evt);
+                        if (p) this.activeZone.points[this.dragging] = p;
+                        this.redraw();
+                    },
+                    onPointerUp(evt) {
+                        this.canvas.releasePointerCapture?.(evt.pointerId);
+                        this.dragging = -1;
+                    },
+                    onContextMenu(evt) {
+                        evt.preventDefault();
+                        if (!this.activeZone) return;
+                        const near = this.nearestVertex(evt);
+                        if (near >= 0) this.activeZone.points.splice(near, 1);
+                        this.redraw();
+                    },
+                    clearPoints() {
+                        if (!this.activeZone || !confirm('Clear all points in this zone?')) return;
+                        this.activeZone.points = [];
+                        this.redraw();
+                    },
+                    finish() {
+                        this.zones = this.zones.filter(z => (z.points || []).length >= 3);
+                        this.camera.polygons = this.zones;
+                        this.destroy();
+                        this.close();
+                    },
+                    cancel() {
+                        this.camera.polygons = this.original;
+                        this.destroy();
+                        this.close();
+                    },
+                    redraw() {
+                        if (!this.canvas || !this.img) return;
+                        const rect = this.img.getBoundingClientRect();
+                        if (!rect.width || !rect.height) return;
+                        const dpr = window.devicePixelRatio || 1;
+                        this.canvas.width = Math.round(rect.width * dpr);
+                        this.canvas.height = Math.round(rect.height * dpr);
+                        this.canvas.style.width = rect.width + 'px';
+                        this.canvas.style.height = rect.height + 'px';
+                        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                        this.ctx.clearRect(0, 0, rect.width, rect.height);
+                        this.zones.forEach((zone, i) => {
+                            const color = COLORS[zone.role] || '#22c55e';
+                            const pts = zone.points || [];
+                            if (pts.length < 2) return;
+                            this.ctx.beginPath();
+                            pts.forEach((p, j) => {
+                                const x = p[0] * rect.width, y = p[1] * rect.height;
+                                if (j === 0) this.ctx.moveTo(x, y); else this.ctx.lineTo(x, y);
+                            });
+                            this.ctx.closePath();
+                            this.ctx.fillStyle = color + '22';
+                            this.ctx.fill();
+                            this.ctx.strokeStyle = color;
+                            this.ctx.lineWidth = i === this.active ? 3 : 2;
+                            this.ctx.stroke();
+                            pts.forEach(p => {
+                                this.ctx.beginPath();
+                                this.ctx.arc(p[0] * rect.width, p[1] * rect.height,
+                                             i === this.active ? 6 : 4, 0, 2 * Math.PI);
+                                this.ctx.fillStyle = color;
+                                this.ctx.fill();
+                                this.ctx.strokeStyle = '#fff';
+                                this.ctx.lineWidth = 1;
+                                this.ctx.stroke();
+                            });
+                        });
                     },
                 };
             };

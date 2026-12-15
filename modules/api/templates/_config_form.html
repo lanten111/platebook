@@ -89,6 +89,11 @@
                             <option value="webhook">Webhook</option>
                         </select>
                     </div>
+                    <div class="span-2" title="Comma-separated zone names. Leave empty to notify for every zone.">
+                        <label class="label">Notify only from zones</label>
+                        <input type="text" x-model="cfg.notification_zones" class="input" placeholder="driveway, gate">
+                        <div class="help">Leave empty to notify for all zones. Zone names come from camera polygons.</div>
+                    </div>
                 </div>
                 <template x-if="cfg.destination_type === 'webhook'">
                     <div class="form-grid" style="margin-top:12px;">
@@ -361,6 +366,8 @@
                                 <button type="button" class="chev-btn" @click.stop="toggleCamera(i)"
                                         x-text="isCameraOpen(i) ? '▼' : '▶'"></button>
                                 <span class="cam-name" x-text="cam.name || 'Camera ' + (i + 1)"></span>
+                                <button type="button" class="btn btn-ghost btn-sm" @click.stop="openPolygonEditor(i)"
+                                        title="Draw zones on the live camera view">Polygons</button>
                                 <label class="toggle" @click.stop>
                                     <input type="checkbox" x-model="cam.enabled">
                                     <span class="toggle-slider"></span>
@@ -404,6 +411,76 @@
             </div>
         </div>
 
+        <!-- POLYGON EDITOR -->
+        <template x-if="polygonCameraIndex !== null">
+            <div class="modal-overlay" @keydown.escape.window="closePolygonEditor()" @click.self="closePolygonEditor()">
+                <div class="modal polygon-modal"
+                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor())">
+                    <h3 class="modal-title">Polygon Zones — <span x-text="camera.name || 'Camera'"></span></h3>
+                    <div class="polygon-toolbar">
+                        <select x-model.number="active" class="input" style="width:auto;">
+                            <template x-for="(zone, zi) in zones" :key="zi">
+                                <option :value="zi" x-text="zone.name + ' (' + zone.role + ')'"></option>
+                            </template>
+                        </select>
+                        <button type="button" class="btn btn-success btn-sm" @click="addZone()">Add zone</button>
+                        <button type="button" class="btn btn-danger btn-sm" :disabled="!activeZone" @click="removeZone(active)">Delete zone</button>
+                    </div>
+                    <template x-if="activeZone">
+                        <div class="polygon-toolbar" style="margin-top:8px;">
+                            <div>
+                                <label class="label">Name</label>
+                                <input type="text" x-model="activeZone.name" class="input" style="width:180px;">
+                            </div>
+                            <div>
+                                <label class="label">Role</label>
+                                <select x-model="activeZone.role" class="input" style="width:180px;">
+                                    <option value="include">Include</option>
+                                    <option value="exclude">Exclude</option>
+                                    <option value="trigger">Trigger</option>
+                                    <option value="first">First (entry)</option>
+                                    <option value="last">Last (exit)</option>
+                                </select>
+                            </div>
+                            <button type="button" class="btn btn-ghost btn-sm" @click="clearPoints()">Clear points</button>
+                        </div>
+                    </template>
+                    <div class="polygon-help">
+                        Click the live view to add points, drag a point to move it, right-click to remove it.
+                        Zones need at least 3 points. Coordinates are stored as fractions of the frame.
+                        <span x-show="frameWidth && frameHeight" x-text="'Source: ' + frameWidth + '×' + frameHeight"></span>
+                    </div>
+                    <div class="polygon-stage" x-show="!streamError">
+                        <img x-ref="stream"
+                             :src="'/cameras/' + encodeURIComponent(camera.name || '') + '/stream.mjpg'"
+                             alt="Live camera preview">
+                        <canvas x-ref="canvas"
+                                @pointerdown="onPointerDown($event)"
+                                @pointermove="onPointerMove($event)"
+                                @pointerup="onPointerUp($event)"
+                                @pointercancel="onPointerUp($event)"
+                                @contextmenu="onContextMenu($event)"></canvas>
+                    </div>
+                    <div x-show="streamError" class="empty">Camera stream unavailable — check the RTSP URL and camera status.</div>
+                    <template x-if="activeZone">
+                        <div class="polygon-points">
+                            <template x-for="(p, pi) in (activeZone.points || [])" :key="pi">
+                                <div class="polygon-point">
+                                    <span x-text="'#' + (pi + 1) + ' — ' + p[0].toFixed(3) + ', ' + p[1].toFixed(3)"></span>
+                                    <button type="button" class="btn btn-ghost btn-sm"
+                                            @click="activeZone.points.splice(pi, 1); redraw()">×</button>
+                                </div>
+                            </template>
+                            <p x-show="!(activeZone.points || []).length" class="muted">No points yet for this zone.</p>
+                        </div>
+                    </template>
+                    <div class="modal-actions">
+                        <button type="button" class="btn" @click="cancel()">Cancel</button>
+                        <button type="button" class="btn btn-success" @click="finish()">Done</button>
+                    </div>
+                </div>
+            </div>
+        </template>
 
         <div style="display:flex; justify-content:flex-end; gap:10px; padding-bottom:24px;">
             <button type="button" class="btn btn-ghost" style="padding:11px 20px; font-size:14px;"

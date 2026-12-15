@@ -82,6 +82,43 @@ def test_serve_image_api_delegates_to_service(mock_get_image):
     mock_get_image.assert_called_once_with(server.config, "pe1")
 
 
+@patch("modules.api.server.CameraFrameProvider.get")
+def test_camera_frame_info_api(mock_provider_get):
+    from modules.configuration.settings import Camera
+
+    camera = Camera(name="c1", rtsp_url="rtsp://cam/1", enabled=True)
+    server.config = type("C", (), {"cameras": [camera]})()
+    mock_provider_get.return_value.latest.return_value = (None, 1920, 1080)
+
+    resp = server.app.test_client().get("/cameras/c1/frame-info")
+
+    assert resp.status_code == 200
+    assert resp.get_json() == {"name": "c1", "width": 1920, "height": 1080}
+    mock_provider_get.assert_called_once_with(server.config, camera)
+
+
+@patch("modules.api.server.CameraFrameProvider.get")
+def test_camera_frame_api_returns_jpeg(mock_provider_get):
+    from modules.configuration.settings import Camera
+
+    camera = Camera(name="c1", video_file_name="clip.mp4", enabled=True)
+    server.config = type("C", (), {"cameras": [camera]})()
+    provider = mock_provider_get.return_value
+    provider.latest.return_value = (b"\xff\xd8jpeg", 640, 480)
+
+    resp = server.app.test_client().get("/cameras/c1/frame.jpg")
+
+    assert resp.status_code == 200
+    assert resp.data == b"\xff\xd8jpeg"
+    provider.acquire.assert_called_once()
+    provider.release.assert_called_once()
+
+
+def test_camera_frame_api_rejects_unknown_camera():
+    server.config = type("C", (), {"cameras": []})()
+    assert server.app.test_client().get("/cameras/missing/frame.jpg").status_code == 404
+
+
 @patch("modules.api.server.create_plate")
 def test_create_plate_api_calls_service_and_returns_json(mock_create_plate):
     server.config = type("C", (), {})()

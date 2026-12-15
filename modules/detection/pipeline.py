@@ -19,7 +19,15 @@ from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
 from platebook.timing_logger import append_timings
 
 from modules.configuration.settings import Config
-from modules.notifications import send_detection_notification
+from modules.notifications import send_detection_notification, notification_allowed
+from platebook.zones import (
+    direction_names,
+    filter_plate_results,
+    resolve_direction_from_sequence,
+    update_zone_sequence,
+    vehicle_anchor,
+    zones_at,
+)
 from modules.services.event_service import get_event, update_event
 from modules.services.plate_event_service import (
     create_plate_event,
@@ -42,6 +50,7 @@ last_log_time = 0
 plate_identified_store = {}
 plate_found = 0
 plate_event_groups = {}  # event_id -> [{"anchor_id","text","score","identified","identified_at","plate_id","fuzzy_score"}]
+polygon_zone_sequence = {}  # event_id -> ordered list of polygon zone names crossed
 
 
 def _load_plate_event_groups(config, event_id):
@@ -128,6 +137,11 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     direction = _resolve_direction(current_camera, entered_zones)
     if direction:
         logger.debug(f"[{event_id}] travel direction resolved to {direction} from entered zones {entered_zones}")
+
+    camera_polygons = getattr(current_camera, "polygons", None) or []
+    first_zone, last_zone = direction_names(current_camera)
+    zone_sequence = polygon_zone_sequence.setdefault(event_id, [])
+    polygon_direction = None
 
     global plate_found
 
@@ -319,10 +333,31 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     detect_frame = _detection_frame(frame)
                 t0 = time.perf_counter()
                 alpr_results = alpr.predict(detect_frame)
+                if camera_polygons:
+                    alpr_results = filter_plate_results(
+                        alpr_results, camera_polygons,
+                        processing_resolution[0], processing_resolution[1],
+                    )
                 predict_elapsed = time.perf_counter() - t0
                 t_predict += predict_elapsed
                 append_timings("alpr_process", predict_elapsed)
                 results_process_start = time.time()
+                if alpr_results and camera_polygons:
+                    anchor = vehicle_anchor(
+                        alpr_results[0], processing_resolution[0], processing_resolution[1]
+                    )
+                    if anchor:
+                        zone_sequence = update_zone_sequence(
+                            zone_sequence, anchor[0], anchor[1], camera_polygons
+                        )
+                        polygon_zone_sequence[event_id] = zone_sequence
+                        polygon_direction = resolve_direction_from_sequence(
+                            zone_sequence, first_zone, last_zone
+                        )
+                        entered_zones = list(dict.fromkeys(
+                            list(entered_zones or [])
+                            + zones_at(anchor[0], anchor[1], camera_polygons)
+                        ))
                 if alpr_results:
                     plate_found = 1
                     payloads = []
@@ -352,7 +387,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
                                                  event,  processing_resolution, processing_resolution, detected_at,
-                                                 direction=direction, entered_zones=entered_zones)
+                                                 direction=direction or polygon_direction, entered_zones=entered_zones)
                     if identified and stop_on_identify:
                         # stop detection, but keep recording a short post-roll
                         # so the clip actually shows the plate
@@ -472,6 +507,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 logger.warning(f"[{event_id}] could not store event benchmark: {exc}")
         if recorder is not None:
             recorder.release()
+        if finalize_event:
+            polygon_zone_sequence.pop(event_id, None)
 
         if finalize_event and getattr(config, "overlay_replays", False):
             # offline job — never in the live path. With read/car overlays: burn
@@ -544,6 +581,9 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
     if groups is None:
         groups = _load_plate_event_groups(config, event_id)
     entered_zones_list = list(entered_zones or [])
+    zone_names = list(dict.fromkeys(
+        [str(zone).strip() for zone in entered_zones_list if str(zone).strip()]
+    ))
 
     for result in results:
         detected_plate = (result.ocr.text or "").strip()
@@ -592,18 +632,24 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                 if store_key not in plate_identified_store:
                     if matched_plate["enabled"] == 1:
                         plate_identified_store[store_key] = True
-                        mqtt_message_sent = 1
-                        logger.debug(f"[{event_id}] Sending detection notification for matched plate {matched_number} with score {fuzzy_score}")
                         draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
                         cv2.imwrite(plate_snapshot_path, frame)
-                        config.executor.submit(
-                            send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
-                            detected_plate=detected_plate, matched_plate=matched_plate,
-                            fuzzy_score=fuzzy_score, identified=True,
-                            is_trigger_zone_reached=False, trigger_zones="",
-                            direction=direction,
-                            entered_zones=entered_zones_list, detected_at=detected_at,
-                            identified_at=group["identified_at"], image_path=plate_snapshot_path)
+                        if notification_allowed(config, zone_names):
+                            mqtt_message_sent = 1
+                            logger.debug(f"[{event_id}] Sending detection notification for matched plate {matched_number} with score {fuzzy_score}")
+                            config.executor.submit(
+                                send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
+                                detected_plate=detected_plate, matched_plate=matched_plate,
+                                fuzzy_score=fuzzy_score, identified=True,
+                                is_trigger_zone_reached=False, trigger_zones="",
+                                direction=direction,
+                                entered_zones=zone_names, detected_at=detected_at,
+                                identified_at=group["identified_at"], image_path=plate_snapshot_path)
+                        else:
+                            logger.debug(
+                                f"[{event_id}] Notification for {matched_number} skipped by zone filter "
+                                f"(zones: {zone_names})"
+                            )
                     else:
                         logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping notification")
                 else:

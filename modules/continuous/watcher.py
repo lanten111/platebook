@@ -23,8 +23,10 @@ from modules.services.event_service import claim_event, create_event, update_eve
 from modules.detection.pipeline import (
     plate_event_groups,
     plate_identified_store,
+    polygon_zone_sequence,
     process_stream,
 )
+from platebook.zones import filter_vehicle_detections
 
 logger = setup_logger(__name__)
 
@@ -103,6 +105,7 @@ class ContinuousWatcher:
         update_event(self.config, event_id, event_processing=2,
                      finished_at=datetime.now(), plate_found=session.get("plate_found", 0))
         plate_event_groups.pop(event_id, None)
+        polygon_zone_sequence.pop(event_id, None)
         for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
             plate_identified_store.pop(store_key, None)
 
@@ -162,6 +165,17 @@ class ContinuousWatcher:
         recent_frames = deque(maxlen=CONFIRM_FRAMES)
         last_confirm_attempt = 0.0
 
+        polygons = getattr(camera, "polygons", None) or []
+
+        def _vehicle_detected_in_zones(frame):
+            if not polygons:
+                return self.vehicle_gate.vehicle_detected(frame)
+            detections = self.vehicle_gate.detect(frame)
+            if getattr(self.vehicle_gate, "_failed", False):
+                return True
+            height, width = frame.shape[:2]
+            return bool(filter_vehicle_detections(detections, polygons, width, height))
+
         try:
             capture = initialize_video(self.config, camera)[0]
         except Exception as e:
@@ -219,7 +233,7 @@ class ContinuousWatcher:
                         or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
                     continue
                 last_confirm_attempt = now
-                hits = sum(1 for recent in recent_frames if self.vehicle_gate.vehicle_detected(recent))
+                hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
                 if hits < CONFIRM_MIN_HITS:
                     logger.debug(f"[{camera.name}] motion was not confirmed as a vehicle ({hits}/{CONFIRM_FRAMES}); skipping")
                     continue
@@ -242,6 +256,9 @@ class ContinuousWatcher:
                     self.sessions[camera.name] = session
                 gate.start_episode()
                 car_detections = self.vehicle_gate.detect(frame)
+                if polygons:
+                    height, width = frame.shape[:2]
+                    car_detections = filter_vehicle_detections(car_detections, polygons, width, height)
                 logger.info(f"[{camera.name}] vehicle confirmed — processing episode {event_id}")
                 try:
                     process_stream(

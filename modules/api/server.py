@@ -4,15 +4,17 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import typing
 from datetime import datetime
 
 from fast_plate_ocr.inference.hub import OcrModel
 from open_image_models.detection.core.hub import PlateDetectorModel
-from flask import Flask, send_file, jsonify, render_template, request, abort
+from flask import Flask, send_file, jsonify, render_template, request, abort, Response
 from werkzeug.serving import make_server
 
 from modules.configuration.settings import get_yaml_config, config_to_dict, save_yaml_config, apply_config_updates
+from modules.camera.frames import CameraFrameProvider
 from modules.status.detection import get_detection_status
 from platebook.video.helpers import similar_plate_text
 from platebook.logger import setup_logger, get_recent_logs, set_global_level
@@ -305,6 +307,71 @@ def delete_event_api(event_id):
     except Exception as e:
         logger.error(f"Failed to delete event {event_id}: {e}")
         return jsonify({"error": f"Failed to delete event: {e}"}), 500
+
+
+def _preview_camera(camera_name):
+    for camera in config.cameras or []:
+        if camera.name == camera_name:
+            if not camera.rtsp_url and not camera.video_file_name:
+                abort(404, description="Camera has no stream source")
+            return camera
+    abort(404, description="Unknown camera")
+
+
+@app.route("/cameras/<camera_name>/frame-info", methods=["GET"])
+def camera_frame_info_api(camera_name):
+    camera = _preview_camera(camera_name)
+    provider = CameraFrameProvider.get(config, camera)
+    _, width, height = provider.latest()
+    return jsonify({"name": camera.name, "width": width, "height": height})
+
+
+@app.route("/cameras/<camera_name>/frame.jpg", methods=["GET"])
+def camera_frame_api(camera_name):
+    camera = _preview_camera(camera_name)
+    provider = CameraFrameProvider.get(config, camera)
+    provider.acquire()
+    try:
+        deadline = time.monotonic() + 5
+        jpeg = None
+        while time.monotonic() < deadline:
+            jpeg, _, _ = provider.latest()
+            if jpeg is not None:
+                break
+            time.sleep(0.1)
+        if jpeg is None:
+            abort(503, description="Camera frame not available")
+        return Response(jpeg, mimetype="image/jpeg")
+    finally:
+        provider.release()
+
+
+@app.route("/cameras/<camera_name>/stream.mjpg", methods=["GET"])
+def camera_stream_api(camera_name):
+    camera = _preview_camera(camera_name)
+    provider = CameraFrameProvider.get(config, camera)
+    provider.acquire()
+
+    def generate():
+        try:
+            while True:
+                jpeg, _, _ = provider.latest()
+                if jpeg is not None:
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n"
+                        b"\r\n" + jpeg + b"\r\n"
+                    )
+                time.sleep(1.0 / 5)
+        finally:
+            provider.release()
+
+    return Response(
+        generate(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.route("/config", methods=["GET"])
