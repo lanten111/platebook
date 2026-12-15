@@ -22,6 +22,9 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - [x] Frigate mode — subscribe to Frigate events, publish recognised plates to MQTT
 - [x] Continuous mode — watch RTSP cameras directly without Frigate, gated by motion and vehicle detection
 - [x] Registered plates — manage owners, brands and models from the web UI
+- [x] Guest plates — temporary registrations that disable or delete themselves when they expire
+- [x] Polygon zones (continuous mode) — draw detection, trigger and entry/exit zones on a still frame
+- [x] Detection destination — publish to MQTT or POST to a webhook
 - [x] Replay with plate overlays burned onto saved clips
 - [x] Benchmark screen — per-run timing graphs, models and settings snapshots
 - [x] MQTT integration for Home Assistant
@@ -33,7 +36,6 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - [ ] **Security: reject plates held by a person** — require a detected vehicle to overlap the plate box before accepting a read
 - [ ] **Security: reject fake plates** — minimum OCR confidence gate plus plate text validation (charset, length, repeated characters)
 - [ ] Flag duplicate reads across events to detect spoofing attempts
-- [ ] Zone polygons for continuous mode (ROI-based motion and vehicle filtering)
 - [ ] Suspend vehicle detection while plate detection is running, then resume
 - [ ] Optional authentication for the web UI
 
@@ -157,6 +159,20 @@ Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events ke
 - The toggle enables or disables a plate — only enabled plates are published to MQTT.
 - Fuzzy matching is used when a detection is compared against this list, so small OCR differences can still match a registered plate.
 
+### Guest plates
+
+Guest plates are temporary registrations for visitors:
+
+- Tick **Guest** when registering a plate and choose how many hours it stays valid.
+- While valid, a guest plate behaves like any other: fuzzy matching, MQTT/webhook notifications and vehicle details all apply.
+- When its expiry time passes, the scheduler **disables** it (default) or **deletes** it — configured with `guest_plate_expiry_action`.
+- Guest plates show a *Guest* badge and their **Expires** timestamp in the grid.
+
+| Setting | Default | Description |
+| --- | ---: | --- |
+| `guest_plate_expiry_hours` | `24` | Default validity in hours for new guest plates. |
+| `guest_plate_expiry_action` | `disable` | What happens at expiry: `disable` keeps the record but stops notifications, `delete` removes it. |
+
 ## Live Logs screen
 
 - Streams the application log with colour-coded levels.
@@ -173,6 +189,8 @@ Results are published as Home Assistant discovery entities under `discovery_topi
 - **Camera** — a snapshot entity (`snapshot`) fed from the saved plate image.
 
 Only results for **enabled registered plates** are published. Test/debug runs never publish, even though they use the real pipeline.
+
+Alternatively, set **Detection destination** to `webhook` and the same payload is POSTed as JSON to your `webhook_url` instead of MQTT (see [Detection destination](#detection-destination)).
 
 ## Settings reference
 
@@ -214,6 +232,25 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `frigate_auth_enabled` | `false` | Enable when Frigate or a reverse proxy requires auth. |
 | `discovery_topic` | `homeassistant` | Base topic for trigger results. |
 
+### Detection destination
+
+Matched plates are dispatched to exactly one destination:
+
+| Setting | Default | Description |
+| --- | ---: | --- |
+| `destination_type` | `mqtt` | `mqtt` or `webhook`. |
+| `webhook_url` | — | HTTP(S) endpoint that receives a JSON POST of the detection payload when `webhook` is selected. |
+| `mqtt_use_frigate` | `true` | Publish through the same broker Frigate uses. |
+| `mqtt_destination_server` / `mqtt_destination_port` | `localhost` / `1883` | Separate broker used when `mqtt_use_frigate` is off. |
+| `mqtt_destination_auth_enabled` | `false` | Enable credentials for the destination broker. |
+| `mqtt_destination_username` / `mqtt_destination_password` | — | Credentials for the destination broker. |
+
+Notes:
+
+- The MQTT message and the webhook JSON body carry the same fields: detected/matched plate, confidence, fuzzy score, direction, zones, timestamps and the Home Assistant device context.
+- Only matched, **enabled** plates are dispatched — unknown plates never trigger a notification.
+- The webhook POST times out after 5 seconds and failures are logged, never retried.
+
 ### Cameras
 
 ![Settings screen](docs/screenshots/settings.png)
@@ -225,9 +262,37 @@ Each camera entry supports:
 | `name` | Camera name; must match Frigate in Frigate mode. |
 | `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
 | `enabled` | Enable or disable the camera. |
-| `zones` | Frigate zone names to monitor; empty means whole frame. |
+| `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
 | `trigger_zones` | Zones that drive a Home Assistant binary sensor. |
 | `first_zone` / `last_zone` | Entry/exit zones used for travel direction. |
+
+### Polygon zones (continuous mode)
+
+In continuous mode, zones are polygons you draw on a still frame of the camera.
+Each zone is just a **named polygon** — what it does comes from which camera
+field references its name:
+
+| Referenced in | Zone function |
+| --- | --- |
+| `zones` | Detection area — vehicles and plate reads whose box anchor falls outside these polygons are ignored. |
+| `trigger_zones` | Drives the Home Assistant trigger sensor. |
+| `first_zone` | Entry marker for travel direction. |
+| `last_zone` | Exit marker for travel direction. |
+
+A zone referenced by no field is inert.
+
+Drawing a zone:
+
+1. Set the **Detection mode** to *Continuous*.
+2. In **Settings → Cameras**, press **Add zone** next to the field you want to wire. The editor opens on a still frame — click to add points, drag to move them, right-click to remove (3+ points needed).
+3. The name is fixed when adding (`Zone 1`, `Trigger zone`, `First zone`, `Last zone`) and written into the field for you. Press **Edit zone** later to retype the name — renaming updates the field automatically, and **Delete** removes the polygon and clears the field.
+4. Save the configuration. Polygons are stored per camera and survive restarts.
+
+Behaviour:
+
+- Vehicle detections and plate reads are filtered by the box **anchor** (bottom-centre of the bounding box) sitting inside the include zones.
+- Every crossing of a named polygon is recorded per event in a zone sequence.
+- Travel direction in continuous mode comes from the order of the `first_zone`/`last_zone` crossings in that sequence — see [Direction detection](#direction-detection).
 
 ### Direction detection
 
@@ -251,7 +316,10 @@ Setup:
 2. In **Settings → Cameras**, set `first_zone` and `last_zone` to those exact zone names (case-sensitive).
 3. The resolved direction is stored on the plate event, shown in **Event Details → Direction**, and published to Home Assistant as a sensor.
 
-Works in Frigate mode. Continuous mode does not have Frigate zone metadata, so it does not populate direction.
+Direction source per mode:
+
+- **Frigate mode** — direction comes from Frigate's `entered_zones` compared against `first_zone`/`last_zone`.
+- **Continuous mode** — Frigate zone metadata does not exist, so direction comes from the order of polygon crossings: the camera's `first_zone`/`last_zone` polygons (see [Polygon zones](#polygon-zones-continuous-mode)) are matched against the sequence of zones a vehicle was seen in.
 
 ### Retention, logging and server
 

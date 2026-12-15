@@ -386,8 +386,6 @@
                                 <button type="button" class="chev-btn" @click.stop="toggleCamera(i)"
                                         x-text="isCameraOpen(i) ? '▼' : '▶'"></button>
                                 <span class="cam-name" x-text="cam.name || 'Camera ' + (i + 1)"></span>
-                                <button type="button" class="btn btn-ghost btn-sm" @click.stop="openPolygonEditor(i)"
-                                        title="Draw zones on the live camera view">Polygons</button>
                                 <label class="toggle" @click.stop>
                                     <input type="checkbox" x-model="cam.enabled">
                                     <span class="toggle-slider"></span>
@@ -410,7 +408,7 @@
                                     <input type="text" x-model="cam.zones" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'zones')"
+                                            @click="openPolygonEditor(i, 'zones', cam.zones ? 'edit' : 'add')"
                                             x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
@@ -420,7 +418,7 @@
                                     <input type="text" x-model="cam.trigger_zones" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'trigger_zones')"
+                                            @click="openPolygonEditor(i, 'trigger_zones', cam.trigger_zones ? 'edit' : 'add')"
                                             x-text="cam.trigger_zones ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
@@ -430,7 +428,7 @@
                                     <input type="text" x-model="cam.first_zone" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'first_zone')"
+                                            @click="openPolygonEditor(i, 'first_zone', cam.first_zone ? 'edit' : 'add')"
                                             x-text="cam.first_zone ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
@@ -440,7 +438,7 @@
                                     <input type="text" x-model="cam.last_zone" class="input">
                                     <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
                                             x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'last_zone')"
+                                            @click="openPolygonEditor(i, 'last_zone', cam.last_zone ? 'edit' : 'add')"
                                             x-text="cam.last_zone ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
@@ -459,35 +457,28 @@
         <template x-if="polygonCameraIndex !== null">
             <div class="modal-overlay" @keydown.escape.window="closePolygonEditor()" @click.self="closePolygonEditor()">
                 <div class="modal polygon-modal"
-                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField)">
-                    <h3 class="modal-title">Zone — <span x-text="camera.name || 'Camera'"></span><span x-show="field" class="muted" x-text="' · ' + field"></span></h3>
-                    <div class="polygon-toolbar">
-                        <select x-model.number="active" class="input" style="width:auto;">
-                            <template x-for="(zone, zi) in zones" :key="zi">
-                                <option :value="zi" x-text="zoneLabel(zone)"></option>
-                            </template>
-                        </select>
-                        <button type="button" class="btn btn-success btn-sm" @click="addZone()">Add zone</button>
-                        <button type="button" class="btn btn-danger btn-sm" :disabled="!activeZone" @click="removeZone(active)">Delete zone</button>
-                    </div>
-                    <template x-if="activeZone">
-                        <div class="polygon-toolbar" style="margin-top:8px;">
+                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField, polygonMode)">
+                    <h3 class="modal-title">
+                        <span x-text="fieldLabel()"></span> — <span x-text="camera.name || 'Camera'"></span>
+                    </h3>
+                    <template x-if="zone">
+                        <div class="polygon-toolbar">
                             <div>
                                 <label class="label">Name</label>
-                                <input type="text" x-model="activeZone.name" class="input" style="width:180px;">
+                                <input type="text" x-model="zone.name" class="input" style="width:180px;"
+                                       :disabled="!isEdit" :title="isEdit ? '' : 'The name is fixed when adding — rename via Edit zone'">
                             </div>
-                            <button type="button" class="btn btn-ghost btn-sm" @click="clearPoints()">Clear points</button>
                         </div>
                     </template>
                     <div class="polygon-help">
-                        Click the live view to add points, drag a point to move it, right-click to remove it.
-                        Zones need at least 3 points. Coordinates are stored as fractions of the frame.
+                        Click the still frame to add points, drag a point to move it, right-click to remove it.
+                        At least 3 points. Coordinates are stored as fractions of the frame.
                         <span x-show="frameWidth && frameHeight" x-text="'Source: ' + frameWidth + '×' + frameHeight"></span>
                     </div>
                     <div class="polygon-stage" x-show="!streamError">
                         <img x-ref="stream"
-                             :src="'/cameras/' + encodeURIComponent(camera.name || '') + '/stream.mjpg'"
-                             alt="Live camera preview">
+                             :src="'/cameras/' + encodeURIComponent(camera.name || '') + '/frame.jpg'"
+                             alt="Camera still frame">
                         <canvas x-ref="canvas"
                                 @pointerdown="onPointerDown($event)"
                                 @pointermove="onPointerMove($event)"
@@ -496,21 +487,29 @@
                                 @contextmenu="onContextMenu($event)"></canvas>
                     </div>
                     <div x-show="streamError" class="empty">Camera stream unavailable — check the RTSP URL and camera status.</div>
-                    <template x-if="activeZone">
+                    <template x-if="zone">
                         <div class="polygon-points">
-                            <template x-for="(p, pi) in (activeZone.points || [])" :key="pi">
+                            <template x-for="(p, pi) in (zone.points || [])" :key="pi">
                                 <div class="polygon-point">
                                     <span x-text="'#' + (pi + 1) + ' — ' + p[0].toFixed(3) + ', ' + p[1].toFixed(3)"></span>
                                     <button type="button" class="btn btn-ghost btn-sm"
-                                            @click="activeZone.points.splice(pi, 1); redraw()">×</button>
+                                            @click="zone.points.splice(pi, 1); redraw()">×</button>
                                 </div>
                             </template>
-                            <p x-show="!(activeZone.points || []).length" class="muted">No points yet for this zone.</p>
+                            <p x-show="!(zone.points || []).length" class="muted">No points yet — click the still frame to start drawing.</p>
                         </div>
                     </template>
-                    <div class="modal-actions">
-                        <button type="button" class="btn" @click="cancel()">Cancel</button>
-                        <button type="button" class="btn btn-success" @click="finish()">Done</button>
+                    <div class="modal-actions" style="display:flex; justify-content:space-between; align-items:center;">
+                        <template x-if="isEdit">
+                            <button type="button" class="btn btn-danger" @click="remove()">Delete</button>
+                        </template>
+                        <template x-if="!isEdit">
+                            <span></span>
+                        </template>
+                        <div style="display:flex; gap:10px;">
+                            <button type="button" class="btn" @click="cancel()">Cancel</button>
+                            <button type="button" class="btn btn-success" @click="finish()">Done</button>
+                        </div>
                     </div>
                 </div>
             </div>
