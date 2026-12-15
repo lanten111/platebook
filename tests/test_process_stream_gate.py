@@ -77,13 +77,15 @@ def _run(event_id, frames=20, fps=10):
     return stats, mock_pr, mock_update_event
 
 
-def test_real_event_stops_on_identify():
+def test_real_event_keeps_detecting_during_tail_after_identify():
     stats, mock_pr, mock_update_event = _run("1757970016.964859-171")
-    # 20 frames, skip 5 -> first match at frame 5 ends the whole loop
-    assert stats["prediction_frames"] == 1  # detection stopped at the first match
-    # post-roll is bounded by the clip: the fake video ends at frame 20
+    # 20 frames, skip 5: the match at frame 5 does not stop detection — ALPR
+    # keeps running so the replay overlay keeps tracking the plate
+    assert stats["prediction_frames"] == 4  # frames 5, 10, 15, 20
+    # the tail (5s * 10fps = 50 frames) is bounded by the clip: the fake video
+    # ends at frame 20
     assert stats["frames"] == 20
-    assert mock_pr.call_count == 1
+    assert mock_pr.call_count == 4
     # terminal state 2 prevents later Frigate messages from re-triggering
     assert mock_update_event.call_args.kwargs["event_processing"] == 2
 
@@ -167,7 +169,7 @@ def test_episode_controller_reuses_capture_and_stops_when_controller_says():
     assert capture.i == 1  # one frame read, then the controller stopped the loop
 
 
-def test_continuous_session_stays_open_after_identify_and_gates_alpr_by_motion():
+def test_continuous_session_keeps_detecting_after_identify():
     class SessionController:
         def __init__(self):
             self.motion_detected = True
@@ -214,11 +216,49 @@ def test_continuous_session_stays_open_after_identify_and_gates_alpr_by_motion()
         process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
                        capture=FakeCapture(50, 20), episode_controller=controller, stats=stats)
 
-    assert mock_results.call_count == 1  # stop after the first registered plate
-    assert stats["prediction_frames"] == 1
-    assert stats["frames"] > 10  # session remained open past the post-roll
+    assert mock_results.call_count == 10  # detection stays on after the match
+    assert stats["prediction_frames"] == 10  # frames 5..50, every skip frame
+    assert stats["frames"] == 50  # tail (5s * 20fps = 100) is bounded by the clip
     assert mock_update.call_count == 1
     assert mock_update.call_args.kwargs["event_processing"] == 2
+
+
+def test_post_identify_tail_ends_loop_while_event_still_active():
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    result = Mock()
+    result.ocr.text = "TEST123"
+    result.ocr.confidence = 0.99
+    result.detection.bounding_box.x1, result.detection.bounding_box.y1 = 1, 2
+    result.detection.bounding_box.x2, result.detection.bounding_box.y2 = 10, 20
+    config.alpr.predict.return_value = [result]
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1  # Frigate still reports the car in zone
+    stats = {}
+
+    with patch("modules.detection.pipeline.initialize_video", return_value=(FakeCapture(200, 10), 4, 4, (4, 4))), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[{"plate_id": "p1", "number": "TEST123", "enabled": 1}]), \
+         patch("modules.detection.pipeline.process_results", return_value=True), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "1757970016.964859-171", camera, "test", Mock(), 0.0, None, stats=stats)
+
+    # match at frame 5; tail = 5s * 10fps = 50 frames -> the loop ends at
+    # frame 55 instead of running to the clip/timeout end
+    assert stats["frames"] == 55
+    assert stats["prediction_frames"] == 10  # frames 5..50; 55 breaks before predicting
 
 
 def test_trigger_frame_is_processed_and_motion_no_longer_suppresses_alpr():
