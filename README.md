@@ -103,6 +103,8 @@ This is my first Python project and it is still evolving. Feedback and contribut
 
 ## Debugging screen
 
+![Debugging screen](docs/screenshots/debug.png)
+
 The Debugging screen lets you benchmark a clip and inspect what the pipeline actually did.
 
 ### Run Debug toolbar (bottom)
@@ -137,14 +139,18 @@ Runs are stored in `metrics.db`, so benchmark history survives restarts.
 
 ## Events screen
 
+![Events screen](docs/screenshots/events.png)
+
 - **Left column**: chronological event list with camera, zone and a plate badge. Filter by all events, events with plates, registered plates or a specific plate.
-- **Middle column**: event details — models used, settings snapshot, event metadata and the detected plates for that event. Clicking a plate selects it.
+- **Middle column**: event details — models used, settings snapshot, event metadata (including travel direction) and the detected plates for that event. Clicking a plate selects it.
 - **Right column**: replay video and a snapshot preview of the selected plate.
 - The status badge at the top shows whether detection is currently running.
 
 Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events keep their Frigate event IDs.
 
 ## Registered Plates screen
+
+![Registered Plates screen](docs/screenshots/registered-plates.png)
 
 - Shows every registered plate with owner, brand, model and last-seen time.
 - Use **Register New Plate** to add one, **Edit** to change it, or **Delete** to remove it.
@@ -209,6 +215,8 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `discovery_topic` | `homeassistant` | Base topic for trigger results. |
 
 ### Cameras
+
+![Settings screen](docs/screenshots/settings.png)
 
 Each camera entry supports:
 
