@@ -164,12 +164,13 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     frame_count = 0
     predictions = 0
     plate_found = 0
-    # real events stop the detection work after a match; debug/benchmark runs
-    # process the entire clip so the accuracy stats cover every frame
-    stop_on_identify = not event_id.startswith("test-")
+    # after a registered-plate match, real events keep plate detection (and the
+    # replay overlay) running for a short tail, then finish; debug/benchmark
+    # runs process the entire clip so the accuracy stats cover every frame
+    tail_on_identify = not event_id.startswith("test-")
     identified_flag = False
-    post_roll_frames = 0
-    post_roll_limit = max(1, int((app_fps or 20.0) * 3))  # ~3s of video after the match
+    tail_frames = 0
+    tail_limit = max(1, int((app_fps or 20.0) * 5))  # ~5s of video after the match
     overlay_track = replay_track if replay_track is not None else {}  # frame -> plate boxes
     car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
     current_car_boxes = []
@@ -219,7 +220,11 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
         frame_process_time = time.time()
         pending_frame = initial_frame
-        while (episode_controller.should_continue() if episode_controller else vehicle_in_detection_zone == 1):
+        # event keep-alive OR the post-identify tail: once a plate matched, the
+        # episode keeps running until the tail completes even if the zone flag
+        # or the session controller ends it earlier
+        while (identified_flag and tail_on_identify) or (
+                episode_controller.should_continue() if episode_controller else vehicle_in_detection_zone == 1):
             if time.time() - frame_process_time > config.detection_timeout_in_sec:
                 logger.warning(f"Detection timeout {config.detection_timeout_in_sec} reached for event {event_id}, with frame skipping {frame_skip}, stopping processing")
                 break
@@ -303,16 +308,12 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 else:
                     rec_frame = source
                 recorder.write(rec_frame)
-            if identified_flag and stop_on_identify:
-                # No more OCR/MQTT. Frigate events finish after the post-roll;
-                # a continuous session stays open until its inactivity window
-                # expires so one car visit remains a single event.
-                post_roll_frames += 1
-                if post_roll_frames >= post_roll_limit:
-                    logger.info(f"[{event_id}] post-roll complete — finishing event")
+            if identified_flag and tail_on_identify:
+                tail_frames += 1
+                if tail_frames >= tail_limit:
+                    logger.info(f"[{event_id}] post-identify tail complete — finishing event")
                     break
-            if (not (identified_flag and stop_on_identify)
-                    and frame_count % frame_skip == 0):
+            if frame_count % frame_skip == 0:
                 predictions += 1
                 plate_detection_start = time.time()
                 if detect_frame is None:
@@ -353,13 +354,13 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
                                                  event,  processing_resolution, processing_resolution, detected_at,
                                                  direction=direction, entered_zones=entered_zones)
-                    if identified and stop_on_identify:
-                        # stop detection, but keep recording a short post-roll
-                        # so the clip actually shows the plate
+                    if identified and tail_on_identify:
+                        # detection stays on so the replay overlay keeps
+                        # tracking the plate during the tail
                         identified_flag = True
                         if collect_reads:
                             stats["identified"] = 1
-                        logger.info(f"[{event_id}] Registered plate identified — detection stopped, recording a {post_roll_limit}-frame post-roll")
+                        logger.info(f"[{event_id}] Registered plate identified — detection stays on for a {tail_limit}-frame tail")
                 append_timings("process_results", time.time() - results_process_start)
     except Exception as e:
         logger.error(f"Something went wrong processing stream: {e}")
