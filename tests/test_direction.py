@@ -60,3 +60,24 @@ def test_process_results_persists_and_publishes_direction():
                      if c.args and getattr(c.args[0], "__name__", "") == "send_mqtt_message")
     assert mqtt_call.kwargs["direction"] == "entering"
     assert mqtt_call.kwargs["entered_zones"] == ["driveway"]
+
+
+def test_frigate_caller_forwards_entered_zones_to_process_stream():
+    from modules.frigate import events as fe
+
+    config = Mock()
+    config.snapshots_path = tempfile.mkdtemp()
+    camera = _camera("plate_driveway", "plate_driveway")
+    camera.name = "outside_driveway"
+    config.cameras = [camera]
+
+    with patch("modules.frigate.events.claim_event", return_value=True), \
+         patch("modules.frigate.events.get_event", return_value=None), \
+         patch("modules.frigate.events.create_event"), \
+         patch("modules.frigate.events.process_stream") as mock_stream:
+        fe.process_plate_recognition(
+            config, "e1", "outside_driveway", ["plate_driveway"], ["plate_driveway"],
+            camera, Mock(), None, 0.0,
+        )
+
+    assert mock_stream.call_args.kwargs.get("entered_zones") == ["plate_driveway"]
