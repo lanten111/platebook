@@ -9,7 +9,7 @@ events (stream_process.process_stream) against an uploaded clip:
 - run statistics (timings, raw reads, overlay track) are collected through
   process_stream's optional stats dict
 - the overlay replay is burned after the run by process_stream's own
-  background job (overlay_replays config)
+  background job
 
 No MQTT messages are ever sent for test runs.
 """

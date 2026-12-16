@@ -206,8 +206,6 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `detection_timeout_in_sec` | `120` | Maximum time spent on a single event. |
 | `fuzzy_match` | `0.9` | Minimum OCR match score used to accept a plate read. |
 | `objects` | `car`, `motorcycle`, `bus` | Object classes to recognise. |
-| `overlay_replays` | `true` | Burn plate overlays onto saved replays after detection. |
-| `preload_models` | `true` | Download models at startup. Cached models are skipped. |
 
 ### Continuous mode
 

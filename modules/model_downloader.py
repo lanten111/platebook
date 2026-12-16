@@ -111,8 +111,5 @@ def download_configured_models(config, force: bool = False) -> list[dict]:
 
 
 def preload_models_on_start(config) -> list[dict]:
-    """Startup hook: download models only when ``preload_models`` is enabled."""
-    if not _enabled(config):
-        logger.info("Model pre-download disabled (preload_models=false); models load on demand")
-        return []
+    """Startup hook: models are always pre-downloaded (cached ones skipped)."""
     return download_configured_models(config)

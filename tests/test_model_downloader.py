@@ -11,7 +11,6 @@ def _config(**overrides):
             ocr_model="cct-s-v2-global-model",
         ),
         continuous_vehicle_model="rf-detr-nano-384-coco",
-        preload_models=True,
     )
     for key, value in overrides.items():
         setattr(cfg, key, value)
@@ -92,12 +91,8 @@ def test_startup_hook_respects_flag(monkeypatch):
         lambda config, force=False: called.append(config) or [],
     )
 
-    assert downloader.preload_models_on_start(_config(preload_models=True)) == []
+    assert downloader.preload_models_on_start(_config()) == []
     assert len(called) == 1
-
-    for disabled in (False, "false", "FALSE", "0", "no", "off", ""):
-        assert downloader.preload_models_on_start(_config(preload_models=disabled)) == []
-    assert len(called) == 1  # no further downloads for any disabled value
 
 
 def test_missing_model_names_use_app_defaults(monkeypatch):
@@ -118,11 +113,3 @@ def test_missing_model_names_use_app_defaults(monkeypatch):
     ]
 
 
-def test_preload_models_config_option_round_trips():
-    config = Config()
-    assert config.preload_models is True
-    assert config_to_dict(config)["plate_recogniser"]["preload_models"] is True
-
-    updated = apply_config_updates(config, {"plate_recogniser": {"preload_models": False}})
-    assert updated.preload_models is False
-    assert config_to_dict(updated)["plate_recogniser"]["preload_models"] is False

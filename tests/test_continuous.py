@@ -41,6 +41,10 @@ class FakeGate:
     def observe(self, frame):
         self.last_motion = time.monotonic()
 
+    def reset(self):
+        self.trigger_count = 0
+        self.continue_count = 0
+
     def motion_detected(self):
         return True
 
@@ -193,7 +197,6 @@ def test_start_skips_mqtt_connector_for_webhook_destination():
 
 def test_sliding_window_reuses_event_and_skips_after_identify():
     config = _config()
-    config.overlay_replays = False
     watcher_holder = {}
 
     class StopCapture(FakeCapture):
@@ -244,7 +247,6 @@ def test_sliding_window_reuses_event_and_skips_after_identify():
 
 def test_finalized_session_does_not_log_or_evaluate_every_frame():
     config = _config()
-    config.overlay_replays = False
     watcher_holder = {}
 
     class StopCapture(FakeCapture):

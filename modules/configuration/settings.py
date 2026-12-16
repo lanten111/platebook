@@ -74,8 +74,6 @@ class Config:
     detection_timeout_in_sec: Optional[int] = None
     schedular_interval_in_minutes: int = None
     detection_resize_factor: Optional[float] = 1.0
-    overlay_replays: bool = True
-    preload_models: bool = True
     frame_skip: Optional[int] = None
     detection_mode: str = "frigate"
     continuous_motion_threshold: int = 500
@@ -130,8 +128,6 @@ DEFAULT_CONFIG = {
         "detection_resize_factor": 1.0,
         "detection_timeout_in_sec": 120,
         "frame_skip": 5,
-        "overlay_replays": True,
-        "preload_models": True,
         "detection_mode": "frigate",
         "continuous_motion_threshold": 500,
         "continuous_inactivity_sec": 3,
@@ -369,8 +365,6 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         executor=executor,
         replay_executor=replay_executor,
         frame_skip=data.get("plate_recogniser", {}).get("frame_skip", 5),
-        overlay_replays=bool(data.get("plate_recogniser", {}).get("overlay_replays", True)),
-        preload_models=_as_bool(data.get("plate_recogniser", {}).get("preload_models"), True),
         detection_mode=data.get("plate_recogniser", {}).get("detection_mode", "frigate") or "frigate",
         continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 500)),
         continuous_inactivity_sec=int(data.get("plate_recogniser", {}).get("continuous_inactivity_sec", 3)),
@@ -482,8 +476,6 @@ def config_to_dict(config: Config) -> dict:
             "schedular_interval_in_minutes": config.schedular_interval_in_minutes,
             "detection_resize_factor": config.detection_resize_factor,
             "frame_skip": config.frame_skip,
-            "overlay_replays": config.overlay_replays,
-            "preload_models": config.preload_models,
             "detection_mode": config.detection_mode,
             "continuous_motion_threshold": config.continuous_motion_threshold,
             "continuous_inactivity_sec": config.continuous_inactivity_sec,
@@ -552,7 +544,6 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "frigate_mqtt_topic", "discovery_topic", "days_to_keep_media",
         "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
         "schedular_interval_in_minutes", "detection_resize_factor",
-        "overlay_replays", "preload_models",
         "detection_mode", "continuous_motion_threshold",
         "continuous_inactivity_sec", "continuous_event_window_sec",
         "continuous_cooldown_sec",
@@ -593,8 +584,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "discovery_topic", "days_to_keep_media",
             "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
             "schedular_interval_in_minutes", "detection_resize_factor",
-            "overlay_replays", "preload_models",
-            "detection_mode", "continuous_motion_threshold",
+                "detection_mode", "continuous_motion_threshold",
             "continuous_inactivity_sec", "continuous_event_window_sec",
             "continuous_cooldown_sec",
             "continuous_max_cameras", "continuous_vehicle_model",

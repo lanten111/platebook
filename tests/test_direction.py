@@ -107,7 +107,6 @@ def test_continuous_mode_resolves_direction_from_polygon_crossings():
     config.frame_skip = 1
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()

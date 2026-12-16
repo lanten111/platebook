@@ -42,7 +42,6 @@ def _run(event_id, frames=20, fps=10):
     config.frame_skip = 5
     config.detection_timeout_in_sec = 10
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -68,6 +67,8 @@ def _run(event_id, frames=20, fps=10):
          patch("modules.detection.pipeline.get_plates", return_value=[{"plate_id": "p1", "number": "TEST123", "enabled": 1}]), \
          patch("modules.detection.pipeline.process_results", return_value=True) as mock_pr, \
          patch("modules.detection.pipeline.update_event") as mock_update_event, \
+         patch("modules.replay.overlay.burn_overlay_replay_local"), \
+         patch("modules.replay.overlay.convert_clip_to_webm"), \
          patch("modules.detection.pipeline.plate_event_groups", {}):
         # Frigate keeps the vehicle in zone forever (end never arrives)
         ev = Mock()
@@ -111,7 +112,6 @@ def test_detection_timeout_stops_endless_stream():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 0.01
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -141,7 +141,6 @@ def test_episode_controller_reuses_capture_and_stops_when_controller_says():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -188,7 +187,6 @@ def test_continuous_session_keeps_detecting_after_identify():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -229,7 +227,6 @@ def test_post_identify_tail_ends_loop_while_event_still_active():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -273,7 +270,6 @@ def test_trigger_frame_is_processed_and_motion_no_longer_suppresses_alpr():
     config.frame_skip = 1
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -315,7 +311,6 @@ def test_partial_session_does_not_finalize_or_clear_dedupe_state():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -370,7 +365,6 @@ def test_real_event_car_overlay_tracks_and_clears():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 100
     config.detection_resize_factor = 1.0
-    config.overlay_replays = True  # car overlay tracking is only needed for replays
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()
@@ -407,44 +401,6 @@ def test_real_event_car_overlay_tracks_and_clears():
     assert car_track[5] == []  # overlay cleared when the car is no longer detected
 
 
-def test_no_vehicle_detector_when_replays_disabled():
-    from types import SimpleNamespace
-
-    config = Mock()
-    config.clips_path = tempfile.mkdtemp()
-    config.frame_skip = 5
-    config.detection_timeout_in_sec = 100
-    config.detection_resize_factor = 1.0
-    config.overlay_replays = False
-    config.fuzzy_match = 0.9
-    config.executor = Mock()
-    config.alpr = Mock()
-    config.alpr.predict.return_value = []
-    camera = Mock()
-    camera.rtsp_url = None
-    camera.video_file_name = "clip.mp4"
-    ev = Mock()
-    ev.vehicle_in_detection_zone = 1
-    controller = Mock()
-    controller.should_continue.side_effect = [True] * 12 + [False]
-    initial = [SimpleNamespace(
-        label="car", confidence=0.9,
-        bounding_box=SimpleNamespace(x1=0, y1=0, x2=2, y2=2),
-    )]
-
-    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
-         patch("modules.detection.pipeline.get_event", return_value=ev), \
-         patch("modules.detection.pipeline._load_plate_event_groups"), \
-         patch("modules.detection.pipeline.get_plates", return_value=[]), \
-         patch("modules.detection.pipeline.update_event"), \
-         patch("modules.detection.pipeline.plate_event_groups", {}), \
-         patch("modules.continuous.gates.VehicleGate") as gate_cls:
-        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
-                       capture=FakeCapture(20, 10), episode_controller=controller,
-                       car_detections=initial, car_track={}, stats={})
-
-    gate_cls.assert_not_called()
-
 
 def test_alpr_timing_logs_per_call_not_cumulative():
     import time as wall_time
@@ -454,7 +410,6 @@ def test_alpr_timing_logs_per_call_not_cumulative():
     config.frame_skip = 5
     config.detection_timeout_in_sec = 10
     config.detection_resize_factor = 1.0
-    config.overlay_replays = False
     config.fuzzy_match = 0.9
     config.executor = Mock()
     config.alpr = Mock()

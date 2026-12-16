@@ -254,6 +254,10 @@ def initialize_video(config, current_camera):
     # starts. A deep RTSP buffer adds latency and holds extra decoded frames.
     video_capture = cv2.VideoCapture()
     video_capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    # never block forever: FFMPEG read/open timeouts turn a stalled RTSP
+    # connection into a clean False return (the caller reopens the stream)
+    video_capture.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 10000)
+    video_capture.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000)
     video_capture.open(source)
     if not video_capture.isOpened():
         raise RuntimeError(f"Failed to open video source: {source}")

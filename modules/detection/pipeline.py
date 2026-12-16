@@ -192,8 +192,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     current_car_boxes = []
     car_gate = vehicle_gate
     car_interval = frame_skip
-    if car_gate is None and (debug_mode == "car"
-                             or (car_detections is not None and getattr(config, "overlay_replays", False))):
+    if car_gate is None and (debug_mode == "car" or car_detections is not None):
         from modules.continuous.gates import VehicleGate
         car_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
@@ -497,8 +496,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         "resize_factor": stats["resize_factor"],
                         "fuzzy_match": getattr(config, "fuzzy_match", None),
                         "detection_timeout_in_sec": getattr(config, "detection_timeout_in_sec", None),
-                        "overlay_replays": getattr(config, "overlay_replays", None),
-                        "preload_models": getattr(config, "preload_models", None),
                         "binary_sensor_reset_in_sec": getattr(config, "binary_sensor_reset_in_sec", None),
                         "schedular_interval_in_minutes": getattr(config, "schedular_interval_in_minutes", None),
                         "days_to_keep_media": getattr(config, "days_to_keep_media", None),
@@ -522,7 +519,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         if finalize_event:
             polygon_zone_sequence.pop(event_id, None)
 
-        if finalize_event and getattr(config, "overlay_replays", False):
+        if finalize_event:
             # offline job — never in the live path. With read/car overlays: burn
             # the saved coordinates onto the LOCAL clip (frame-exact).
             if overlay_track or car_overlay_track:

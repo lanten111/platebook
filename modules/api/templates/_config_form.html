@@ -235,16 +235,6 @@
                         <label class="label">Frame Skip</label>
                         <input type="number" x-model="cfg.frame_skip" class="input">
                     </div>
-                    <div title="Burn plate overlays onto saved replays after detection (Events view).">
-                        <label class="label">Overlay replays</label>
-                        <div title="Burn plate overlays onto saved replays after detection (Events view)." class="toggle-row">
-                            <label class="toggle">
-                                <input type="checkbox" x-model="cfg.overlay_replays">
-                                <span class="toggle-slider"></span>
-                            </label>
-                            <span class="toggle-state">Overlay replays</span>
-                        </div>
-                    </div>
                     <div title="Classes detected in frames. Click a pill to toggle it or add your own." class="span-2">
                         <label class="label">Objects</label>
                         <div class="pill-group">
@@ -293,12 +283,9 @@
                         <input type="text" x-model="cfg.frigate_mqtt_topic" class="input mono">
                     </div>
                     <div class="toggle-row" style="grid-column: 1 / -1; align-items:flex-start;">
-                        <label class="toggle" style="margin-top:2px;">
-                            <input type="checkbox" x-model="cfg.preload_models">
-                            <span class="toggle-slider"></span>
-                        </label>
-                        <div title="Fetch models at boot instead of during detection. Restart required." style="flex:1;">
-                            <span class="toggle-state" style="display:block;">Preload models <span class="req-restart" title="Requires restart" x-show="changed('preload_models')">*</span></span>
+                        <div style="flex:1;">
+                            <span class="toggle-state" style="display:block;">Download models at startup</span>
+                            <div class="help">Models are pre-downloaded when the app starts, so detection never waits on a download. Use the button to refresh them manually.</div>
                         </div>
                         <button type="button" class="btn btn-ghost btn-sm" :disabled="downloadingModels"
                                 :title="modelDownloadStatus" @click="preloadModels()"

@@ -110,8 +110,6 @@ class ContinuousWatcher:
         for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
             plate_identified_store.pop(store_key, None)
 
-        if not getattr(self.config, "overlay_replays", False):
-            return
         replay_track = session.get("replay_track") or {}
         car_track = session.get("car_track") or {}
         stats = session.get("stats") or {}
@@ -141,7 +139,12 @@ class ContinuousWatcher:
         server = connection["server"]
         port = int(connection["port"] or 1883)
         while not self._stop.is_set():
-            client = create_publisher_client(self.config)
+            try:
+                client = create_publisher_client(self.config)
+            except Exception as e:
+                logger.warning(f"Continuous mode MQTT client setup failed ({e}), retrying in 10 seconds")
+                self._stop.wait(10)
+                continue
             try:
                 client.connect(server, port)
                 client.loop_start()
@@ -153,6 +156,8 @@ class ContinuousWatcher:
                 self._stop.wait(10)
 
     def _watch_camera(self, camera):
+        """Resilient outer loop: open the stream, run the read loop, and
+        recover from crashes instead of letting the thread die silently."""
         gate = MotionGate(
             threshold=getattr(self.config, "continuous_motion_threshold", 500),
             inactivity_sec=getattr(self.config, "continuous_inactivity_sec", 3),
@@ -162,10 +167,30 @@ class ContinuousWatcher:
         session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
         detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
         sweep_interval = int(getattr(self.config, "continuous_sweep_interval_sec", 0) or 0)
-        last_sweep = time.monotonic()
+
+        while not self._stop.is_set():
+            try:
+                capture = initialize_video(self.config, camera)[0]
+            except Exception as e:
+                logger.error(f"[{camera.name}] continuous mode cannot open stream: {e}")
+                self._stop.wait(5)
+                continue
+
+            try:
+                self._read_camera(camera, gate, session_window, detection_timeout, sweep_interval, capture)
+            except Exception as e:
+                # a dead watcher thread used to vanish silently — log it and recover
+                logger.error(f"[{camera.name}] watch loop crashed: {e}", exc_info=True)
+            finally:
+                capture.release()
+                gate.reset()
+
+    def _read_camera(self, camera, gate, session_window, detection_timeout, sweep_interval, capture):
+        """Inner loop for one connected stream; returns when the stream ends."""
         recent_frames = deque(maxlen=CONFIRM_FRAMES)
         last_confirm_attempt = 0.0
         last_confirm_miss_log = 0.0
+        last_sweep = time.monotonic()
 
         polygons = getattr(camera, "polygons", None) or []
 
@@ -178,124 +203,109 @@ class ContinuousWatcher:
             height, width = frame.shape[:2]
             return bool(filter_vehicle_detections(detections, polygons, width, height, camera))
 
-        try:
-            capture = initialize_video(self.config, camera)[0]
-        except Exception as e:
-            logger.error(f"[{camera.name}] continuous mode cannot open stream: {e}")
-            return
+        session = None
+        while not self._stop.is_set():
+            ret, frame = capture.read()
+            if not ret:
+                logger.warning(f"[{camera.name}] stream ended; reopening in 2 seconds")
+                self._stop.wait(2)
+                return
 
-        try:
-            while not self._stop.is_set():
-                ret, frame = capture.read()
-                if not ret:
-                    logger.warning(f"[{camera.name}] stream ended; reopening in 2 seconds")
-                    capture.release()
-                    self._stop.wait(2)
-                    try:
-                        capture = initialize_video(self.config, camera)[0]
-                    except Exception as e:
-                        logger.warning(f"[{camera.name}] reopen failed: {e}")
-                        self._stop.wait(5)
-                    gate.reset()
-                    continue
+            gate.observe(frame)
+            now = time.monotonic()
 
-                gate.observe(frame)
-                now = time.monotonic()
-
-                session = self.sessions.get(camera.name)
-                if session:
-                    if now - gate.last_motion > session_window:
-                        logger.info(f"[{camera.name}] event window expired — finalizing {session['event_id']}")
-                        self._finalize_session(camera.name)
-                        session = None
-                        recent_frames.clear()
-                        gate.finish()
-                    else:
-                        # One event at a time. Any motion inside the sliding
-                        # window belongs to this session: keep observing, but
-                        # do not evaluate triggers, vehicles, or re-arm.
-                        continue
-
-                if gate.rearm():
-                    logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
-                recent_frames.append(_confirmation_frame(frame))
-
-                sweep_due = (
-                    sweep_interval > 0
-                    and now - last_sweep >= sweep_interval
-                    and gate.cooldown_passed()
-                )
-                if sweep_due:
-                    last_sweep = now
-
-                if not (gate.can_trigger() or sweep_due):
-                    continue
-
-                if (len(recent_frames) < CONFIRM_MIN_HITS
-                        or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
-                    continue
-                last_confirm_attempt = now
-                hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
-                if hits < CONFIRM_MIN_HITS:
-                    # visible at INFO so a failed confirmation is explainable
-                    if now - last_confirm_miss_log > 10:
-                        last_confirm_miss_log = now
-                        best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
-                        try:
-                            thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
-                        except (TypeError, ValueError):
-                            thresh = "?"
-                        logger.info(
-                            f"[{camera.name}] motion seen but no vehicle confirmed "
-                            f"({hits}/{CONFIRM_FRAMES} frames, best vehicle confidence "
-                            f"{float(best):.2f} < {thresh})"
-                        )
-                    continue
-
-                if session:
-                    event_id = session["event_id"]
-                else:
-                    event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
-                    create_event(self.config, event_id, 1, json.dumps({
-                        "type": "continuous", "camera": camera.name,
-                    }))
-                    update_event(self.config, event_id, camera_name=camera.name)
-                    claim_event(self.config, event_id)
-                    session = {
-                        "event_id": event_id,
-                        "started_at": now, "finalized": False,
-                        "identified": False, "plate_found": 0,
-                        "replay_track": {}, "car_track": {}, "stats": {},
-                    }
-                    self.sessions[camera.name] = session
-                gate.start_episode()
-                car_detections = self.vehicle_gate.detect(frame)
-                if polygons:
-                    height, width = frame.shape[:2]
-                    car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
-                logger.info(f"[{camera.name}] vehicle confirmed — processing episode {event_id}")
-                try:
-                    process_stream(
-                        self.config, event_id, camera, camera.name,
-                        datetime.now(), time.time(), self.mqtt_client,
-                        capture=capture, episode_controller=gate, initial_frame=frame,
-                        finalize_event=False, replay_track=session["replay_track"],
-                        car_track=session["car_track"], car_detections=car_detections,
-                        stats=session["stats"], vehicle_gate=self.vehicle_gate,
-                    )
-                    stats = session["stats"]
-                    if stats.get("identified"):
-                        session["identified"] = True
-                    session["plate_found"] = max(
-                        session["plate_found"], 1 if stats.get("plate_found") else 0,
-                    )
-                    # Close the event as soon as detection is done (or the hard
-                    # timeout is reached). The session stays for ID reuse only.
-                    if session["identified"] or (now - session["started_at"]) >= detection_timeout:
-                        self._finish_session(camera.name, session)
-                except Exception as e:
-                    logger.error(f"[{camera.name}] episode {event_id} failed: {e}")
-                finally:
+            session = self.sessions.get(camera.name)
+            if session:
+                if now - gate.last_motion > session_window:
+                    logger.info(f"[{camera.name}] event window expired — finalizing {session['event_id']}")
+                    self._finalize_session(camera.name)
+                    session = None
                     recent_frames.clear()
-        finally:
-            capture.release()
+                    gate.finish()
+                else:
+                    # One event at a time. Any motion inside the sliding
+                    # window belongs to this session: keep observing, but
+                    # do not evaluate triggers, vehicles, or re-arm.
+                    continue
+
+            if gate.rearm():
+                logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
+            recent_frames.append(_confirmation_frame(frame))
+
+            sweep_due = (
+                sweep_interval > 0
+                and now - last_sweep >= sweep_interval
+                and gate.cooldown_passed()
+            )
+            if sweep_due:
+                last_sweep = now
+
+            if not (gate.can_trigger() or sweep_due):
+                continue
+
+            if (len(recent_frames) < CONFIRM_MIN_HITS
+                    or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
+                continue
+            last_confirm_attempt = now
+            hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
+            if hits < CONFIRM_MIN_HITS:
+                # visible at INFO so a failed confirmation is explainable
+                if now - last_confirm_miss_log > 10:
+                    last_confirm_miss_log = now
+                    best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
+                    try:
+                        thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
+                    except (TypeError, ValueError):
+                        thresh = "?"
+                    logger.info(
+                        f"[{camera.name}] motion seen but no vehicle confirmed "
+                        f"({hits}/{CONFIRM_FRAMES} frames, best vehicle confidence "
+                        f"{float(best):.2f} < {thresh})"
+                    )
+                continue
+
+            if session:
+                event_id = session["event_id"]
+            else:
+                event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
+                create_event(self.config, event_id, 1, json.dumps({
+                    "type": "continuous", "camera": camera.name,
+                }))
+                update_event(self.config, event_id, camera_name=camera.name)
+                claim_event(self.config, event_id)
+                session = {
+                    "event_id": event_id,
+                    "started_at": now, "finalized": False,
+                    "identified": False, "plate_found": 0,
+                    "replay_track": {}, "car_track": {}, "stats": {},
+                }
+                self.sessions[camera.name] = session
+            gate.start_episode()
+            car_detections = self.vehicle_gate.detect(frame)
+            if polygons:
+                height, width = frame.shape[:2]
+                car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
+            logger.info(f"[{camera.name}] vehicle confirmed — processing episode {event_id}")
+            try:
+                process_stream(
+                    self.config, event_id, camera, camera.name,
+                    datetime.now(), time.time(), self.mqtt_client,
+                    capture=capture, episode_controller=gate, initial_frame=frame,
+                    finalize_event=False, replay_track=session["replay_track"],
+                    car_track=session["car_track"], car_detections=car_detections,
+                    stats=session["stats"], vehicle_gate=self.vehicle_gate,
+                )
+                stats = session["stats"]
+                if stats.get("identified"):
+                    session["identified"] = True
+                session["plate_found"] = max(
+                    session["plate_found"], 1 if stats.get("plate_found") else 0,
+                )
+                # Close the event as soon as detection is done (or the hard
+                # timeout is reached). The session stays for ID reuse only.
+                if session["identified"] or (now - session["started_at"]) >= detection_timeout:
+                    self._finish_session(camera.name, session)
+            except Exception as e:
+                logger.error(f"[{camera.name}] episode {event_id} failed: {e}")
+            finally:
+                recent_frames.clear()
