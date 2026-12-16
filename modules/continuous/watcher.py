@@ -60,6 +60,7 @@ class ContinuousWatcher:
         self.vehicle_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
+            conf_thresh=getattr(config, "continuous_vehicle_confidence", 0.5),
         )
 
     def start(self):
@@ -164,6 +165,7 @@ class ContinuousWatcher:
         last_sweep = time.monotonic()
         recent_frames = deque(maxlen=CONFIRM_FRAMES)
         last_confirm_attempt = 0.0
+        last_confirm_miss_log = 0.0
 
         polygons = getattr(camera, "polygons", None) or []
 
@@ -235,7 +237,19 @@ class ContinuousWatcher:
                 last_confirm_attempt = now
                 hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
                 if hits < CONFIRM_MIN_HITS:
-                    logger.debug(f"[{camera.name}] motion was not confirmed as a vehicle ({hits}/{CONFIRM_FRAMES}); skipping")
+                    # visible at INFO so a failed confirmation is explainable
+                    if now - last_confirm_miss_log > 10:
+                        last_confirm_miss_log = now
+                        best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
+                        try:
+                            thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
+                        except (TypeError, ValueError):
+                            thresh = "?"
+                        logger.info(
+                            f"[{camera.name}] motion seen but no vehicle confirmed "
+                            f"({hits}/{CONFIRM_FRAMES} frames, best vehicle confidence "
+                            f"{float(best):.2f} < {thresh})"
+                        )
                     continue
 
                 if session:

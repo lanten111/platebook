@@ -85,6 +85,7 @@ class Config:
     continuous_max_cameras: int = 3
     continuous_vehicle_model: str = "rf-detr-nano-384-coco"
     continuous_sweep_interval_sec: int = 0
+    continuous_vehicle_confidence: float = 0.5
     events_table_name: str = None
     plate_events_table_name: str = None
     plates_table_name: Optional[str] = None
@@ -139,6 +140,7 @@ DEFAULT_CONFIG = {
         "continuous_max_cameras": 3,
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
         "continuous_sweep_interval_sec": 0,
+        "continuous_vehicle_confidence": 0.5,
         "db_path": "platebook.db",
         "log_file_path": "plate_recogniser.log",
         "snapshots_path": "snapshots",
@@ -377,6 +379,7 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         continuous_max_cameras=int(data.get("plate_recogniser", {}).get("continuous_max_cameras", 3)),
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
         continuous_sweep_interval_sec=int(data.get("plate_recogniser", {}).get("continuous_sweep_interval_sec", 0)),
+        continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
         date_format=date_format,
         default_objects=default_objects,
         table=table,
@@ -489,6 +492,7 @@ def config_to_dict(config: Config) -> dict:
             "continuous_max_cameras": config.continuous_max_cameras,
             "continuous_vehicle_model": config.continuous_vehicle_model,
             "continuous_sweep_interval_sec": config.continuous_sweep_interval_sec,
+            "continuous_vehicle_confidence": config.continuous_vehicle_confidence,
             "events_table_name": config.events_table_name,
             "plate_events_table_name": config.plate_events_table_name,
             "plates_table_name": config.plates_table_name,

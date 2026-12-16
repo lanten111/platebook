@@ -68,7 +68,7 @@
                               'continuous_event_window_sec', 'continuous_cooldown_sec',
                               'continuous_max_cameras', 'continuous_sweep_interval_sec',
                               'mqtt_destination_port', 'guest_plate_expiry_hours'],
-                    FLOAT: ['fuzzy_match', 'detection_resize_factor'],
+                    FLOAT: ['fuzzy_match', 'detection_resize_factor', 'continuous_vehicle_confidence'],
                     toggleObject(obj) {
                         const i = this.cfg.objects.indexOf(obj);
                         if (i >= 0) this.cfg.objects.splice(i, 1);
@@ -854,6 +854,17 @@
                         this.stopTestLogs();
                     }
                 },
+                async cancelTestVideo() {
+                    try {
+                        const resp = await fetch('/test-video/cancel', { method: 'POST' });
+                        if (resp.ok) {
+                            const data = await resp.json();
+                            this.notify(data.cancelled?.length
+                                ? 'Cancelling — partial results are coming'
+                                : (data.message || 'Nothing to cancel'));
+                        }
+                    } catch (e) { this.notify('Network error', 'error'); }
+                },
                 async togglePlate(plateId, enabled) {                    this.showLoader(enabled ? 'Enabling plate...' : 'Disabling plate...');
                     try {
                         const body = new URLSearchParams({ enabled: enabled ? '1' : '0' });
@@ -1365,6 +1376,7 @@
                             </select>
                         </label>
                         <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing" x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
+                        <button class="btn btn-danger btn-sm" x-show="$store.ui.processing" @click="$store.ui.cancelTestVideo()">Cancel</button>
                     </div>
                     <div class="help" style="margin-top:8px;">Settings above apply to the next run. Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
                     <template x-if="$store.ui.processing">

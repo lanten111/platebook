@@ -76,6 +76,7 @@ def _config():
     config.continuous_sweep_interval_sec = 0
     config.detection_timeout_in_sec = 120
     config.continuous_vehicle_model = "rf-detr-nano-384-coco"
+    config.continuous_vehicle_confidence = 0.5
     config.objects = ["car"]
     config.mqtt_server = "localhost"
     config.mqtt_port = 1883

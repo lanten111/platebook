@@ -15,6 +15,7 @@ from platebook.video.helpers import (
     find_similar_plate_group,
 )
 from platebook.logger import setup_logger
+from platebook.runtime import cancel
 from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
 from platebook.timing_logger import append_timings
 
@@ -178,6 +179,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     frame_count = 0
     predictions = 0
     plate_found = 0
+    cancelled = False
     # after a registered-plate match, real events keep plate detection (and the
     # replay overlay) running for a short tail, then finish; debug/benchmark
     # runs process the entire clip so the accuracy stats cover every frame
@@ -239,6 +241,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         # or the session controller ends it earlier
         while (identified_flag and tail_on_identify) or (
                 episode_controller.should_continue() if episode_controller else vehicle_in_detection_zone == 1):
+            if cancel.is_requested(event_id):
+                logger.info(f"[{event_id}] cancel requested — stopping early")
+                cancelled = True
+                break
             if time.time() - frame_process_time > config.detection_timeout_in_sec:
                 logger.warning(f"Detection timeout {config.detection_timeout_in_sec} reached for event {event_id}, with frame skipping {frame_skip}, stopping processing")
                 break
@@ -428,6 +434,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             stats.update({
                 "frames": frame_count,
                 "prediction_frames": predictions,
+                "cancelled": cancelled,
                 "t_read": t_read,
                 "t_resize": t_resize,
                 "resized_frames": resized_frames,

@@ -25,6 +25,7 @@ from platebook.metrics.store import (
     list_metrics,
 )
 from modules.benchmark.video import is_allowed_file, process_uploaded_video
+from platebook.runtime import cancel
 from modules.model_downloader import download_configured_models
 
 from modules.services.event_service import get_events, get_event_clip, delete_event
@@ -511,6 +512,16 @@ def upload_test_video_api():
     finally:
         if os.path.exists(tmp.name):
             os.unlink(tmp.name)
+
+
+@app.route("/test-video/cancel", methods=["POST"])
+def cancel_test_video_api():
+    """Ask the currently running debug upload to stop; it returns partial results."""
+    cancelled = cancel.cancel_all(prefixes=("test-upload", "continuous-"))
+    if not cancelled:
+        return jsonify({"cancelled": [], "message": "No debug run is currently processing."})
+    logger.info(f"Cancel requested for debug run(s): {', '.join(cancelled)}")
+    return jsonify({"cancelled": cancelled})
 
 
 @app.route("/status", methods=["GET"])

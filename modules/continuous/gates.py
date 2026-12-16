@@ -92,7 +92,8 @@ class VehicleGate:
     def __init__(self, model_name="rf-detr-nano-384-coco", objects=None, conf_thresh=0.5):
         self.model_name = model_name
         self.objects = set(objects or ["car", "motorcycle", "bus", "truck"])
-        self.conf_thresh = conf_thresh
+        self.conf_thresh = float(conf_thresh)
+        self.last_best_conf = 0.0
         self._detector = None
         self._failed = False
         self._lock = threading.Lock()
@@ -118,7 +119,12 @@ class VehicleGate:
         return self._detector
 
     def detect(self, frame):
-        """Return all COCO detections for a frame (empty list on failure)."""
+        """Return all COCO detections for a frame (empty list on failure).
+
+        ``last_best_conf`` keeps the best vehicle-label confidence seen on the
+        last call (before thresholding) so callers can explain a miss.
+        """
+        self.last_best_conf = 0.0
         try:
             with self._lock:
                 detector = self._get_detector()
@@ -130,11 +136,15 @@ class VehicleGate:
             return []
         if not isinstance(results, (list, tuple)):
             return []
-        return [
-            result for result in results
-            if getattr(result, "label", None) in self.objects
-            and (getattr(result, "confidence", 0) or 0) >= self.conf_thresh
-        ]
+        kept = []
+        for result in results:
+            label = getattr(result, "label", None)
+            confidence = getattr(result, "confidence", 0) or 0
+            if label in self.objects:
+                self.last_best_conf = max(self.last_best_conf, float(confidence))
+                if confidence >= self.conf_thresh:
+                    kept.append(result)
+        return kept
 
     def vehicle_detected(self, frame):
         results = self.detect(frame)
