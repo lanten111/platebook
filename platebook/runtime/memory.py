@@ -26,7 +26,8 @@ def start_memory_monitor(interval_sec: int = 60):
         while not stop.wait(interval_sec):
             rss_mb = current_rss_mb()
             if rss_mb is not None:
-                logger.info("Process RSS: %.0f MB", rss_mb)
+                # debug level: periodic RSS lines clutter the INFO log
+                logger.debug("Process RSS: %.0f MB", rss_mb)
 
     threading.Thread(target=_loop, daemon=True, name="memory-monitor").start()
     return stop
