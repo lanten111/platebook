@@ -163,8 +163,23 @@
                 };
             };
 
-            window.polygonEditor = function (camera, close, targetField, mode) {
-                // single-zone editor: one polygon per zone setting; what the
+            // turn hover-only setting descriptions into visible help text
+            window.showSettingHelp = function () {
+                const panel = document.getElementById('configPanel');
+                if (!panel) return;
+                panel.querySelectorAll('div[title], label[title]').forEach(el => {
+                    if (el.closest('.polygon-modal')) return;
+                    const text = (el.getAttribute('title') || '').trim();
+                    el.removeAttribute('title');
+                    if (!text || el.querySelector(':scope > .help')) return;
+                    const help = document.createElement('div');
+                    help.className = 'help';
+                    help.textContent = text;
+                    el.appendChild(help);
+                });
+            };
+
+            window.polygonEditor = function (camera, close, targetField, mode) {                // single-zone editor: one polygon per zone setting; what the
                 // zone *does* comes from which camera field references its
                 // name. Adding fixes the name; only editing may retype it.
                 const DEFAULT_NAMES = {
@@ -998,7 +1013,7 @@
         });
     </script>
 </head>
-<body x-data :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''" x-init="$store.ui.startStatusPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents()">
+<body x-data x-init="$store.ui.startStatusPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
     <header class="topbar">
         <div class="brand">
             <img class="brand-logo" src="/static/icon.png" alt="PlateBook">
