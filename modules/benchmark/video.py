@@ -155,12 +155,15 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
             ))
 
         # Record the effective models so benchmark metrics show what this run
-        # actually used, not just the configured defaults.
+        # actually used, not just the configured defaults. The ALPR object
+        # doesn't expose the model names, so read them from the overrides
+        # (falling back to the configured values).
+        saved_fast_alpr = config.fast_alpr
         config.metrics_models_override = {
-            "plate_detector_model": getattr(getattr(config, "alpr", None), "plate_detector_model", None)
-                                    or getattr(getattr(config, "fast_alpr", None), "plate_detector_model", None),
-            "ocr_model": getattr(getattr(config, "alpr", None), "ocr_model", None)
-                         or getattr(getattr(config, "fast_alpr", None), "ocr_model", None),
+            "plate_detector_model": detector_model_override
+                                     or getattr(saved_fast_alpr, "plate_detector_model", None),
+            "ocr_model": ocr_model_override
+                         or getattr(saved_fast_alpr, "ocr_model", None),
             "vehicle_model": vehicle_model_override or getattr(config, "continuous_vehicle_model", None),
         }
 
