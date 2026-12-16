@@ -42,9 +42,8 @@ def zone_functions(camera):
 
     A drawn zone means nothing on its own — where its name is referenced in
     the camera configuration decides what it does: ``zones`` makes it part of
-    the detection area, ``trigger_zones`` fires the HA binary sensor, and
-    ``first_zone``/``last_zone`` define the entry/exit markers used for travel
-    direction.
+    the detection area, and ``first_zone``/``last_zone`` define the entry/exit
+    markers used for travel direction.
     """
     functions = {}
 
@@ -55,8 +54,6 @@ def zone_functions(camera):
 
     for name in _as_list(getattr(camera, "zones", None)):
         add(name, "include")
-    for name in _as_list(getattr(camera, "trigger_zones", None)):
-        add(name, "trigger")
     add(getattr(camera, "first_zone", None), "first")
     add(getattr(camera, "last_zone", None), "last")
     return functions
@@ -67,7 +64,7 @@ def zone_flags(x, y, polygons, camera=None):
     functions = zone_functions(camera) if camera is not None else {}
     included = False
     has_include = False
-    trigger, first, last = [], [], []
+    first, last = [], []
     for zone in _as_list(polygons):
         name = str(zone.get("name") or "").strip()
         if not name:
@@ -79,8 +76,6 @@ def zone_flags(x, y, polygons, camera=None):
             continue
         if "include" in roles:
             included = True
-        if "trigger" in roles:
-            trigger.append(name)
         if "first" in roles:
             first.append(name)
         if "last" in roles:
@@ -89,7 +84,6 @@ def zone_flags(x, y, polygons, camera=None):
         "included": included,
         "has_include": has_include,
         "excluded": False,
-        "trigger": trigger,
         "first": first,
         "last": last,
     }

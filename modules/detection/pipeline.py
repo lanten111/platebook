@@ -650,7 +650,6 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                                 send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
                                 detected_plate=detected_plate, matched_plate=matched_plate,
                                 fuzzy_score=fuzzy_score, identified=True,
-                                is_trigger_zone_reached=False, trigger_zones="",
                                 direction=direction,
                                 entered_zones=zone_names, detected_at=detected_at,
                                 identified_at=group["identified_at"], image_path=plate_snapshot_path)

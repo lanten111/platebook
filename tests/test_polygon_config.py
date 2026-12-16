@@ -24,7 +24,6 @@ def test_apply_config_updates_polygons_and_zone_filter():
                 "rtsp_url": "rtsp://cam/1",
                 "enabled": True,
                 "zones": ["driveway"],
-                "trigger_zones": [],
                 "first_zone": "entrance",
                 "last_zone": "exit",
                 "polygons": [

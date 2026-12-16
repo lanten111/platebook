@@ -13,7 +13,6 @@ class Camera:
     video_file_name: str = None
     enabled: bool = None
     zones: List[str] = field(default_factory=list)
-    trigger_zones: List[str] = field(default_factory=list)
     first_zone: Optional[str] = None
     last_zone: Optional[str] = None
     polygons: List[Dict[str, Any]] = field(default_factory=list)
@@ -174,7 +173,7 @@ def _normalize_polygons(raw) -> list:
     """Validate camera polygons: unique names with >=3 normalized points.
 
     A zone's function is decided by which camera field references its name
-    (``zones``/``trigger_zones``/``first_zone``/``last_zone``), so only the
+    (``zones``/``first_zone``/``last_zone``), so only the
     geometry is stored here.
     """
     if not isinstance(raw, list):
@@ -296,7 +295,6 @@ def get_yaml_config() -> dict[Any, Any] | Config:
                 first_zone=camera.get("first_zone", None),
                 last_zone=camera.get("last_zone", None),
                 zones=camera.get("zones", []),
-                trigger_zones=camera.get("trigger_zones", []),
                 polygons=_normalize_polygons(camera.get("polygons")),
                 name=camera.get("name", []),
             )
@@ -504,7 +502,6 @@ def config_to_dict(config: Config) -> dict:
                     "video_file_name": cam.video_file_name,
                     "enabled": cam.enabled,
                     "zones": cam.zones,
-                    "trigger_zones": cam.trigger_zones,
                     "first_zone": cam.first_zone,
                     "last_zone": cam.last_zone,
                     "polygons": cam.polygons or [],
@@ -643,7 +640,6 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
                         video_file_name=cam_data.get("video_file_name"),
                         enabled=cam_data.get("enabled"),
                         zones=cam_data.get("zones", []),
-                        trigger_zones=cam_data.get("trigger_zones", []),
                         first_zone=cam_data.get("first_zone"),
                         last_zone=cam_data.get("last_zone"),
                         polygons=_normalize_polygons(cam_data.get("polygons")),

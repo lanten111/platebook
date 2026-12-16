@@ -23,9 +23,9 @@ def _zone(name, points):
     return {"name": name, "points": points}
 
 
-def _camera(zones=(), trigger_zones=(), first_zone="", last_zone=""):
+def _camera(zones=(), first_zone="", last_zone=""):
     return SimpleNamespace(
-        zones=list(zones), trigger_zones=list(trigger_zones),
+        zones=list(zones),
         first_zone=first_zone, last_zone=last_zone,
     )
 
@@ -38,11 +38,9 @@ def test_point_in_polygon():
 
 
 def test_zone_functions_come_from_camera_fields():
-    camera = _camera(zones=["driveway"], trigger_zones=["gate"],
-                     first_zone="entry", last_zone="exit")
+    camera = _camera(zones=["driveway"], first_zone="entry", last_zone="exit")
     assert zone_functions(camera) == {
         "driveway": {"include"},
-        "gate": {"trigger"},
         "entry": {"first"},
         "exit": {"last"},
     }
@@ -51,16 +49,13 @@ def test_zone_functions_come_from_camera_fields():
 def test_zone_flags_classify_by_field_membership():
     zones = [
         _zone("driveway", SQUARE),
-        _zone("gate", SMALL_SQUARE),
         _zone("entry", [[0.0, 0.0], [0.1, 0.0], [0.1, 1.0], [0.0, 1.0]]),
         _zone("unwired", SQUARE),  # drawn but referenced by no field
     ]
-    camera = _camera(zones=["driveway"], trigger_zones=["gate"],
-                     first_zone="entry", last_zone="exit")
+    camera = _camera(zones=["driveway"], first_zone="entry", last_zone="exit")
     flags = zone_flags(0.5, 0.5, zones, camera)
     assert flags["included"] is True          # driveway includes the point
     assert flags["has_include"] is True
-    assert flags["trigger"] == ["gate"]       # gate covers the center too
     assert flags["first"] == [] and flags["last"] == []
     # a zone referenced by no field is inert
     assert zone_flags(0.5, 0.5, [_zone("unwired", SQUARE)], camera)["included"] is False

@@ -331,7 +331,7 @@
                                 {% endfor %}
                             </select>
                         </div>
-                        <div>
+                        <div title="Changed pixels (on a 160x90 preview) needed to count as motion. Higher is less sensitive.">
                             <label class="label">Motion Threshold</label>
                             <input type="number" x-model.number="cfg.continuous_motion_threshold" class="input">
                         </div>
@@ -339,7 +339,7 @@
                             <label class="label">Inactivity (sec)</label>
                             <input type="number" x-model.number="cfg.continuous_inactivity_sec" class="input">
                         </div>
-                        <div>
+                        <div title="Motion within this window keeps one event open; a new episode only starts after it expires.">
                             <label class="label">Event Window (sec)</label>
                             <input type="number" x-model.number="cfg.continuous_event_window_sec" class="input">
                         </div>
@@ -401,16 +401,6 @@
                                             x-show="cfg.detection_mode === 'continuous'"
                                             @click="openPolygonEditor(i, 'zones', cam.zones ? 'edit' : 'add')"
                                             x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
-                                </div>
-                            </div>
-                            <div title="Zones that drive a Home Assistant binary sensor (e.g. a gate).">
-                                <label class="label">Trigger zones</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.trigger_zones" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'trigger_zones', cam.trigger_zones ? 'edit' : 'add')"
-                                            x-text="cam.trigger_zones ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
                             <div>

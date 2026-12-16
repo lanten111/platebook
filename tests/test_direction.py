@@ -94,7 +94,7 @@ def test_continuous_mode_resolves_direction_from_polygon_crossings():
     camera = SimpleNamespace(
         name="gate_cam",
         rtsp_url=None, video_file_name="clip.mp4",
-        zones=["Zone 1"], trigger_zones=[],
+        zones=["Zone 1"],
         first_zone="First zone", last_zone="Last zone",
         polygons=[
             {"name": "Zone 1", "points": [[0, 0], [1, 0], [1, 1], [0, 1]]},

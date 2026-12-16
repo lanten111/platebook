@@ -90,8 +90,6 @@ def test_send_mqtt_message_submits_publish_for_values_and_snapshot(mock_open, mo
         fuzzy_score=0.5,
         direction="N",
         identified=True,
-        is_trigger_zone_reached=True,
-        trigger_zones=["zone1"],
         entered_zones=["zoneA"],
         image_path="/tmp/img.jpg",
         detected_at="2020-01-01",

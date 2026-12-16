@@ -58,7 +58,6 @@ def _prepare_test_source(config: Config, video_path: str, event_id: str) -> Came
         video_file_name=source_name,
         enabled=True,
         zones=[],
-        trigger_zones=[],
         first_zone=None,
         last_zone=None,
     )

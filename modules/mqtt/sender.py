@@ -25,8 +25,6 @@ def build_vehicle_data(
     direction=None,
     identified=None,
     confidence=None,
-    is_trigger_zone_reached=None,
-    trigger_zones=None,
     entered_zones=None,
     image_path=None,
     detected_at=None,
@@ -36,14 +34,12 @@ def build_vehicle_data(
 ):
     """Build the detection payload shared by MQTT and webhook destinations."""
     return {
-        "trigger_zone_reached": (bool(is_trigger_zone_reached) if is_trigger_zone_reached is not None else None),
         "identified": bool(identified) if identified is not None else None,
         "detected": True,
         "fuzzy_score": fuzzy_score if fuzzy_score is not None else None,
         "detected_plate": (detected_plate.upper() if detected_plate is not None else None),
         "vehicle_plate": matched_plate["number"] if matched_plate is not None else None,
         "entered_zones": ", ".join(entered_zones or []),
-        "trigger_zones": ", ".join(trigger_zones or []),
         "frigate_event_id": frigate_event_id if frigate_event_id is not None else None,
         "camera_name": camera_name if camera_name is not None else None,
         "confidence": confidence if confidence is not None else None,
@@ -107,8 +103,6 @@ def send_mqtt_message(
     direction=None,
     identified=None,
     confidence=None,
-    is_trigger_zone_reached=None,
-    trigger_zones=None,
     entered_zones=None,
     image_path=None,
     detected_at=None,
@@ -139,8 +133,6 @@ def send_mqtt_message(
         direction=direction,
         identified=identified,
         confidence=confidence,
-        is_trigger_zone_reached=is_trigger_zone_reached,
-        trigger_zones=trigger_zones,
         entered_zones=entered_zones,
         image_path=image_path,
         detected_at=detected_at,
@@ -158,7 +150,7 @@ def send_mqtt_message(
     base_topic = (getattr(config, "discovery_topic", None) or "homeassistant").rstrip("/")
 
     for key, value in vehicle_data.items():
-        if key == "detected" or key == "trigger_zone_reached":
+        if key == "detected":
             if value is not None:
                 discovery_topic = f"{base_topic}/binary_sensor/vehicle_data/{key}/config"
                 state_topic = f"{base_topic}/binary_sensor/vehicle_data/{key}/state"
@@ -224,14 +216,6 @@ def send_mqtt_message(
         reset_binary_sensor_state_after_delay,
         config,
         "detected",
-        config.binary_sensor_reset_in_sec,
-        False,
-        client,
-    )
-    config.executor.submit(
-        reset_binary_sensor_state_after_delay,
-        config,
-        "trigger_zone_reached",
         config.binary_sensor_reset_in_sec,
         False,
         client,

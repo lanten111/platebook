@@ -29,8 +29,7 @@
                 cfg.notification_zones = cfg.notification_zones.join(', ');
                 (cfg.cameras || []).forEach(cam => {
                     cam.zones = (cam.zones || []).join(', ');
-                    cam.trigger_zones = (cam.trigger_zones || []).join(', ');
-                    if (!Array.isArray(cam.polygons)) cam.polygons = [];
+                                        if (!Array.isArray(cam.polygons)) cam.polygons = [];
                 });
                 const savedCfg = JSON.parse(JSON.stringify(cfg));
                 return {
@@ -115,8 +114,7 @@
                         out.objects = (out.objects || []).filter(Boolean);
                         (out.cameras || []).forEach(cam => {
                             cam.zones = String(cam.zones || '').split(',').map(s => s.trim()).filter(Boolean);
-                            cam.trigger_zones = String(cam.trigger_zones || '').split(',').map(s => s.trim()).filter(Boolean);
-                            cam.polygons = Array.isArray(cam.polygons) ? cam.polygons : [];
+                                                        cam.polygons = Array.isArray(cam.polygons) ? cam.polygons : [];
                         });
                         out.notification_zones = String(out.notification_zones || '').split(',')
                             .map(s => s.trim()).filter(Boolean);
@@ -157,7 +155,7 @@
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
                         this.cfg.cameras.push({
                             name: '', rtsp_url: '', video_file_name: '', enabled: true,
-                            zones: '', trigger_zones: '', first_zone: '', last_zone: '', polygons: [],
+                            zones: '', first_zone: '', last_zone: '', polygons: [],
                         });
                     },
                 };
@@ -184,12 +182,11 @@
                 // name. Adding fixes the name; only editing may retype it.
                 const DEFAULT_NAMES = {
                     zones: n => 'Zone ' + n,
-                    trigger_zones: n => n > 1 ? 'Trigger zone ' + n : 'Trigger zone',
                     first_zone: () => 'First zone',
                     last_zone: () => 'Last zone',
                 };
                 const FIELD_LABELS = {
-                    zones: 'Zones', trigger_zones: 'Trigger zones',
+                    zones: 'Zones',
                     first_zone: 'First zone', last_zone: 'Last zone',
                 };
                 const lower = s => String(s || '').trim().toLowerCase();
@@ -202,7 +199,7 @@
                     existedName: '',     // name at open time, for rename sync
                     originalPolygons: JSON.parse(JSON.stringify(camera.polygons || [])),
                     originalFields: {
-                        zones: camera.zones, trigger_zones: camera.trigger_zones,
+                        zones: camera.zones,
                         first_zone: camera.first_zone, last_zone: camera.last_zone,
                     },
                     dragging: -1,
@@ -225,7 +222,7 @@
                         this.camera[field] = names.join(', ');
                     },
                     fieldReplace(oldName, newName) {
-                        ['zones', 'trigger_zones', 'first_zone', 'last_zone'].forEach(field => {
+                        ['zones', 'first_zone', 'last_zone'].forEach(field => {
                             const names = this.fieldNames(field);
                             const i = names.findIndex(n => lower(n) === lower(oldName));
                             if (i >= 0) {
@@ -236,7 +233,7 @@
                         });
                     },
                     fieldRemove(name) {
-                        ['zones', 'trigger_zones', 'first_zone', 'last_zone'].forEach(field => {
+                        ['zones', 'first_zone', 'last_zone'].forEach(field => {
                             const names = this.fieldNames(field);
                             const i = names.findIndex(n => lower(n) === lower(name));
                             if (i >= 0) {

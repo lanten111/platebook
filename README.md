@@ -184,7 +184,7 @@ Guest plates are temporary registrations for visitors:
 
 Results are published as Home Assistant discovery entities under `discovery_topic` (default `homeassistant`):
 
-- **Binary sensors** — `Detected` and `Trigger Zone Reached`; `Detected` auto-resets to off after `binary_sensor_reset_in_sec`.
+- **Binary sensor** — `Detected`; auto-resets to off after `binary_sensor_reset_in_sec`.
 - **Sensors** — one per field: detected plate, registered plate, confidence, fuzzy score, camera name, zone/direction metadata, owner, brand, model and timestamps.
 - **Camera** — a snapshot entity (`snapshot`) fed from the saved plate image.
 
@@ -262,7 +262,6 @@ Each camera entry supports:
 | `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
 | `enabled` | Enable or disable the camera. |
 | `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
-| `trigger_zones` | Zones that drive a Home Assistant binary sensor. |
 | `first_zone` / `last_zone` | Entry/exit zones used for travel direction. |
 
 ### Polygon zones (continuous mode)
@@ -274,7 +273,6 @@ field references its name:
 | Referenced in | Zone function |
 | --- | --- |
 | `zones` | Detection area — vehicles and plate reads whose box anchor falls outside these polygons are ignored. |
-| `trigger_zones` | Drives the Home Assistant trigger sensor. |
 | `first_zone` | Entry marker for travel direction. |
 | `last_zone` | Exit marker for travel direction. |
 
