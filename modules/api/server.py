@@ -26,6 +26,7 @@ from platebook.metrics.store import (
 )
 from modules.benchmark.video import is_allowed_file, process_uploaded_video
 from platebook.runtime import cancel
+from platebook.runtime import progress
 from modules.model_downloader import download_configured_models
 
 from modules.services.event_service import get_events, get_event_clip, delete_event
@@ -528,6 +529,12 @@ def cancel_test_video_api():
         return jsonify({"cancelled": [], "message": "No debug run is currently processing."})
     logger.info(f"Cancel requested for debug run(s): {', '.join(cancelled)}")
     return jsonify({"cancelled": cancelled})
+
+
+@app.route("/test-video/progress", methods=["GET"])
+def test_video_progress_api():
+    """Live frame progress for the running debug upload."""
+    return jsonify(progress.current() or {})
 
 
 @app.route("/status", methods=["GET"])

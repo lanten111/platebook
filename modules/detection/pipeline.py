@@ -16,6 +16,7 @@ from platebook.video.helpers import (
 )
 from platebook.logger import setup_logger
 from platebook.runtime import cancel
+from platebook.runtime import progress
 from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
 from platebook.timing_logger import append_timings
 
@@ -268,10 +269,17 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             if episode_controller is not None:
                 episode_controller.observe(frame)
 
+            if event_id.startswith("test-upload"):
+                progress.update(event_id, frame_count)
+
             frame_count += 1
             if frame_count == 1:
                 width, height = frame_dimensions(frame)
                 processing_resolution = _scaled_resolution(width, height, resize_factor)
+                if event_id.startswith("test-upload"):
+                    # debug upload: expose live progress (total frames are only
+                    # known for file sources; live streams report 0)
+                    progress.register(event_id, int(video_capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
                 if (cap_w, cap_h) != (width, height):
                     logger.warning(
                         f"[{event_id}] CAP_PROP reported {cap_w}x{cap_h} but frames are "

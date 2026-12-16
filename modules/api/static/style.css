@@ -491,6 +491,8 @@ textarea.input { resize: vertical; }
 }
 @keyframes pb-spin { to { transform: rotate(360deg); } }
 .debug-workspace-loader .loader-text { color: #cdd3dd; font-size: 13px; }
+.loader-bar { width: 240px; height: 8px; background: #2a3140; border-radius: 4px; overflow: hidden; }
+.loader-bar-fill { height: 100%; background: #2563eb; transition: width .4s ease; }
 
 /* ---------- Notifications / loader ---------- */
 .notif {

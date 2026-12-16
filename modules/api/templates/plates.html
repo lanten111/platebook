@@ -690,6 +690,8 @@
                 testUploadMode: 'alpr',
                 processing: false,
                 testLogs: [],
+                progressPct: null,
+                progressText: null,
                 testLogTimer: null,
                 startTestLogs() {
                     this.stopTestLogs();
@@ -703,11 +705,24 @@
                                 const el = document.getElementById('testLogBox');
                                 if (el) el.scrollTop = el.scrollHeight;
                             }
+                            const progressResp = await fetch('/test-video/progress');
+                            if (progressResp.ok) {
+                                const p = await progressResp.json();
+                                if (p.total > 0) {
+                                    this.progressPct = Math.min(100, Math.round((p.frames || 0) / p.total * 100));
+                                    this.progressText = `Processing — ${this.progressPct}% (${p.frames || 0}/${p.total} frames)`;
+                                } else if ((p.frames || 0) > 0) {
+                                    this.progressPct = null;
+                                    this.progressText = `Processing — ${p.frames} frames`;
+                                }
+                            }
                         } catch (e) { /* keep polling on transient errors */ }
                     }, 1500);
                 },
                 stopTestLogs() {
                     if (this.testLogTimer) { clearInterval(this.testLogTimer); this.testLogTimer = null; }
+                    this.progressPct = null;
+                    this.progressText = null;
                 },
                 backToTestUpload() {
                     this.testResult = null;
@@ -1263,7 +1278,10 @@
             <div class="card debug-outer events-outer workspace debug-workspace">
                 <div class="debug-workspace-loader" x-show="$store.ui.processing" x-cloak>
                     <div class="loader-spinner"></div>
-                    <div class="loader-text">Processing — the run stops automatically when the clip ends</div>
+                    <div class="loader-text" x-text="$store.ui.progressText || 'Processing — the run stops automatically when the clip ends'"></div>
+                    <div class="loader-bar" x-show="$store.ui.progressPct !== null">
+                        <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
+                    </div>
                 </div>
                 <div class="workspace-top debug-top">
                     <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>

@@ -26,6 +26,7 @@ import numpy as np
 from platebook.video.helpers import resolve_resize_factor
 from platebook.logger import setup_logger
 from platebook.runtime import cancel
+from platebook.runtime import progress
 
 from modules.configuration.settings import Config, Camera
 from modules.services.event_service import create_event
@@ -198,6 +199,7 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
             process_stream(config, event_id, camera, "test-upload", detected_at, wall_start, None, **stream_kwargs)
         finally:
             cancel.unregister(event_id)
+            progress.unregister(event_id)
         if cancel.is_requested(event_id):
             stats["cancelled"] = True
             logger.info(f"[{event_id}] run cancelled by user — returning partial results")
