@@ -351,8 +351,11 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 append_timings("alpr_process", predict_elapsed)
                 results_process_start = time.time()
                 if alpr_results and camera_polygons:
+                    # the plate box anchor: fast-alpr nests the box under
+                    # .detection.bounding_box, which is what vehicle_anchor reads
                     anchor = vehicle_anchor(
-                        alpr_results[0], processing_resolution[0], processing_resolution[1]
+                        getattr(alpr_results[0], "detection", alpr_results[0]),
+                        processing_resolution[0], processing_resolution[1],
                     )
                     if anchor:
                         zone_sequence = update_zone_sequence(

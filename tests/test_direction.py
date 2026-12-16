@@ -2,6 +2,8 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 import modules.detection.pipeline as sp
 
 
@@ -81,3 +83,101 @@ def test_frigate_caller_forwards_entered_zones_to_process_stream():
         )
 
     assert mock_stream.call_args.kwargs.get("entered_zones") == ["plate_driveway"]
+
+
+def test_continuous_mode_resolves_direction_from_polygon_crossings():
+    """No Frigate zones here: direction comes from the order of polygon
+    crossings -- the plate-box anchor enters the First zone polygon, then the
+    Last zone polygon, so process_results must receive direction="entering"."""
+    import numpy as np
+
+    camera = SimpleNamespace(
+        name="gate_cam",
+        rtsp_url=None, video_file_name="clip.mp4",
+        zones=["Zone 1"], trigger_zones=[],
+        first_zone="First zone", last_zone="Last zone",
+        polygons=[
+            {"name": "Zone 1", "points": [[0, 0], [1, 0], [1, 1], [0, 1]]},
+            {"name": "First zone", "points": [[0, 0.7], [0.4, 0.7], [0.4, 1], [0, 1]]},
+            {"name": "Last zone", "points": [[0.6, 0.7], [1, 0.7], [1, 1], [0.6, 1]]},
+        ],
+    )
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 1
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.overlay_replays = False
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+
+    class MovingBox:
+        """Plate box hops from the left strip to the right strip."""
+        boxes = iter([
+            (0, 1, 2, 3),     # anchor (0.25, 0.75) -> inside First zone
+            (3.2, 1, 4, 3),   # anchor (0.90, 0.75) -> inside Last zone
+        ])
+        def predict(self, frame):
+            box = next(self.boxes, (3.2, 1, 4, 3))
+            result = Mock()
+            result.ocr.text = "TEST123"
+            result.ocr.confidence = 0.9
+            result.detection.bounding_box.x1, result.detection.bounding_box.y1 = box[0], box[1]
+            result.detection.bounding_box.x2, result.detection.bounding_box.y2 = box[2], box[3]
+            return [result]
+
+    config.alpr = MovingBox()
+
+    directions = []
+
+    def fake_results(config, event_id, results, plates, frame, mqtt_client, camera_name,
+                     event, proc_res, orig_res, detected_at, direction=None, entered_zones=None):
+        directions.append(direction)
+        return False
+
+    capture = FakeCaptureLike()
+    controller = FakeController()
+
+    with patch("modules.detection.pipeline.initialize_video", return_value=(capture, 4, 4, (4, 4))), \
+         patch("modules.detection.pipeline.get_event") as mock_get_event, \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", side_effect=fake_results), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        ev = Mock()
+        ev.vehicle_in_detection_zone = 1
+        mock_get_event.return_value = ev
+        sp.process_stream(config, "continuous-gate_cam-1", camera, "gate_cam", Mock(), 0.0, None,
+                          capture=capture, episode_controller=controller, stats={})
+
+    assert "entering" in [d for d in directions if d], directions
+
+
+class FakeCaptureLike:
+    def __init__(self):
+        self.i = 0
+    def isOpened(self):
+        return True
+    def read(self):
+        self.i += 1
+        if self.i <= 4:
+            return True, np.zeros((4, 4, 3), np.uint8)
+        return False, None
+    def get(self, prop):
+        return 10.0
+    def set(self, prop, value):
+        return True
+    def release(self):
+        pass
+
+
+class FakeController:
+    def __init__(self):
+        self.count = 0
+    def observe(self, frame):
+        pass
+    def should_continue(self):
+        self.count += 1
+        return self.count <= 3
