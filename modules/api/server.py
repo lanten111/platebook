@@ -489,6 +489,10 @@ def upload_test_video_api():
                 resize_factor = min(max(float(request.form["resize_factor"]), 0.1), 1.0)
             except (TypeError, ValueError):
                 return jsonify({"error": "Invalid resize factor"}), 400
+        fuzzy_match = request.form.get("fuzzy_match") or None
+        timeout_sec = request.form.get("timeout_sec") or None
+        max_cameras = request.form.get("max_cameras") or None
+        sweep_interval = request.form.get("sweep_interval") or None
         detector_model = (request.form.get("detector_model") or "").strip() or None
         ocr_model = (request.form.get("ocr_model") or "").strip() or None
         vehicle_model = (request.form.get("vehicle_model") or "").strip() or None
@@ -502,6 +506,8 @@ def upload_test_video_api():
         result = process_uploaded_video(
             config, tmp.name, debug_ocr=debug_ocr, debug_mode=debug_mode,
             frame_skip_override=frame_skip, resize_factor_override=resize_factor,
+            fuzzy_override=fuzzy_match, timeout_override=timeout_sec,
+            max_cameras_override=max_cameras, sweep_override=sweep_interval,
             detector_model_override=detector_model, ocr_model_override=ocr_model,
             vehicle_model_override=vehicle_model,
         )

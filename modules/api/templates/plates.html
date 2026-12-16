@@ -532,6 +532,10 @@
                         };
                         set('runFrameSkip', cfg.frame_skip);
                         set('runResizeFactor', cfg.detection_resize_factor);
+                        set('runFuzzy', cfg.fuzzy_match);
+                        set('runTimeout', cfg.detection_timeout_in_sec);
+                        set('runMaxCameras', cfg.continuous_max_cameras);
+                        set('runSweep', cfg.continuous_sweep_interval_sec);
                         set('runDetector', (cfg.fast_alpr || {}).plate_detector_model);
                         set('runOcr', (cfg.fast_alpr || {}).ocr_model);
                         set('runVehicle', cfg.continuous_vehicle_model);
@@ -765,6 +769,27 @@
                         this.debugSelectedPlateId = bestPlate ? bestPlate.plate_event_id : null;
                         const extra = metrics.extra || {};
                         this.debugSelectedId = id;
+                        // the Run Debug toolbar now reflects the SELECTED run's
+                        // settings and models (falls back to current values it
+                        // doesn't record)
+                        {
+                            const st = metrics.settings || {};
+                            const md = metrics.models || {};
+                            const set = (elId, v) => {
+                                const el = document.getElementById(elId);
+                                if (el && v !== null && v !== undefined && v !== '') el.value = v;
+                            };
+                            set('runFrameSkip', st.frame_skip);
+                            set('runResizeFactor', st.resize_factor);
+                            set('runFuzzy', st.fuzzy_match);
+                            set('runTimeout', st.detection_timeout_in_sec);
+                            set('runMaxCameras', st.continuous_max_cameras);
+                            set('runSweep', st.continuous_sweep_interval_sec);
+                            set('runDetector', md.plate_detector_model);
+                            set('runOcr', md.ocr_model);
+                            set('runVehicle', md.vehicle_model);
+                            this.testUploadMode = st.debug_mode || this.testUploadMode;
+                        }
                         this.testResult = {
                             event_id: id,
                             timings: metrics.timings || {},
@@ -840,6 +865,10 @@
                         const val = id => (document.getElementById(id)?.value || '').trim();
                         if (val('runFrameSkip')) fd.append('frame_skip', val('runFrameSkip'));
                         if (val('runResizeFactor')) fd.append('resize_factor', val('runResizeFactor'));
+                        if (val('runFuzzy')) fd.append('fuzzy_match', val('runFuzzy'));
+                        if (val('runTimeout')) fd.append('timeout_sec', val('runTimeout'));
+                        if (val('runMaxCameras')) fd.append('max_cameras', val('runMaxCameras'));
+                        if (val('runSweep')) fd.append('sweep_interval', val('runSweep'));
                         if (val('runDetector')) fd.append('detector_model', val('runDetector'));
                         if (val('runOcr')) fd.append('ocr_model', val('runOcr'));
                         if (val('runVehicle')) fd.append('vehicle_model', val('runVehicle'));
@@ -1407,6 +1436,18 @@
                             <select id="runVehicle" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
                                 <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template>
                             </select>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Fuzzy Match
+                            <input type="number" id="runFuzzy" class="input" style="width:80px; padding:6px 8px;" step="0.05" min="0" max="1" value="0.9">
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Timeout (sec)
+                            <input type="number" id="runTimeout" class="input" style="width:90px; padding:6px 8px;" min="1" value="500">
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Max Cameras
+                            <input type="number" id="runMaxCameras" class="input" style="width:70px; padding:6px 8px;" min="1" value="3">
+                        </label>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Sweep (sec)
+                            <input type="number" id="runSweep" class="input" style="width:70px; padding:6px 8px;" min="0" value="0">
                         </label>
                         <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing" x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
                         <button class="btn btn-danger btn-sm" x-show="$store.ui.processing" @click="$store.ui.cancelTestVideo()">Stop</button>
