@@ -676,7 +676,7 @@
                     this.testLogs = [];
                     this.testLogTimer = setInterval(async () => {
                         try {
-                            const resp = await fetch('/logs?lines=40');
+                            const resp = await fetch('/logs?lines=40&hide_access=true');
                             if (resp.ok) {
                                 const data = await resp.json();
                                 this.testLogs = data.lines || [];
