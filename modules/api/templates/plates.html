@@ -519,6 +519,25 @@
                         }
                     } catch (e) { this.eventPlates = []; this.selectedPlateId = null; }
                 },
+                async resetRunSettings() {
+                    // the Run Debug toolbar always reverts to the saved settings
+                    // when the Debug screen is opened
+                    try {
+                        const resp = await fetch('/config');
+                        if (!resp.ok) return;
+                        const cfg = (await resp.json())['plate_recogniser'] || {};
+                        const set = (id, v) => {
+                            const el = document.getElementById(id);
+                            if (el && v !== null && v !== undefined && v !== '') el.value = v;
+                        };
+                        set('runFrameSkip', cfg.frame_skip);
+                        set('runResizeFactor', cfg.detection_resize_factor);
+                        set('runDetector', (cfg.fast_alpr || {}).plate_detector_model);
+                        set('runOcr', (cfg.fast_alpr || {}).ocr_model);
+                        set('runVehicle', cfg.continuous_vehicle_model);
+                        this.testUploadMode = 'alpr';
+                    } catch (e) { /* keep current values on transient errors */ }
+                },
                 switchTab(t) {
                     this.tab = t;
                     if (t === 'events') { this.refreshEvents(); this.refreshDetectionStatus(); }
@@ -528,7 +547,7 @@
                     if (t === 'settings') {
                         htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                     }
-                    if (t === 'test') { this.loadDebugRuns(1); }
+                    if (t === 'test') { this.loadDebugRuns(1); this.resetRunSettings(); }
                 },
                 openModal(mode, data = {}) {
                     this.modalMode = mode;
@@ -1222,6 +1241,10 @@
         <!-- TEST VIDEO VIEW -->
         <div x-show="$store.ui.tab === 'test'" x-cloak class="view-test">
             <div class="card debug-outer events-outer workspace debug-workspace">
+                <div class="debug-workspace-loader" x-show="$store.ui.processing" x-cloak>
+                    <div class="loader-spinner"></div>
+                    <div class="loader-text">Processing — the run stops automatically when the clip ends</div>
+                </div>
                 <div class="workspace-top debug-top">
                     <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>
                     <h2 class="card-title">Debugging</h2>
