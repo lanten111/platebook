@@ -288,7 +288,7 @@ def test_get_logs_api_returns_lines(mock_logs):
     assert resp.status_code == 200
     data = resp.get_json()
     assert len(data["lines"]) == 2
-    mock_logs.assert_called_once_with(100)
+    mock_logs.assert_called_once_with(100, hide_access=False)
 
 
 @patch("modules.api.server.get_recent_logs")
@@ -316,7 +316,39 @@ def test_get_logs_api_caps_lines_at_2000(mock_logs):
     resp = client.get("/logs?lines=99999")
 
     assert resp.status_code == 200
-    mock_logs.assert_called_once_with(2000)
+    mock_logs.assert_called_once_with(2000, hide_access=False)
+
+
+@patch("modules.api.server.get_recent_logs")
+def test_get_logs_api_passes_hide_access(mock_logs):
+    server.config = type("C", (), {})()
+    mock_logs.return_value = []
+    client = server.app.test_client()
+
+    resp = client.get("/logs?lines=50&hide_access=true")
+
+    assert resp.status_code == 200
+    mock_logs.assert_called_once_with(50, hide_access=True)
+
+
+def test_get_recent_logs_hides_access_lines():
+    from platebook import logger as log_module
+
+    original = list(log_module._log_buffer)
+    try:
+        log_module._log_buffer.clear()
+        log_module._log_buffer.append("2026-12-16 [INFO] modules.x: started")
+        log_module._log_buffer.append('192.168.1.2 - - [16/Dec/2026] "GET /status HTTP/1.1" 200 -')
+        log_module._log_buffer.append('192.168.1.2 - - [16/Dec/2026] "POST /events/e1 HTTP/1.1" 200 -')
+
+        with_access = log_module.get_recent_logs(100)
+        without = log_module.get_recent_logs(100, hide_access=True)
+
+        assert len(with_access) == 3
+        assert without == ["2026-12-16 [INFO] modules.x: started"]
+    finally:
+        log_module._log_buffer.clear()
+        log_module._log_buffer.extend(original)
 
 
 @patch("modules.api.server.process_uploaded_video")
