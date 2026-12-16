@@ -523,7 +523,8 @@ def get_logs_api():
     count = request.args.get("lines", 300, type=int)
     count = min(max(count, 1), 2000)
     level = (request.args.get("level") or "").upper()
-    lines = get_recent_logs(count)
+    hide_access = (request.args.get("hide_access", "false", type=str).lower() in ("1", "true", "yes"))
+    lines = get_recent_logs(count, hide_access=hide_access)
     if level:
         lines = [line for line in lines if f"[{level}]" in line]
     return jsonify({"lines": lines})

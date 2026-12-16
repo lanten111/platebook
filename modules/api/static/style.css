@@ -130,6 +130,34 @@ body {
 .settings-workspace .input { padding: 4px 7px; font-size: 12px; }
 .settings-workspace .notice { padding: 5px 8px; margin-bottom: 6px; font-size: 10px; }
 .req-restart { color: #ef4444; font-weight: 700; margin-left: 3px; }
+
+/* Settings sub-tabs */
+.settings-workspace form { display: block; }
+.settings-workspace form > .settings-cols { display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
+.settings-workspace .settings-cols > .card { flex: 0 0 auto; margin-bottom: 0 !important; }
+.settings-workspace .save-bar { position: sticky; bottom: 0; z-index: 6; }
+.settings-tabs { display: flex; gap: 8px; margin-bottom: 12px; grid-column: 1 / -1; align-self: start; }
+.settings-tabs button {
+  height: auto; padding: 7px 18px; border-radius: 999px; border: 1px solid var(--border);
+  background: transparent; color: #9aa4b2; font-size: 12.5px; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.settings-tabs button:hover { color: #e6e9ee; }
+.settings-tabs button.active { background: #2563eb; color: #fff; border-color: transparent; font-weight: 600; }
+
+/* Sticky save bar */
+.save-bar {
+  position: sticky; bottom: 0; z-index: 6;
+  padding: 10px 12px; padding-bottom: 16px;
+  background: linear-gradient(to top, var(--panel, #0d0f12) 70%, transparent);
+  border-top: 1px solid var(--border);
+}
+
+/* Full-width inputs must respect their container */
+.settings-workspace .input { width: 100%; min-width: 0; box-sizing: border-box; }
+.settings-workspace .form-grid > div { min-width: 0; }
+.settings-workspace .span-2 { grid-column: 1 / -1; min-width: 0; }
+.settings-workspace .help { white-space: normal; overflow: visible; }
 .settings-workspace .cameras-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .settings-workspace .cam-card { margin: 0; }
 @media (max-width: 760px) { .settings-workspace .cameras-grid { grid-template-columns: 1fr; } }

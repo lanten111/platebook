@@ -44,7 +44,7 @@
                             : a !== b;
                     },
                     saving: false,
-                    openCameras: [],
+                    settingsTab: 'connections',
                     polygonCameraIndex: null,
                     polygonField: null,
                     polygonMode: 'add',
@@ -110,6 +110,7 @@
                     },
                     async save() {
                         this.saving = true;
+                        Alpine.store('ui').savingConfig = true;
                         const out = JSON.parse(JSON.stringify(this.cfg));
                         out.objects = (out.objects || []).filter(Boolean);
                         (out.cameras || []).forEach(cam => {
@@ -132,6 +133,7 @@
                                 Alpine.store('ui').notify('Configuration saved!');
                                 htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                                 this.saving = false;
+                                Alpine.store('ui').savingConfig = false;
                                 return true;
                             }
                             const err = await resp.json().catch(() => ({}));
@@ -140,6 +142,7 @@
                             Alpine.store('ui').notify('Network error', 'error');
                         }
                         this.saving = false;
+                        Alpine.store('ui').savingConfig = false;
                         return false;
                     },
                     async saveAndRestart() {
@@ -149,13 +152,6 @@
                     removeCamera(i) {
                         if (!confirm('Remove camera ' + (this.cfg.cameras[i].name || i + 1) + '?')) return;
                         this.cfg.cameras.splice(i, 1);
-                        this.openCameras = this.openCameras.filter(x => x !== i).map(x => x > i ? x - 1 : x);
-                    },
-                    isCameraOpen(i) { return this.openCameras.includes(i); },
-                    toggleCamera(i) {
-                        const idx = this.openCameras.indexOf(i);
-                        if (idx >= 0) this.openCameras.splice(idx, 1);
-                        else this.openCameras.push(i);
                     },
                     addCamera() {
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
@@ -163,7 +159,6 @@
                             name: '', rtsp_url: '', video_file_name: '', enabled: true,
                             zones: '', trigger_zones: '', first_zone: '', last_zone: '', polygons: [],
                         });
-                        this.openCameras.push(this.cfg.cameras.length - 1);
                     },
                 };
             };
@@ -406,6 +401,7 @@
 
             Alpine.store('ui', {
                 tab: 'events',
+                savingConfig: false,
                 selectedType: null,
                 selected: null,
                 media: 'snapshot',
@@ -876,19 +872,26 @@
                 lines: [],
                 paused: false,
                 level: '',
+                lineCount: 300,
+                hideAccess: true,
                 timer: null,
                 async fetchLogs() {
                     if (this.paused) return;
                     try {
-                        const params = new URLSearchParams({ lines: '300' });
+                        const params = new URLSearchParams({ lines: String(this.lineCount) });
                         if (this.level) params.append('level', this.level);
+                        if (this.hideAccess) params.append('hide_access', 'true');
                         const resp = await fetch('/logs?' + params.toString());
                         if (resp.ok) {
                             const data = await resp.json();
                             this.lines = data.lines || [];
                             this.$nextTick(() => {
                                 const el = this.$refs.logbox;
-                                if (el) el.scrollTop = el.scrollHeight;
+                                // keep the reader in place: only jump to the
+                                // bottom when already at (or near) the bottom
+                                if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
+                                    el.scrollTop = el.scrollHeight;
+                                }
                             });
                         }
                     } catch (e) { /* keep last logs on transient errors */ }
@@ -991,6 +994,14 @@
             <span>PlateBook</span>
         </div>
         <div class="topbar-actions">
+            <template x-if="$store.ui.tab === 'settings'">
+                <div style="display:flex; gap:10px; align-items:center;">
+                    <button class="btn btn-ghost btn-sm" @click="$dispatch('settings-save-restart')">Save &amp; Restart</button>
+                    <button class="btn btn-success btn-sm" :disabled="$store.ui.savingConfig"
+                            @click="$dispatch('settings-save')"
+                            x-text="$store.ui.savingConfig ? 'Saving...' : 'Save Configuration'"></button>
+                </div>
+            </template>
             <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
             <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events'" @click="$store.ui.refreshEvents()">Refresh</button>
         </div>
@@ -1369,6 +1380,16 @@
                 <div class="card-header">
                     <h2 class="card-title">Live Logs</h2>
                     <div style="display:flex; gap:8px; align-items:center;">
+                        <select x-model.number="lineCount" @change="fetchLogs()" class="input" style="width:auto; padding:6px 10px;" title="How many recent lines to show">
+                            <option :value="300">Last 300 lines</option>
+                            <option :value="1000">Last 1000 lines</option>
+                            <option :value="2000">Last 2000 lines</option>
+                        </select>
+                        <label class="toggle" @click="$nextTick(() => fetchLogs())">
+                            <input type="checkbox" x-model="hideAccess">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span class="toggle-state" title="Hide HTTP access log lines (page/image requests)">Hide access logs</span>
                         <select x-model="level" @change="fetchLogs()" class="input" style="width:auto; padding:6px 10px;">
                             <option value="">All Levels</option>
                             <option value="DEBUG">DEBUG</option>

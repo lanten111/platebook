@@ -1,9 +1,14 @@
 <div id="configPanel" x-data='configForm({{ cfg|tojson }}, {{ vehicle_objects|tojson }})'>
-    <form @submit.prevent="save()">
+    <form @submit.prevent="save()" @settings-save.window="save()" @settings-save-restart.window="saveAndRestart()">
+        <div class="settings-tabs" role="tablist">
+            <button type="button" :class="settingsTab === 'connections' ? 'active' : ''" @click="settingsTab = 'connections'">Connections</button>
+            <button type="button" :class="settingsTab === 'detection' ? 'active' : ''" @click="settingsTab = 'detection'">Detection</button>
+            <button type="button" :class="settingsTab === 'cameras' ? 'active' : ''" @click="settingsTab = 'cameras'">Cameras</button>
+            <button type="button" :class="settingsTab === 'server' ? 'active' : ''" @click="settingsTab = 'server'">Server</button>
+        </div>
         <div class="settings-cols">
-            <div class="settings-col">
         <!-- CONNECTION -->
-        <div class="card panel" style="margin-bottom:16px;">
+        <div class="card panel" x-show="settingsTab === 'connections'">
             <div class="card-header"><h2 class="card-title">Connections</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -78,7 +83,7 @@
         </div>
 
         <!-- DETECTION DESTINATION -->
-        <div class="card panel" style="margin-bottom:16px;">
+        <div class="card panel" x-show="settingsTab === 'connections'">
             <div class="card-header"><h2 class="card-title">Detection Destination</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -157,7 +162,7 @@
         </div>
 
         <!-- SERVER & MISC -->
-        <div class="card panel" style="margin-bottom:16px;">
+        <div class="card panel" x-show="settingsTab === 'server'">
             <div class="card-header"><h2 class="card-title">Server &amp; Retention</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -206,10 +211,8 @@
             </div>
         </div>
 
-            </div>
-            <div class="settings-col">
         <!-- GENERAL -->
-        <div class="card panel" style="margin-bottom:16px;">
+        <div class="card panel" x-show="settingsTab === 'detection'">
             <div class="card-header"><h2 class="card-title">Detection</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -304,10 +307,9 @@
                 </div>
             </div>
             </div>
-        </div>
 
         <!-- GUEST PLATES -->
-        <div class="card panel" style="margin-bottom:16px;">
+        <div class="card panel" x-show="settingsTab === 'detection'">
             <div class="card-header"><h2 class="card-title">Guest Plates</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -327,8 +329,8 @@
         </div>
 
         <!-- CONTINUOUS MODE -->
-        <template x-if="cfg.detection_mode === 'continuous'">
-            <div class="card panel" style="margin-bottom:16px;">
+        <template x-if="cfg.detection_mode === 'continuous' && settingsTab === 'detection'">
+            <div class="card panel" >
                 <div class="card-header"><h2 class="card-title">Continuous Mode</h2></div>
                 <div class="card-body">
                     <div class="form-grid">
@@ -372,7 +374,7 @@
         </template>
 
         <!-- CAMERAS -->
-        <div class="card panel" style="margin-bottom:16px;">
+        <div class="card panel" x-show="settingsTab === 'cameras'">
             <div class="card-header">
                 <h2 class="card-title">Cameras</h2>
                 <button type="button" class="btn btn-success btn-sm" @click="addCamera()">Add Camera</button>
@@ -381,10 +383,8 @@
                 <div class="cameras-grid">
                 <template x-for="(cam, i) in cfg.cameras" :key="i">
                     <div class="cam-card">
-                        <div class="cam-head" style="cursor:pointer;" @click="toggleCamera(i)">
+                        <div class="cam-head">
                             <div class="toggle-row">
-                                <button type="button" class="chev-btn" @click.stop="toggleCamera(i)"
-                                        x-text="isCameraOpen(i) ? '▼' : '▶'"></button>
                                 <span class="cam-name" x-text="cam.name || 'Camera ' + (i + 1)"></span>
                                 <label class="toggle" @click.stop>
                                     <input type="checkbox" x-model="cam.enabled">
@@ -393,7 +393,7 @@
                                 <span class="toggle-state" x-text="cam.enabled ? 'Enabled' : 'Disabled'"></span>
                             </div>
                         </div>
-                        <div class="form-grid" x-show="isCameraOpen(i)" x-cloak style="margin-top:14px;">
+                        <div class="form-grid" style="margin-top:14px;">
                             <div title="Must match the camera name in Frigate.">
                                 <label class="label">Name</label>
                                 <input type="text" x-model="cam.name" class="input">
@@ -501,7 +501,7 @@
                     </template>
                     <div class="modal-actions" style="display:flex; justify-content:space-between; align-items:center;">
                         <template x-if="isEdit">
-                            <button type="button" class="btn btn-danger" @click="remove()">Delete</button>
+                            <button type="button" class="btn btn-danger btn-sm" style="flex:0 0 auto;" @click="remove()">Delete</button>
                         </template>
                         <template x-if="!isEdit">
                             <span></span>
@@ -514,12 +514,5 @@
                 </div>
             </div>
         </template>
-
-        <div style="display:flex; justify-content:flex-end; gap:10px; padding-bottom:24px;">
-            <button type="button" class="btn btn-ghost" style="padding:11px 20px; font-size:14px;"
-                    @click="saveAndRestart()">Save &amp; Restart</button>
-            <button type="submit" class="btn btn-success" style="padding:11px 34px; font-size:14px;" :disabled="saving"
-                    x-text="saving ? 'Saving...' : 'Save Configuration'"></button>
-        </div>
     </form>
 </div>

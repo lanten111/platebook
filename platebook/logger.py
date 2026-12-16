@@ -5,6 +5,9 @@ import sys
 from collections import deque
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# HTTP access lines logged by the web framework, e.g.
+# 192.168.1.2 - - [date] "GET /events/clip/x HTTP/1.1" 200 -
+ACCESS_LOG_RE = re.compile(r'"(?:GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH) \S+ HTTP/[0-9.]+" \d{3}')
 _log_buffer = deque(maxlen=2000)
 
 
@@ -27,11 +30,14 @@ class BufferHandler(logging.Handler):
 _buffer_handler = BufferHandler()
 
 
-def get_recent_logs(count=300):
+def get_recent_logs(count=300, hide_access=False):
     """Return the last `count` formatted log lines captured in-process."""
     if count <= 0:
         return []
-    return list(_log_buffer)[-count:]
+    lines = list(_log_buffer)[-count:]
+    if hide_access:
+        lines = [line for line in lines if not ACCESS_LOG_RE.search(line)]
+    return lines
 
 
 def set_global_level(level_name):
