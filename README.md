@@ -439,6 +439,6 @@ docker compose up -d
 
 ## Model downloads
 
-By default (`preload_models: true`) the app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. You can disable this in Settings and trigger a manual prefetch with **Download models now**.
+The app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. Use **Download models now** in Settings to refresh them manually.
 
 CUDA/GPU support is currently disabled; inference runs on CPU.

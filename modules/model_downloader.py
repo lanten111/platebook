@@ -46,13 +46,6 @@ def _fast_alpr_value(config, key):
     return getattr(fast_alpr, key, None)
 
 
-def _enabled(config) -> bool:
-    value = _value(config, "preload_models", True)
-    if isinstance(value, str):
-        return value.strip().lower() not in _FALSEY
-    return True if value is None else bool(value)
-
-
 def _configured_models(config):
     plate = _fast_alpr_value(config, "plate_detector_model") or DEFAULT_PLATE_DETECTOR_MODEL
     ocr = _fast_alpr_value(config, "ocr_model") or DEFAULT_OCR_MODEL
