@@ -1,14 +1,14 @@
 <div id="configPanel" x-data='configForm({{ cfg|tojson }}, {{ vehicle_objects|tojson }})'>
     <form @submit.prevent="save()" @settings-save.window="save()" @settings-save-restart.window="saveAndRestart()">
         <div class="settings-tabs" role="tablist">
-            <button type="button" :class="settingsTab === 'connections' ? 'active' : ''" @click="settingsTab = 'connections'">Connections</button>
-            <button type="button" :class="settingsTab === 'detection' ? 'active' : ''" @click="settingsTab = 'detection'">Detection</button>
-            <button type="button" :class="settingsTab === 'cameras' ? 'active' : ''" @click="settingsTab = 'cameras'">Cameras</button>
-            <button type="button" :class="settingsTab === 'server' ? 'active' : ''" @click="settingsTab = 'server'">Server</button>
+            <button type="button" :class="$store.ui.settingsTab === 'connections' ? 'active' : ''" @click="$store.ui.settingsTab = 'connections'">Connections</button>
+            <button type="button" :class="$store.ui.settingsTab === 'detection' ? 'active' : ''" @click="$store.ui.settingsTab = 'detection'">Detection</button>
+            <button type="button" :class="$store.ui.settingsTab === 'cameras' ? 'active' : ''" @click="$store.ui.settingsTab = 'cameras'">Cameras</button>
+            <button type="button" :class="$store.ui.settingsTab === 'server' ? 'active' : ''" @click="$store.ui.settingsTab = 'server'">Server</button>
         </div>
         <div class="settings-cols">
         <!-- CONNECTION -->
-        <div class="card panel" x-show="settingsTab === 'connections'">
+        <div class="card panel" x-show="$store.ui.settingsTab === 'connections'">
             <div class="card-header"><h2 class="card-title">Connections</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -35,11 +35,11 @@
                     </div>
                     <template x-if="cfg.frigate_auth_enabled && cfg.detection_mode === 'frigate'">
                         <div class="form-grid" style="grid-column: 1 / -1;">
-                            <div>
+                            <div title="Only needed when Frigate requires a login or proxy auth.">
                                 <label class="label">Frigate Username</label>
                                 <input type="text" x-model="cfg.frigate_username" class="input" autocomplete="off">
                             </div>
-                            <div>
+                            <div title="Only needed when Frigate requires a login or proxy auth.">
                                 <label class="label">Frigate Password</label>
                                 <input type="password" x-model="cfg.frigate_password" class="input" autocomplete="new-password">
                             </div>
@@ -68,11 +68,11 @@
                     </div>
                     <template x-if="cfg.mqtt_auth_enabled">
                         <div class="form-grid" style="grid-column: 1 / -1;">
-                            <div>
+                            <div title="Only needed when the broker requires a username and password.">
                                 <label class="label">MQTT Username</label>
                                 <input type="text" x-model="cfg.mqtt_username" class="input" autocomplete="off">
                             </div>
-                            <div>
+                            <div title="Only needed when the broker requires a username and password.">
                                 <label class="label">MQTT Password</label>
                                 <input type="password" x-model="cfg.mqtt_password" class="input" autocomplete="new-password">
                             </div>
@@ -83,7 +83,7 @@
         </div>
 
         <!-- DETECTION DESTINATION -->
-        <div class="card panel" x-show="settingsTab === 'connections'">
+        <div class="card panel" x-show="$store.ui.settingsTab === 'connections'">
             <div class="card-header"><h2 class="card-title">Detection Destination</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -162,7 +162,7 @@
         </div>
 
         <!-- SERVER & MISC -->
-        <div class="card panel" x-show="settingsTab === 'server'">
+        <div class="card panel" x-show="$store.ui.settingsTab === 'server'">
             <div class="card-header"><h2 class="card-title">Server &amp; Retention</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -212,7 +212,7 @@
         </div>
 
         <!-- GENERAL -->
-        <div class="card panel" x-show="settingsTab === 'detection'">
+        <div class="card panel" x-show="$store.ui.settingsTab === 'detection'">
             <div class="card-header"><h2 class="card-title">Detection</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -231,7 +231,7 @@
                         <label class="label">Timeout (sec)</label>
                         <input type="number" x-model="cfg.detection_timeout_in_sec" class="input">
                     </div>
-                    <div>
+                    <div title="Process detection on every Nth frame (higher = faster, may miss fast plates).">
                         <label class="label">Frame Skip</label>
                         <input type="number" x-model="cfg.frame_skip" class="input">
                     </div>
@@ -296,7 +296,7 @@
             </div>
 
         <!-- GUEST PLATES -->
-        <div class="card panel" x-show="settingsTab === 'detection'">
+        <div class="card panel" x-show="$store.ui.settingsTab === 'detection'">
             <div class="card-header"><h2 class="card-title">Guest Plates</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -316,7 +316,7 @@
         </div>
 
         <!-- CONTINUOUS MODE -->
-        <template x-if="cfg.detection_mode === 'continuous' && settingsTab === 'detection'">
+        <template x-if="cfg.detection_mode === 'continuous' && $store.ui.settingsTab === 'detection'">
             <div class="card panel" >
                 <div class="card-header"><h2 class="card-title">Continuous Mode</h2></div>
                 <div class="card-body">
@@ -369,7 +369,7 @@
         </template>
 
         <!-- CAMERAS -->
-        <div class="card panel" x-show="settingsTab === 'cameras'">
+        <div class="card panel" x-show="$store.ui.settingsTab === 'cameras'">
             <div class="card-header">
                 <h2 class="card-title">Cameras</h2>
                 <button type="button" class="btn btn-success btn-sm" @click="addCamera()">Add Camera</button>
