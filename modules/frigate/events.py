@@ -106,16 +106,29 @@ def process_plate_recognition(
         logger.info(
             f"[{event_id}] Start processing event {event_id}, camera {camera_name}, entered zones {entered_zones}, current zones {current_zones}"
         )
-        process_stream(
-            config,
-            event_id,
-            current_camera,
-            camera_name,
-            detected_at,
-            detection_start_time,
-            mqtt_client,
-            entered_zones=entered_zones,
-        )
+        # prefer the warm capture kept open for this camera: detection starts
+        # on the live edge instead of paying a ~2.5s cold RTSP reconnect
+        warm_capture = None
+        pool = getattr(config, "capture_pool", None)
+        if pool is not None:
+            warm_capture = pool.acquire(camera_name)
+        if warm_capture is not None:
+            logger.info(f"[{event_id}] using warm capture for {camera_name}")
+        try:
+            process_stream(
+                config,
+                event_id,
+                current_camera,
+                camera_name,
+                detected_at,
+                detection_start_time,
+                mqtt_client,
+                entered_zones=entered_zones,
+                capture=warm_capture,
+            )
+        finally:
+            if warm_capture is not None:
+                pool.release(camera_name, warm_capture)
         append_timings("whole_process", time.time() - detection_start_time)
         print_averages(event_id)
         logger.info(f"[{event_id}] Finished processing event {event_id}, camera {camera_name}")

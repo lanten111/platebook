@@ -208,6 +208,8 @@ class ContinuousWatcher:
         last_confirm_attempt = 0.0
         last_confirm_miss_log = 0.0
         last_sweep = time.monotonic()
+        first_motion_time = None
+        confirm_attempts = 0
 
         polygons = getattr(camera, "polygons", None) or []
 
@@ -230,6 +232,8 @@ class ContinuousWatcher:
 
             gate.observe(frame)
             now = time.monotonic()
+            if gate.motion_detected and first_motion_time is None:
+                first_motion_time = now
 
             session = self.sessions.get(camera.name)
             if session:
@@ -239,6 +243,8 @@ class ContinuousWatcher:
                     session = None
                     recent_frames.clear()
                     gate.finish()
+                    first_motion_time = None
+                    confirm_attempts = 0
                 else:
                     # One event at a time. Any motion inside the sliding
                     # window belongs to this session: keep observing, but
@@ -280,6 +286,15 @@ class ContinuousWatcher:
                         f"{float(best):.2f} < {thresh})"
                     )
                 continue
+
+            # instrument the trigger chain: how long from first motion to a
+            # confirmed vehicle, and how many detector attempts it took
+            confirm_span = now - first_motion_time if first_motion_time else 0.0
+            confirm_attempts += 1
+            logger.info(
+                f"[{camera.name}] vehicle confirmed — {confirm_attempts} confirm attempt(s), "
+                f"{confirm_span:.1f}s after first motion"
+            )
 
             if session:
                 event_id = session["event_id"]
@@ -326,3 +341,5 @@ class ContinuousWatcher:
                 logger.error(f"[{camera.name}] episode {event_id} failed: {e}")
             finally:
                 recent_frames.clear()
+                first_motion_time = None
+                confirm_attempts = 0
