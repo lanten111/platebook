@@ -206,10 +206,10 @@ class ContinuousWatcher:
         """Inner loop for one connected stream; returns when the stream ends."""
         recent_frames = deque(maxlen=CONFIRM_FRAMES)
         last_confirm_attempt = 0.0
-        last_confirm_miss_log = 0.0
         last_sweep = time.monotonic()
         first_motion_time = None
         confirm_attempts = 0
+        pending_event_id = None
 
         polygons = getattr(camera, "polygons", None) or []
 
@@ -234,17 +234,22 @@ class ContinuousWatcher:
             now = time.monotonic()
             if gate.motion_detected and first_motion_time is None:
                 first_motion_time = now
+                # the episode id is minted at first motion so every log line in
+                # the trigger chain is tagged with it
+                pending_event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
+                logger.info(f"[{pending_event_id}] motion detected — waiting for vehicle confirmation")
 
             session = self.sessions.get(camera.name)
             if session:
                 if now - gate.last_motion > session_window:
-                    logger.info(f"[{camera.name}] event window expired — finalizing {session['event_id']}")
+                    logger.info(f"[{session['event_id']}] event window expired — finalizing")
                     self._finalize_session(camera.name)
                     session = None
                     recent_frames.clear()
                     gate.finish()
                     first_motion_time = None
                     confirm_attempts = 0
+                    pending_event_id = None
                 else:
                     # One event at a time. Any motion inside the sliding
                     # window belongs to this session: keep observing, but
@@ -253,6 +258,8 @@ class ContinuousWatcher:
 
             if gate.rearm():
                 logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
+                pending_event_id = None
+                confirm_attempts = 0
             recent_frames.append(_confirmation_frame(frame))
 
             sweep_due = (
@@ -270,36 +277,36 @@ class ContinuousWatcher:
                     or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
                 continue
             last_confirm_attempt = now
+            confirm_attempts += 1
+            attempt_start = time.perf_counter()
             hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
+            attempt_ms = (time.perf_counter() - attempt_start) * 1000
+            best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
+            tag = pending_event_id or camera.name
             if hits < self.confirm_hits:
-                # visible at INFO so a failed confirmation is explainable
-                if now - last_confirm_miss_log > 10:
-                    last_confirm_miss_log = now
-                    best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
-                    try:
-                        thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
-                    except (TypeError, ValueError):
-                        thresh = "?"
-                    logger.info(
-                        f"[{camera.name}] motion seen but no vehicle confirmed "
-                        f"({hits}/{self.confirm_hits} frames, best vehicle confidence "
-                        f"{float(best):.2f} < {thresh})"
-                    )
+                # visible at INFO so every failed confirmation is explainable
+                try:
+                    thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
+                except (TypeError, ValueError):
+                    thresh = "?"
+                logger.info(
+                    f"[{tag}] confirm attempt {confirm_attempts}: {hits}/{self.confirm_hits} hits, "
+                    f"best vehicle confidence {float(best):.2f} < {thresh}, took {attempt_ms:.0f} ms"
+                )
                 continue
 
             # instrument the trigger chain: how long from first motion to a
             # confirmed vehicle, and how many detector attempts it took
             confirm_span = now - first_motion_time if first_motion_time else 0.0
-            confirm_attempts += 1
             logger.info(
-                f"[{camera.name}] vehicle confirmed — {confirm_attempts} confirm attempt(s), "
-                f"{confirm_span:.1f}s after first motion"
+                f"[{tag}] vehicle confirmed — {confirm_attempts} confirm attempt(s), "
+                f"{confirm_span:.1f}s after first motion, last attempt {attempt_ms:.0f} ms"
             )
 
             if session:
                 event_id = session["event_id"]
             else:
-                event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
+                event_id = pending_event_id or f"continuous-{camera.name}-{int(time.time() * 1000)}"
                 create_event(self.config, event_id, 1, json.dumps({
                     "type": "continuous", "camera": camera.name,
                 }))
@@ -338,8 +345,9 @@ class ContinuousWatcher:
                 if session["identified"] or (now - session["started_at"]) >= detection_timeout:
                     self._finish_session(camera.name, session)
             except Exception as e:
-                logger.error(f"[{camera.name}] episode {event_id} failed: {e}")
+                logger.error(f"[{event_id}] episode failed: {e}")
             finally:
                 recent_frames.clear()
                 first_motion_time = None
                 confirm_attempts = 0
+                pending_event_id = None
