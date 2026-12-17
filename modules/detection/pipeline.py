@@ -181,11 +181,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     predictions = 0
     plate_found = 0
     cancelled = False
-    first_record_time = None
-    try:
-        min_clip_seconds = max(0, int(float(getattr(config, "min_clip_seconds", 10) or 10)))
-    except (TypeError, ValueError):
-        min_clip_seconds = 10
     # after a registered-plate match, real events keep plate detection (and the
     # replay overlay) running for a short tail, then finish; debug/benchmark
     # runs process the entire clip so the accuracy stats cover every frame
@@ -340,22 +335,9 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 else:
                     rec_frame = source
                 recorder.write(rec_frame)
-                if first_record_time is None:
-                    first_record_time = time.time()
             if identified_flag and tail_on_identify:
                 tail_frames += 1
                 if tail_frames >= tail_limit:
-                    # a plate was matched, but the replay must still cover the
-                    # car's visit: keep recording until the clip spans the
-                    # configured minimum length (wall-clock based, so a
-                    # misreported stream fps can't shorten it)
-                    span = (time.time() - first_record_time) if first_record_time else min_clip_seconds
-                    if span >= min_clip_seconds:
-                        logger.info(
-                            f"[{event_id}] post-identify tail complete — replay clip spans "
-                            f"{span:.1f}s (minimum {min_clip_seconds}s), finishing event"
-                        )
-                        break
                     logger.info(f"[{event_id}] post-identify tail complete — finishing event")
                     break
             if frame_count % frame_skip == 0:

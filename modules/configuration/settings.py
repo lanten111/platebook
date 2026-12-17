@@ -84,7 +84,6 @@ class Config:
     continuous_sweep_interval_sec: int = 0
     continuous_vehicle_confidence: float = 0.5
     continuous_confirm_hits: int = 1
-    min_clip_seconds: int = 10
     events_table_name: str = None
     plate_events_table_name: str = None
     plates_table_name: Optional[str] = None
@@ -138,7 +137,6 @@ DEFAULT_CONFIG = {
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
         "continuous_sweep_interval_sec": 0,
         "continuous_confirm_hits": 1,
-        "min_clip_seconds": 10,
         "continuous_vehicle_confidence": 0.5,
         "db_path": "platebook.db",
         "log_file_path": "plate_recogniser.log",
@@ -376,7 +374,6 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
         continuous_sweep_interval_sec=int(data.get("plate_recogniser", {}).get("continuous_sweep_interval_sec", 0)),
         continuous_confirm_hits=max(1, int(float(data.get("plate_recogniser", {}).get("continuous_confirm_hits", 1) or 1))),
-        min_clip_seconds=max(0, int(float(data.get("plate_recogniser", {}).get("min_clip_seconds", 10) or 0))),
         continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
         date_format=date_format,
         default_objects=default_objects,
@@ -489,7 +486,6 @@ def config_to_dict(config: Config) -> dict:
             "continuous_vehicle_model": config.continuous_vehicle_model,
             "continuous_sweep_interval_sec": config.continuous_sweep_interval_sec,
             "continuous_confirm_hits": config.continuous_confirm_hits,
-            "min_clip_seconds": config.min_clip_seconds,
             "continuous_vehicle_confidence": config.continuous_vehicle_confidence,
             "events_table_name": config.events_table_name,
             "plate_events_table_name": config.plate_events_table_name,
