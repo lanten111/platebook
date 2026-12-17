@@ -208,7 +208,13 @@ body {
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
 .detail-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .detail-field b { font-size: 13px; word-break: break-word; }
-@media (max-width: 720px) { .events-outer { grid-template-columns: 1fr; } }
+@media (max-width: 720px) {
+  .events-outer { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; gap: 10px; }
+  .events-outer .event-list { max-height: 45vh; overflow-y: auto; }
+  .events-outer .detail-plates,
+  .events-outer .events-replay { max-height: none; flex: 0 0 auto; }
+  .events-outer .events-replay .media-box { height: auto; min-height: 0; aspect-ratio: 16 / 9; }
+}
 
 @media (max-width: 900px) {
   .topbar { left: 0; right: 0; }
@@ -558,6 +564,18 @@ textarea.input { resize: vertical; }
 .debug-left-col > .debug-runs-panel { flex: 1 1 auto; min-height: 0; }
 .debug-left-col .debug-run-wrap { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .view-test .debug-workspace { height: calc(100vh - 230px); }
+@media (max-width: 720px) {
+  /* mobile: let the debug screen flow with the page like the events view */
+  .main.main-test { height: auto; overflow: visible; }
+  .view-test .debug-workspace { height: auto; }
+  .debug-layout { grid-template-columns: 1fr; }
+  .debug-workspace .debug-layout { display: block; }
+  .debug-workspace .debug-left-col,
+  .debug-workspace .debug-result-col,
+  .debug-workspace .debug-replay-col { max-height: none; overflow: visible; }
+  .debug-workspace .debug-half .event-list { max-height: 40vh; }
+  .run-debug-toolbar { flex-wrap: wrap; }
+}
 .debug-workspace .debug-layout { display: contents; }
 .debug-workspace .debug-left-col,
 .debug-workspace .debug-result-col,

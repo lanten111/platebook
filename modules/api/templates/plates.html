@@ -1073,11 +1073,17 @@
         </div>
         <div class="topbar-actions">
             <template x-if="$store.ui.tab === 'settings'">
-                <div style="display:flex; gap:10px; align-items:center;">
-                    <button class="btn btn-ghost btn-sm" @click="$dispatch('settings-save-restart')">Save &amp; Restart</button>
-                    <button class="btn btn-success btn-sm" :disabled="$store.ui.savingConfig"
-                            @click="$dispatch('settings-save')"
-                            x-text="$store.ui.savingConfig ? 'Saving...' : 'Save Configuration'"></button>
+                <button class="btn btn-success btn-sm" :disabled="$store.ui.savingConfig"
+                        @click="$dispatch('settings-save-restart')"
+                        x-text="$store.ui.savingConfig ? 'Saving...' : 'Save'"></button>
+            </template>
+            <template x-if="$store.ui.tab === 'test'">
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <button class="btn btn-ghost btn-sm" x-show="$store.ui.processing"
+                            @click="$store.ui.cancelTestVideo()">Stop</button>
+                    <button class="btn btn-success btn-sm" :disabled="$store.ui.processing"
+                            @click="$store.ui.uploadTestVideo()"
+                            x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
                 </div>
             </template>
             <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
@@ -1418,7 +1424,7 @@
             <div class="debug-run-toolbar panel">
                 <div class="card-header"><h2 class="card-title">Run Debug</h2></div>
                 <div class="card-body">
-                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:nowrap;">
+                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                         <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input" style="flex:0 0 300px; min-width:200px; padding:6px 8px;">
                         <label style="display:flex; align-items:center; gap:6px; font-size:13px;">Mode
                             <select id="debugMode" x-model="$store.ui.testUploadMode" class="input" style="width:auto; padding:8px 10px;">
@@ -1448,7 +1454,6 @@
                             </select>
                         </label>
                         <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing" x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
-                        <button class="btn btn-danger btn-sm" x-show="$store.ui.processing" @click="$store.ui.cancelTestVideo()">Stop</button>
                     </div>
                     <div class="help" style="margin-top:8px;">Settings above apply to the next run. Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
                     <template x-if="$store.ui.processing">
