@@ -250,15 +250,16 @@ def initialize_video(config, current_camera):
     if source is None:
         raise ValueError("No video source configured for camera")
 
-    # Open uninitialised so CAP_PROP_BUFFERSIZE can be set before the stream
-    # starts. A deep RTSP buffer adds latency and holds extra decoded frames.
-    video_capture = cv2.VideoCapture()
+    # Open via FFMPEG with hard open/read timeouts: a stalled RTSP source then
+    # fails cleanly (the caller retries) instead of blocking the thread forever.
+    # Setting CAP_PROP_* on an unopened capture is NOT honored by the FFMPEG
+    # backend — the timeouts must go through the constructor params.
+    timeout_params = [
+        int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC), 10000,
+        int(cv2.CAP_PROP_READ_TIMEOUT_MSEC), 10000,
+    ]
+    video_capture = cv2.VideoCapture(source, cv2.CAP_FFMPEG, timeout_params)
     video_capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    # never block forever: FFMPEG read/open timeouts turn a stalled RTSP
-    # connection into a clean False return (the caller reopens the stream)
-    video_capture.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 10000)
-    video_capture.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000)
-    video_capture.open(source)
     if not video_capture.isOpened():
         raise RuntimeError(f"Failed to open video source: {source}")
 

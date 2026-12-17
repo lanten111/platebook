@@ -15,6 +15,7 @@ import cv2
 
 from platebook.video.helpers import initialize_video
 from platebook.logger import setup_logger
+from modules.status.detection import set_detection_error, clear_detection_error
 
 from modules.configuration.settings import Config
 from modules.continuous.gates import MotionGate, VehicleGate
@@ -173,14 +174,17 @@ class ContinuousWatcher:
                 capture = initialize_video(self.config, camera)[0]
             except Exception as e:
                 logger.error(f"[{camera.name}] continuous mode cannot open stream: {e}")
+                set_detection_error(f"{camera.name}: cannot open camera stream ({e})")
                 self._stop.wait(5)
                 continue
+            clear_detection_error()
 
             try:
                 self._read_camera(camera, gate, session_window, detection_timeout, sweep_interval, capture)
             except Exception as e:
                 # a dead watcher thread used to vanish silently — log it and recover
                 logger.error(f"[{camera.name}] watch loop crashed: {e}", exc_info=True)
+                set_detection_error(f"{camera.name}: watch loop crashed ({e})")
             finally:
                 capture.release()
                 gate.reset()
