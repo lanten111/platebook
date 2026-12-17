@@ -18,6 +18,12 @@
             <div class="event-item-title">
                 <b class="mono" x-text="'{{ row['event_id'] }}'"></b>
                 {% if row['event_processing'] == 1 %}<span class="row-spinner" title="Processing"></span>{% endif %}
+                <button class="event-delete" title="Delete event"
+                        @click.stop="$store.ui.select('event', JSON.parse($el.closest('.event-item').dataset.row)); $store.ui.deleteEvent()">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                        <path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14zM10 11v6M14 11v6"/>
+                    </svg>
+                </button>
             </div>
             <div class="event-item-meta">
                 <span class="badge {{ 'badge-green' if row['plate_found'] == 1 else 'badge-red' }}">{{ 'Plate' if row['plate_found'] == 1 else 'No plate' }}</span>

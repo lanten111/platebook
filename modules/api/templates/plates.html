@@ -1127,9 +1127,6 @@
                     <span id="detectionStatusBadge" class="badge"
                           :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
                           x-text="$store.ui.detectionStatusLabel"></span>
-                    <button class="btn btn-ghost btn-sm" x-show="$store.ui.selectedType === 'event' && $store.ui.selected"
-                            style="margin-left:auto;"
-                            @click="$store.ui.deleteEvent()">Delete Event</button>
                 </div>
                 <div id="eventsCard">
 {% include "_events_card.html" %}
