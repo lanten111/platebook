@@ -41,6 +41,9 @@ class FakeGate:
     def observe(self, frame):
         self.last_motion = time.monotonic()
 
+    def moving_magnitude(self):
+        return 9999  # always "moving enough" for the trigger checks
+
     def reset(self):
         self.trigger_count = 0
         self.continue_count = 0

@@ -112,6 +112,23 @@ def _box_coords(obj):
         return None
 
 
+def iou(box_a, box_b):
+    """Intersection-over-union of two (x1, y1, x2, y2) boxes in any shared
+    coordinate space. 0.0 when they don't overlap."""
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
+    if iw <= 0 or ih <= 0:
+        return 0.0
+    inter = iw * ih
+    area_a = max(0, ax2 - ax1) * max(0, ay2 - ay1)
+    area_b = max(0, bx2 - bx1) * max(0, by2 - by1)
+    union = area_a + area_b - inter
+    return inter / union if union > 0 else 0.0
+
+
 def anchor_from_box(box, width, height):
     """Normalized bottom-center of a bounding box (ground-contact proxy)."""
     if not box or not width or not height:

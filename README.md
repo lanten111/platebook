@@ -220,6 +220,7 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
 | `continuous_confirm_hits` | `1` | How many of the last frames must contain a vehicle before the episode starts (1 = fastest confirmation). |
 | `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). |
+| `continuous_moving_px` | `600` | How many changed pixels count as a *moving* vehicle on the 160x90 motion view. A parked car stays below this; a driving car spikes past it. |
 | `continuous_sweep_interval_sec` | `0` | Optional parked-car sweep; `0` disables it. |
 
 ### Frigate and MQTT

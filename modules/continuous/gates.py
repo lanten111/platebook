@@ -1,6 +1,7 @@
 """Cheap gating helpers for the no-Frigate continuous detection mode."""
 import threading
 import time
+from collections import deque
 
 import cv2
 
@@ -27,6 +28,7 @@ class MotionGate:
         self._last_episode = 0.0
         self._armed = True
         self._cooldown_until = 0.0
+        self._recent_magnitude = deque(maxlen=3)
 
     def observe(self, frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
@@ -36,10 +38,17 @@ class MotionGate:
         if self._previous is not None:
             diff = cv2.absdiff(small, self._previous)
             _, changed = cv2.threshold(diff, 18, 255, cv2.THRESH_BINARY)
+            self._recent_magnitude.append(int(cv2.countNonZero(changed)))
             if int(cv2.countNonZero(changed)) >= self.threshold:
                 self._last_motion = time.monotonic()
         self._previous = small
         return self.motion_detected
+
+    def moving_magnitude(self):
+        """Largest changed-pixel count over the recent frames — how much is
+        actually moving. A parked car + sensor noise stays low; a driving
+        car spikes into the thousands."""
+        return max(self._recent_magnitude) if self._recent_magnitude else 0
 
     @property
     def last_motion(self):

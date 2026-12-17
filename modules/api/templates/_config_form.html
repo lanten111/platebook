@@ -367,6 +367,10 @@
                             <label class="label">Re-trigger block (sec)</label>
                             <input type="number" min="0" x-model.number="cfg.continuous_retrigger_sec" class="input">
                         </div>
+                        <div title="How many pixels of the 160x90 motion view must change to count as a moving vehicle. A parked car stays below this; a driving car spikes past it.">
+                            <label class="label">Moving pixels</label>
+                            <input type="number" min="0" x-model.number="cfg.continuous_moving_px" class="input">
+                        </div>
                     </div>
                 </div>
             </div>

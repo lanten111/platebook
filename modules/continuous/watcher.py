@@ -28,7 +28,7 @@ from modules.detection.pipeline import (
     polygon_zone_sequence,
     process_stream,
 )
-from platebook.zones import filter_vehicle_detections
+from platebook.zones import filter_vehicle_detections, iou
 
 logger = setup_logger(__name__)
 
@@ -214,16 +214,31 @@ class ContinuousWatcher:
 
         polygons = getattr(camera, "polygons", None) or []
 
-        def _vehicle_detected_in_zones(frame):
+        def _vehicle_boxes_in_zones(frame):
+            """Confirm a vehicle is present (inside the zone polygons) and
+            return its normalized box(es); ([], None) when none is found."""
             if not polygons:
-                return self.vehicle_gate.vehicle_detected(frame)
+                return self.vehicle_gate.vehicle_detected(frame), []
             detections = self.vehicle_gate.detect(frame)
             if getattr(self.vehicle_gate, "_failed", False):
-                return True
+                return True, []
             height, width = frame.shape[:2]
-            return bool(filter_vehicle_detections(detections, polygons, width, height, camera))
+            kept = filter_vehicle_detections(detections, polygons, width, height, camera)
+            boxes = []
+            for d in kept:
+                box = getattr(d, "bounding_box", None)
+                if box is None:
+                    continue
+                boxes.append((
+                    float(getattr(box, "x1", 0)) / width,
+                    float(getattr(box, "y1", 0)) / height,
+                    float(getattr(box, "x2", 0)) / width,
+                    float(getattr(box, "y2", 0)) / height,
+                ))
+            return bool(boxes), boxes
 
         session = None
+        parked_box = None  # a car that was already identified and may still be parked
         while not self._stop.is_set():
             ret, frame = capture.read()
             if not ret:
@@ -280,28 +295,64 @@ class ContinuousWatcher:
             last_confirm_attempt = now
             confirm_attempts += 1
             attempt_start = time.perf_counter()
-            hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
+            hits = 0
+            boxes_now = []
+            for recent in recent_frames:
+                found, boxes = _vehicle_boxes_in_zones(recent)
+                if found:
+                    hits += 1
+                    boxes_now.extend(boxes)
             attempt_ms = (time.perf_counter() - attempt_start) * 1000
             best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
             tag = pending_event_id or camera.name
+            moving = gate.moving_magnitude()
+
+            try:
+                moving_px = max(0, int(float(getattr(self.config, "continuous_moving_px", 600) or 0)))
+            except (TypeError, ValueError):
+                moving_px = 600
+
             if hits < self.confirm_hits:
                 # visible at INFO so every failed confirmation is explainable
                 try:
                     thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
                 except (TypeError, ValueError):
                     thresh = "?"
+                if not boxes_now:
+                    parked_box = None  # the zone is clear — any next car is a new visit
                 logger.info(
                     f"[{tag}] confirm attempt {confirm_attempts}: {hits}/{self.confirm_hits} hits, "
-                    f"best vehicle confidence {float(best):.2f} < {thresh}, took {attempt_ms:.0f} ms"
+                    f"moving {moving}px, best vehicle confidence {float(best):.2f} < {thresh}, "
+                    f"took {attempt_ms:.0f} ms"
+                )
+                continue
+
+            # the same car that just parked in front of the camera must not
+            # spawn another episode; a new position (car left/returned) may
+            if parked_box is not None and boxes_now:
+                overlap = max((iou(b, parked_box) for b in boxes_now), default=0.0)
+                if overlap > 0.5:
+                    logger.info(
+                        f"[{tag}] vehicle box overlaps the parked car (IoU {overlap:.2f}) — no new episode"
+                    )
+                    continue
+
+            if moving < moving_px:
+                # the vehicle isn't moving enough to be a new visit — it's parked
+                logger.info(
+                    f"[{tag}] vehicle present but not moving ({moving}px < {moving_px}px) — no new episode"
                 )
                 continue
 
             # instrument the trigger chain: how long from first motion to a
             # confirmed vehicle, and how many detector attempts it took
             confirm_span = now - first_motion_time if first_motion_time else 0.0
+            if boxes_now:
+                parked_box = boxes_now[0]
             logger.info(
                 f"[{tag}] vehicle confirmed — {confirm_attempts} confirm attempt(s), "
-                f"{confirm_span:.1f}s after first motion, last attempt {attempt_ms:.0f} ms"
+                f"{confirm_span:.1f}s after first motion, last attempt {attempt_ms:.0f} ms, "
+                f"moving {moving}px"
             )
 
             if session:
