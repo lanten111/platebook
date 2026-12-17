@@ -105,6 +105,7 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
          patch("modules.continuous.watcher.create_event"), \
          patch("modules.continuous.watcher.update_event"), \
          patch("modules.continuous.watcher.claim_event"):
+        config.continuous_confirm_hits = 2  # multi-frame confirmation
         vehicle_cls.return_value.vehicle_detected.return_value = True
         watcher = ContinuousWatcher(config)
         watcher.mqtt_client = mqtt_client

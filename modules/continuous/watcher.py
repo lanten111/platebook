@@ -63,6 +63,12 @@ class ContinuousWatcher:
             objects=getattr(config, "objects", None),
             conf_thresh=getattr(config, "continuous_vehicle_confidence", 0.5),
         )
+        # how many of the buffered confirmation frames must contain a vehicle
+        # (1 = fastest confirmation, higher = fewer false episodes)
+        try:
+            self.confirm_hits = max(1, min(int(getattr(config, "continuous_confirm_hits", 1) or 1), CONFIRM_FRAMES))
+        except (TypeError, ValueError):
+            self.confirm_hits = 1
 
     def start(self):
         destination = str(getattr(self.config, "destination_type", "mqtt") or "mqtt").strip().lower()
@@ -247,12 +253,12 @@ class ContinuousWatcher:
             if not (gate.can_trigger() or sweep_due):
                 continue
 
-            if (len(recent_frames) < CONFIRM_MIN_HITS
+            if (len(recent_frames) < self.confirm_hits
                     or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
                 continue
             last_confirm_attempt = now
             hits = sum(1 for recent in recent_frames if _vehicle_detected_in_zones(recent))
-            if hits < CONFIRM_MIN_HITS:
+            if hits < self.confirm_hits:
                 # visible at INFO so a failed confirmation is explainable
                 if now - last_confirm_miss_log > 10:
                     last_confirm_miss_log = now
@@ -263,7 +269,7 @@ class ContinuousWatcher:
                         thresh = "?"
                     logger.info(
                         f"[{camera.name}] motion seen but no vehicle confirmed "
-                        f"({hits}/{CONFIRM_FRAMES} frames, best vehicle confidence "
+                        f"({hits}/{self.confirm_hits} frames, best vehicle confidence "
                         f"{float(best):.2f} < {thresh})"
                     )
                 continue

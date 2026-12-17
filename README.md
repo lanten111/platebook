@@ -218,6 +218,8 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `continuous_max_cameras` | `3` | Camera streams watched in parallel. Use fewer on CPU. |
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
+| `continuous_confirm_hits` | `1` | How many of the last frames must contain a vehicle before the episode starts (1 = fastest confirmation). |
+| `min_clip_seconds` | `10` | Replays are extended to at least this many seconds so the whole visit is on the clip. |
 | `continuous_sweep_interval_sec` | `0` | Optional parked-car sweep; `0` disables it. |
 
 ### Frigate and MQTT
