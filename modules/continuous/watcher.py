@@ -12,6 +12,7 @@ from collections import deque
 from datetime import datetime
 
 import cv2
+import numpy as np
 
 from platebook.video.helpers import initialize_video
 from platebook.logger import setup_logger
@@ -69,6 +70,12 @@ class ContinuousWatcher:
             self.confirm_hits = max(1, min(int(getattr(config, "continuous_confirm_hits", 1) or 1), CONFIRM_FRAMES))
         except (TypeError, ValueError):
             self.confirm_hits = 1
+        # warm the vehicle detector at startup so the first episode doesn't
+        # pay the ~2.7s onnxruntime model load
+        if not self.vehicle_gate._failed:
+            threading.Thread(target=self.vehicle_gate.detect,
+                             args=(np.zeros((720, 1280, 3), np.uint8),),
+                             daemon=True, name="vehicle-gate-warmup").start()
 
     def start(self):
         destination = str(getattr(self.config, "destination_type", "mqtt") or "mqtt").strip().lower()
