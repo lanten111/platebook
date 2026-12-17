@@ -345,6 +345,16 @@ class ContinuousWatcher:
                 # timeout is reached). The session stays for ID reuse only.
                 if session["identified"] or (now - session["started_at"]) >= detection_timeout:
                     self._finish_session(camera.name, session)
+                    # a car that stays parked must not re-trigger a stream of
+                    # new episodes: block triggers for a while after an
+                    # identified episode
+                    try:
+                        retrigger = max(0, int(float(getattr(self.config, "continuous_retrigger_sec", 60) or 0)))
+                    except (TypeError, ValueError):
+                        retrigger = 60
+                    if session["identified"] and retrigger > 0:
+                        gate.finish()
+                        gate.block_until(now + retrigger)
             except Exception as e:
                 logger.error(f"[{event_id}] episode failed: {e}")
             finally:

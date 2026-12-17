@@ -45,6 +45,9 @@ class FakeGate:
         self.trigger_count = 0
         self.continue_count = 0
 
+    def block_until(self, t):
+        pass
+
     def motion_detected(self):
         return True
 

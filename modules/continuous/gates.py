@@ -26,6 +26,7 @@ class MotionGate:
         self._last_motion = 0.0
         self._last_episode = 0.0
         self._armed = True
+        self._cooldown_until = 0.0
 
     def observe(self, frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
@@ -55,7 +56,12 @@ class MotionGate:
         return (time.monotonic() - self._last_motion) <= self.session_window_sec
 
     def can_trigger(self):
-        return self._armed and self.motion_detected and self.cooldown_passed()
+        return self._armed and self.motion_detected and self.cooldown_passed() and time.monotonic() >= self._cooldown_until
+
+    def block_until(self, t):
+        """Hold triggers off until a monotonic time (e.g. after a vehicle was
+        identified, so a stationary car doesn't re-trigger immediately)."""
+        self._cooldown_until = max(self._cooldown_until, t)
 
     def cooldown_passed(self):
         return (time.monotonic() - self._last_episode) >= self.cooldown_sec
