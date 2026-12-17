@@ -194,9 +194,9 @@ body {
 .events-outer > .bench-card > .section.detail-plates > .plate-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .events-outer .events-replay { display: flex; flex-direction: column; overflow: hidden; }
 .debug-outer.events-outer > .events-replay { overflow: hidden; }
-.events-outer .events-replay .media-box { height: min(34%, 360px); min-height: 150px; overflow: hidden; }
-.events-outer .events-replay .media-box > img,
-.events-outer .events-replay .media-box > video { max-height: 100%; object-fit: cover; }
+.events-outer .events-replay .media-box { height: min(34%, 360px); min-height: 150px; overflow: hidden; position: relative; }
+.events-outer .events-replay .media-box > img { width: 100%; max-height: 100%; object-fit: cover; }
+.events-outer .events-replay .media-box > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .events-outer .events-replay .plate-snapshot-box { height: auto; aspect-ratio: 16 / 9; min-height: 0; }
 .events-outer .events-replay .plate-snapshot-box > img { width: 100%; height: 100%; object-fit: contain; }
 .events-outer .events-replay .media-box,

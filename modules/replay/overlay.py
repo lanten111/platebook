@@ -108,9 +108,42 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
         finally:
             capture.release()
             writer.release()
+        if _remux_for_seeking(out_path):
+            logger.info(f"[{event_id}] overlay replay remuxed for seeking")
         logger.info(f"[{event_id}] overlay replay written: {out_path} ({frame_idx} frames)")
     except Exception as e:
         logger.error(f"[{event_id}] overlay replay failed: {e}")
+
+
+def _remux_for_seeking(path):
+    """cv2-written webm files carry no duration and no cue points, so browsers
+    report an infinite length and the seek bar stops working. A lossless
+    ffmpeg remux writes both, making the replay seekable."""
+    import shutil
+    import subprocess
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        try:
+            import imageio_ffmpeg
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return False
+    tmp = path + ".remux.webm"
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-i", path, "-c", "copy", tmp],
+            capture_output=True, text=True, timeout=300,
+        )
+        if result.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, path)
+            return True
+        logger.warning(f"webm remux failed: {result.stderr[-300:]}")
+    except Exception as e:
+        logger.warning(f"webm remux failed: {e}")
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return False
 
 
 def burn_overlay_replay(config, event_id, overlay_track, app_fps, proc_res, car_track=None):
