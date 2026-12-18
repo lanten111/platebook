@@ -17,14 +17,17 @@ class MotionGate:
     expensive YOLO / ALPR work is only started once this gate reports motion.
     """
 
-    def __init__(self, threshold=500, inactivity_sec=3, session_window_sec=30, cooldown_sec=5, size=(160, 90)):
+    def __init__(self, threshold=500, inactivity_sec=3, session_window_sec=30, cooldown_sec=5, size=(160, 90),
+                 strong_px=None):
         self.threshold = int(threshold)
         self.inactivity_sec = float(inactivity_sec)
         self.session_window_sec = float(session_window_sec)
         self.cooldown_sec = float(cooldown_sec)
         self.size = size
+        self.strong_px = int(strong_px) if strong_px is not None else self.threshold
         self._previous = None
         self._last_motion = 0.0
+        self._last_strong_motion = 0.0
         self._last_episode = 0.0
         self._armed = True
         self._cooldown_until = 0.0
@@ -38,9 +41,12 @@ class MotionGate:
         if self._previous is not None:
             diff = cv2.absdiff(small, self._previous)
             _, changed = cv2.threshold(diff, 18, 255, cv2.THRESH_BINARY)
-            self._recent_magnitude.append(int(cv2.countNonZero(changed)))
-            if int(cv2.countNonZero(changed)) >= self.threshold:
+            magnitude = int(cv2.countNonZero(changed))
+            self._recent_magnitude.append(magnitude)
+            if magnitude >= self.threshold:
                 self._last_motion = time.monotonic()
+            if magnitude >= self.strong_px:
+                self._last_strong_motion = time.monotonic()
         self._previous = small
         return self.motion_detected
 
@@ -61,8 +67,10 @@ class MotionGate:
         return (time.monotonic() - self._last_motion) <= self.inactivity_sec
 
     def should_continue(self):
-        """Session window: keep one event open through brief stops."""
-        return (time.monotonic() - self._last_motion) <= self.session_window_sec
+        """Session window: keep one event open through brief stops. Driven by
+        strong motion — a parked car (only sensor noise) can't hold a session
+        open for the full detection timeout."""
+        return (time.monotonic() - self._last_strong_motion) <= self.session_window_sec
 
     def can_trigger(self):
         return self._armed and self.motion_detected and self.cooldown_passed() and time.monotonic() >= self._cooldown_until

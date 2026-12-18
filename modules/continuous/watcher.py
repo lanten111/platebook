@@ -194,6 +194,7 @@ class ContinuousWatcher:
             inactivity_sec=getattr(self.config, "continuous_inactivity_sec", 3),
             session_window_sec=getattr(self.config, "continuous_event_window_sec", 30),
             cooldown_sec=getattr(self.config, "continuous_cooldown_sec", 5),
+            strong_px=getattr(self.config, "continuous_moving_px", 600),
         )
         session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
         detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
@@ -301,7 +302,7 @@ class ContinuousWatcher:
 
             session = self.sessions.get(camera.name)
             if session:
-                if now - gate.last_motion > session_window:
+                if now - gate.last_strong_motion > session_window:
                     logger.info(f"[{session['event_id']}] event window expired — finalizing")
                     self._finalize_session(camera.name)
                     session = None

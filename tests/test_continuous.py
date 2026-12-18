@@ -37,6 +37,7 @@ class FakeGate:
         self.trigger_count = 0
         self.continue_count = 0
         self.last_motion = time.monotonic()
+        self.last_strong_motion = time.monotonic()
 
     def observe(self, frame):
         self.last_motion = time.monotonic()
@@ -308,6 +309,7 @@ def test_expired_session_uses_gate_last_motion_and_finishes_cooldown():
 
     gate = Mock()
     gate.last_motion = 0.0  # far older than the 1s window
+    gate.last_strong_motion = 0.0  # far older than the 1s window
     gate.rearm.return_value = True
     gate.can_trigger.return_value = False
     gate.cooldown_passed.return_value = True
