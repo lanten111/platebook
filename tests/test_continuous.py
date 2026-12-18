@@ -41,8 +41,10 @@ class FakeGate:
     def observe(self, frame):
         self.last_motion = time.monotonic()
 
+    moving_value = 9999  # always "moving enough" unless a test lowers it
+
     def moving_magnitude(self):
-        return 9999  # always "moving enough" for the trigger checks
+        return self.moving_value
 
     def reset(self):
         self.trigger_count = 0
@@ -112,7 +114,11 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
          patch("modules.continuous.watcher.update_event"), \
          patch("modules.continuous.watcher.claim_event"):
         config.continuous_confirm_hits = 2  # multi-frame confirmation
-        vehicle_cls.return_value.vehicle_detected.return_value = True
+        from types import SimpleNamespace as _NS
+        vehicle_cls.return_value.detect.return_value = [
+            _NS(label="car", confidence=0.9,
+                bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
+        ]
         watcher = ContinuousWatcher(config)
         watcher.mqtt_client = mqtt_client
         watcher._watch_camera(config.cameras[0])
@@ -126,11 +132,12 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
     assert kwargs["initial_frame"] is not None  # confirming frame reaches ALPR
     assert kwargs["vehicle_gate"] is watcher.vehicle_gate  # reuse the already-loaded detector
     assert vehicle_cls.call_count == 1  # no second ONNX session for the same model
-    assert vehicle_cls.return_value.vehicle_detected.call_count >= 2  # multi-frame confirm
+    assert vehicle_cls.return_value.detect.call_count >= 2  # multi-frame confirm
     assert capture.released is True
 
 
 def test_watcher_skips_episode_when_motion_is_not_a_vehicle():
+    FakeGate.moving_value = 100  # weak motion: below the moving-px bar
     config = _config()
     capture = FakeCapture()
     with patch("modules.continuous.watcher.initialize_video", return_value=(capture, 320, 240, (320, 240))), \

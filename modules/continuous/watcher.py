@@ -81,6 +81,22 @@ class ContinuousWatcher:
         destination = str(getattr(self.config, "destination_type", "mqtt") or "mqtt").strip().lower()
         if destination != "webhook":
             threading.Thread(target=self._connect_mqtt, daemon=True, name="mqtt-publisher").start()
+        cfg = self.config
+        logger.info(
+            "[continuous] tuning: motion_threshold=%s, confirm_hits=%s, vehicle_conf=%s, "
+            "moving_px=%s, retrigger_sec=%s, inactivity=%s, event_window=%s, cooldown=%s, "
+            "sweep=%s, max_cameras=%s",
+            getattr(cfg, "continuous_motion_threshold", 500),
+            self.confirm_hits,
+            getattr(cfg, "continuous_vehicle_confidence", 0.5),
+            getattr(cfg, "continuous_moving_px", 600),
+            getattr(cfg, "continuous_retrigger_sec", 60),
+            getattr(cfg, "continuous_inactivity_sec", 3),
+            getattr(cfg, "continuous_event_window_sec", 30),
+            getattr(cfg, "continuous_cooldown_sec", 5),
+            getattr(cfg, "continuous_sweep_interval_sec", 0),
+            getattr(cfg, "continuous_max_cameras", 3),
+        )
         cameras = [
             cam for cam in (self.config.cameras or [])
             if cam.enabled and cam.rtsp_url
@@ -216,12 +232,30 @@ class ContinuousWatcher:
 
         def _vehicle_boxes_in_zones(frame):
             """Confirm a vehicle is present (inside the zone polygons) and
-            return its normalized box(es); ([], None) when none is found."""
+            return its normalized box(es); (found, boxes, raw_count) where
+            raw_count counts detections before the zone filter (the polygons
+            can eat reads when the car's anchor leaves the zone)."""
             if not polygons:
-                return self.vehicle_gate.vehicle_detected(frame), []
+                detections = self.vehicle_gate.detect(frame)
+                if getattr(self.vehicle_gate, "_failed", False):
+                    return True, [], len(detections or [])
+                boxes = []
+                for d in (detections or []):
+                    box = getattr(d, "bounding_box", None)
+                    if box is None:
+                        continue
+                    height, width = frame.shape[:2]
+                    boxes.append((
+                        float(getattr(box, "x1", 0)) / width,
+                        float(getattr(box, "y1", 0)) / height,
+                        float(getattr(box, "x2", 0)) / width,
+                        float(getattr(box, "y2", 0)) / height,
+                    ))
+                return bool(boxes), boxes, len(boxes)
             detections = self.vehicle_gate.detect(frame)
+            raw_count = len(detections or [])
             if getattr(self.vehicle_gate, "_failed", False):
-                return True, []
+                return True, [], raw_count
             height, width = frame.shape[:2]
             kept = filter_vehicle_detections(detections, polygons, width, height, camera)
             boxes = []
@@ -235,7 +269,7 @@ class ContinuousWatcher:
                     float(getattr(box, "x2", 0)) / width,
                     float(getattr(box, "y2", 0)) / height,
                 ))
-            return bool(boxes), boxes
+            return bool(boxes), boxes, raw_count
 
         session = None
         parked_box = None  # a car that was already identified and may still be parked
@@ -297,8 +331,10 @@ class ContinuousWatcher:
             attempt_start = time.perf_counter()
             hits = 0
             boxes_now = []
+            raw_seen = 0
             for recent in recent_frames:
-                found, boxes = _vehicle_boxes_in_zones(recent)
+                found, boxes, raw = _vehicle_boxes_in_zones(recent)
+                raw_seen += raw
                 if found:
                     hits += 1
                     boxes_now.extend(boxes)
@@ -312,18 +348,23 @@ class ContinuousWatcher:
             except (TypeError, ValueError):
                 moving_px = 600
 
-            if hits < self.confirm_hits:
+            confirmed = hits >= self.confirm_hits
+            # night/day equalizer: when the vehicle detector can't see anything
+            # (IR footage), strong motion counts as the confirmation instead
+            motion_confirmed = not confirmed and hits == 0 and moving >= moving_px
+            if not confirmed and not motion_confirmed:
                 # visible at INFO so every failed confirmation is explainable
                 try:
                     thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
                 except (TypeError, ValueError):
                     thresh = "?"
-                if not boxes_now:
+                if not boxes_now and raw_seen == 0:
                     parked_box = None  # the zone is clear — any next car is a new visit
                 logger.info(
-                    f"[{tag}] confirm attempt {confirm_attempts}: {hits}/{self.confirm_hits} hits, "
-                    f"moving {moving}px, best vehicle confidence {float(best):.2f} < {thresh}, "
-                    f"took {attempt_ms:.0f} ms"
+                    f"[{tag}] confirm attempt {confirm_attempts}: no vehicle "
+                    f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections, "
+                    f"moving {moving}px, best confidence {float(best):.2f} < {thresh}, "
+                    f"took {attempt_ms:.0f} ms)"
                 )
                 continue
 
@@ -337,22 +378,17 @@ class ContinuousWatcher:
                     )
                     continue
 
-            if moving < moving_px:
-                # the vehicle isn't moving enough to be a new visit — it's parked
-                logger.info(
-                    f"[{tag}] vehicle present but not moving ({moving}px < {moving_px}px) — no new episode"
-                )
-                continue
-
             # instrument the trigger chain: how long from first motion to a
             # confirmed vehicle, and how many detector attempts it took
             confirm_span = now - first_motion_time if first_motion_time else 0.0
             if boxes_now:
                 parked_box = boxes_now[0]
+            how = (f"motion {moving}px (vehicle detector saw nothing)"
+                   if motion_confirmed else
+                   f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms")
             logger.info(
-                f"[{tag}] vehicle confirmed — {confirm_attempts} confirm attempt(s), "
-                f"{confirm_span:.1f}s after first motion, last attempt {attempt_ms:.0f} ms, "
-                f"moving {moving}px"
+                f"[{tag}] vehicle confirmed — {how}, "
+                f"{confirm_span:.1f}s after first motion"
             )
 
             if session:
