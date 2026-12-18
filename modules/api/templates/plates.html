@@ -554,6 +554,7 @@
                 switchTab(t) {
                     this.tab = t;
                     if (t === 'events') { this.refreshEvents(); this.refreshDetectionStatus(); }
+                    if (t === 'logs') { window.dispatchEvent(new CustomEvent('logs-view-open')); }
                     if (t === 'plates') {
                         htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                     }
@@ -966,6 +967,10 @@
                 timer: null,
                 async fetchLogs() {
                     if (this.paused) return;
+                    // decide whether to stick to the bottom BEFORE the content
+                    // is replaced: once new lines append, "near bottom" drifts
+                    const el = this.$refs.logbox;
+                    const stick = !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 80);
                     try {
                         const params = new URLSearchParams({ lines: String(this.lineCount) });
                         if (this.level) params.append('level', this.level);
@@ -975,12 +980,8 @@
                             const data = await resp.json();
                             this.lines = data.lines || [];
                             this.$nextTick(() => {
-                                const el = this.$refs.logbox;
-                                // keep the reader in place: only jump to the
-                                // bottom when already at (or near) the bottom
-                                if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
-                                    el.scrollTop = el.scrollHeight;
-                                }
+                                const box = this.$refs.logbox;
+                                if (box && stick) box.scrollTop = box.scrollHeight;
                             });
                         }
                     } catch (e) { /* keep last logs on transient errors */ }
@@ -990,6 +991,7 @@
                     if (!this.paused) this.fetchLogs();
                 },
                 start() {
+                    if (this.timer) return;  // never run two pollers
                     this.fetchLogs();
                     this.timer = setInterval(() => this.fetchLogs(), 2000);
                 },
@@ -1472,7 +1474,9 @@
         </div>
 
         <!-- LOGS VIEW -->
-        <div x-show="$store.ui.tab === 'logs'" x-cloak x-data="logViewer()" x-init="start(); return () => stop()">
+        <div x-show="$store.ui.tab === 'logs'" x-cloak x-data="logViewer()" x-init="start(); return () => stop()"
+             @logs-view-open.window="start()"
+             @visibilitychange.window="!document.hidden && fetchLogs()">
             <div class="workspace"><div class="card panel">
                 <div class="card-header">
                     <h2 class="card-title">Live Logs</h2>
