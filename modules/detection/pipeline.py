@@ -346,7 +346,23 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 if detect_frame is None:
                     detect_frame = _detection_frame(frame)
                 t0 = time.perf_counter()
-                alpr_results = alpr.predict(detect_frame)
+                raw_alpr_results = alpr.predict(detect_frame)
+                # log EVERY detection the model made, in or out of the zones —
+                # full visibility for debugging zone-filter misses
+                for result in raw_alpr_results or []:
+                    score = ocr_confidence_value(result.ocr.confidence)
+                    label = f"{result.ocr.text} ({score * 100:.0f}%)"
+                    if camera_polygons:
+                        anchor = vehicle_anchor(
+                            getattr(result, "detection", result),
+                            processing_resolution[0], processing_resolution[1],
+                        )
+                        zones = zones_at(anchor[0], anchor[1], camera_polygons) if anchor else []
+                        where = f"in zone {'/'.join(zones)}" if zones else "OUTSIDE all zones"
+                        logger.info(f"[{event_id}] frame {frame_count}: detection {label} — {where}")
+                    else:
+                        logger.info(f"[{event_id}] frame {frame_count}: detection {label}")
+                alpr_results = raw_alpr_results
                 if camera_polygons:
                     alpr_results = filter_plate_results(
                         alpr_results, camera_polygons,
@@ -400,7 +416,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                             result.detection.bounding_box.x1,
                             label,
                         ))
-                        logger.info(f"[{event_id}] frame {frame_count}: plate read {label}")
                         if collect_reads:
                             matched_plate, fuzzy_score = match_detected_plates(config, event_id, result.ocr.text, plates)
                             matched_number = None
