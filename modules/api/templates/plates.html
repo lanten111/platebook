@@ -166,16 +166,26 @@
             window.showSettingHelp = function () {
                 const panel = document.getElementById('configPanel');
                 if (!panel) return;
-                panel.querySelectorAll('div[title], label[title]').forEach(el => {
-                    if (el.closest('.polygon-modal')) return;
-                    const text = (el.getAttribute('title') || '').trim();
-                    el.removeAttribute('title');
-                    if (!text || el.querySelector(':scope > .help')) return;
-                    const help = document.createElement('div');
-                    help.className = 'help';
-                    help.textContent = text;
-                    el.appendChild(help);
-                });
+                const convert = () => {
+                    panel.querySelectorAll('div[title], label[title]').forEach(el => {
+                        if (el.closest('.polygon-modal')) return;  // keep editor hints as tooltips
+                        const text = (el.getAttribute('title') || '').trim();
+                        if (!text || el.querySelector(':scope > .help')) return;
+                        el.removeAttribute('title');
+                        const help = document.createElement('div');
+                        help.className = 'help';
+                        help.textContent = text;
+                        el.appendChild(help);
+                    });
+                };
+                convert();
+                // freshly rendered conditionals (e.g. the Continuous Mode card
+                // appearing when the Detection tab opens) carry unconverted
+                // titles — watch for them instead of a one-shot pass
+                if (!panel.__helpObserver) {
+                    panel.__helpObserver = new MutationObserver(convert);
+                    panel.__helpObserver.observe(panel, {childList: true, subtree: true});
+                }
             };
 
             window.polygonEditor = function (camera, close, targetField, mode) {                // single-zone editor: one polygon per zone setting; what the
