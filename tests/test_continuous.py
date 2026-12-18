@@ -137,14 +137,14 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
 
 
 def test_watcher_skips_episode_when_motion_is_not_a_vehicle():
-    FakeGate.moving_value = 100  # weak motion: below the moving-px bar
     config = _config()
     capture = FakeCapture()
     with patch("modules.continuous.watcher.initialize_video", return_value=(capture, 320, 240, (320, 240))), \
          patch("modules.continuous.watcher.MotionGate", FakeGate), \
          patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
          patch("modules.continuous.watcher.process_stream") as process_stream, \
-         patch("modules.continuous.watcher.create_event"):
+         patch("modules.continuous.watcher.create_event"), \
+         patch.object(FakeGate, "moving_value", 100):  # weak motion: below the moving-px bar
         vehicle_cls.return_value.vehicle_detected.return_value = False
         watcher = ContinuousWatcher(config)
 

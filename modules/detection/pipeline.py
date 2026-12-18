@@ -358,7 +358,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                             processing_resolution[0], processing_resolution[1],
                         )
                         zones = zones_at(anchor[0], anchor[1], camera_polygons) if anchor else []
-                        where = f"in zone {'/'.join(zones)}" if zones else "OUTSIDE all zones"
+                        where = (f"anchor ({anchor[0]:.2f}, {anchor[1]:.2f}) in zone {'/'.join(zones)}"
+                                 if zones else
+                                 (f"anchor ({anchor[0]:.2f}, {anchor[1]:.2f}) OUTSIDE all zones" if anchor
+                                  else "anchor unavailable"))
                         logger.info(f"[{event_id}] frame {frame_count}: detection {label} — {where}")
                     else:
                         logger.info(f"[{event_id}] frame {frame_count}: detection {label}")

@@ -228,6 +228,11 @@ class ContinuousWatcher:
         confirm_attempts = 0
         pending_event_id = None
 
+        try:
+            moving_px = max(0, int(float(getattr(self.config, "continuous_moving_px", 600) or 0)))
+        except (TypeError, ValueError):
+            moving_px = 600
+
         polygons = getattr(camera, "polygons", None) or []
 
         def _vehicle_boxes_in_zones(frame):
@@ -283,11 +288,16 @@ class ContinuousWatcher:
             gate.observe(frame)
             now = time.monotonic()
             if gate.motion_detected and first_motion_time is None:
+                # mint the pending episode only when the motion is strong
+                # enough to be a moving object: sensor noise on a parked car
+                # fires the threshold too, but never the moving bar
+                if gate.moving_magnitude() < moving_px:
+                    continue
                 first_motion_time = now
                 # the episode id is minted at first motion so every log line in
                 # the trigger chain is tagged with it
                 pending_event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
-                logger.info(f"[{pending_event_id}] motion detected — waiting for vehicle confirmation")
+                logger.info(f"[{pending_event_id}] motion detected ({gate.moving_magnitude()}px) — waiting for vehicle confirmation")
 
             session = self.sessions.get(camera.name)
             if session:
@@ -360,12 +370,20 @@ class ContinuousWatcher:
                     thresh = "?"
                 if not boxes_now and raw_seen == 0:
                     parked_box = None  # the zone is clear — any next car is a new visit
-                logger.info(
-                    f"[{tag}] confirm attempt {confirm_attempts}: no vehicle "
-                    f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections, "
-                    f"moving {moving}px, best confidence {float(best):.2f} < {thresh}, "
-                    f"took {attempt_ms:.0f} ms)"
-                )
+                if moving < moving_px:
+                    # the scene went static while a trigger was pending: the
+                    # "motion" was noise — cancel the pending trigger
+                    pending_event_id = None
+                    first_motion_time = None
+                    confirm_attempts = 0
+                    logger.info(f"[{camera.name}] scene went static ({moving}px < {moving_px}px) — trigger cancelled")
+                else:
+                    logger.info(
+                        f"[{tag}] confirm attempt {confirm_attempts}: no vehicle "
+                        f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections, "
+                        f"moving {moving}px, best confidence {float(best):.2f} < {thresh}, "
+                        f"took {attempt_ms:.0f} ms)"
+                    )
                 continue
 
             # the same car that just parked in front of the camera must not
