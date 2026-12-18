@@ -385,7 +385,8 @@ class ContinuousWatcher:
                 parked_box = boxes_now[0]
             how = (f"motion {moving}px (vehicle detector saw nothing)"
                    if motion_confirmed else
-                   f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms")
+                   f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
+                   f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}")
             logger.info(
                 f"[{tag}] vehicle confirmed — {how}, "
                 f"{confirm_span:.1f}s after first motion"

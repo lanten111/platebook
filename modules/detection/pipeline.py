@@ -365,13 +365,23 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         processing_resolution[0], processing_resolution[1],
                     )
                     if anchor:
+                        before = len(zone_sequence)
                         zone_sequence = update_zone_sequence(
                             zone_sequence, anchor[0], anchor[1], camera_polygons
                         )
                         polygon_zone_sequence[event_id] = zone_sequence
+                        if len(zone_sequence) > before:
+                            logger.info(
+                                f"[{event_id}] frame {frame_count}: plate anchor entered zone "
+                                f"{' > '.join(zone_sequence)}"
+                            )
                         polygon_direction = resolve_direction_from_sequence(
                             zone_sequence, first_zone, last_zone
                         )
+                        if polygon_direction:
+                            logger.info(
+                                f"[{event_id}] frame {frame_count}: travel direction resolved to {polygon_direction}"
+                            )
                         entered_zones = list(dict.fromkeys(
                             list(entered_zones or [])
                             + zones_at(anchor[0], anchor[1], camera_polygons)
@@ -390,6 +400,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                             result.detection.bounding_box.x1,
                             label,
                         ))
+                        logger.info(f"[{event_id}] frame {frame_count}: plate read {label}")
                         if collect_reads:
                             matched_plate, fuzzy_score = match_detected_plates(config, event_id, result.ocr.text, plates)
                             matched_number = None
