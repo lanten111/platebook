@@ -211,17 +211,12 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 
 | Setting | Default | Description |
 | --- | ---: | --- |
-| `continuous_motion_threshold` | `500` | Changed pixels on a 160x90 motion frame needed to trigger. Higher is less sensitive. |
-| `continuous_inactivity_sec` | `3` | How recent motion must be to start a new event. |
-| `continuous_event_window_sec` | `30` | Motion within this window of the last movement is one event. |
-| `continuous_cooldown_sec` | `5` | Minimum time between events on the same camera. |
-| `continuous_max_cameras` | `3` | Camera streams watched in parallel. Use fewer on CPU. |
-| `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
+| `continuous_motion_threshold` | `150` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
+| `continuous_moving_px` | `600` | Changed pixels that count as a *moving* vehicle — a driving car spikes past this, a parked car and sensor noise stay below it. Also the night fallback: when the vehicle detector can't see (IR), strong motion above this bar confirms the episode. |
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
-| `continuous_confirm_hits` | `1` | How many of the last frames must contain a vehicle before the episode starts (1 = fastest confirmation). |
-| `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). |
-| `continuous_moving_px` | `600` | How many changed pixels count as a *moving* vehicle on the 160x90 motion view. A parked car stays below this; a driving car spikes past it. |
-| `continuous_sweep_interval_sec` | `0` | Optional parked-car sweep; `0` disables it. |
+| `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
+| `continuous_event_window_sec` | `30` | Hard stop: an episode runs at most this long from its start, even if the car is still in view. The next trigger starts a new event. |
+| `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). The same car parked in the same spot stays filtered afterwards. |
 
 ### Frigate and MQTT
 

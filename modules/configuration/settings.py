@@ -75,15 +75,10 @@ class Config:
     detection_resize_factor: Optional[float] = 1.0
     frame_skip: Optional[int] = None
     detection_mode: str = "frigate"
-    continuous_motion_threshold: int = 500
-    continuous_inactivity_sec: int = 3
+    continuous_motion_threshold: int = 150
     continuous_event_window_sec: int = 30
-    continuous_cooldown_sec: int = 5
-    continuous_max_cameras: int = 3
     continuous_vehicle_model: str = "rf-detr-nano-384-coco"
-    continuous_sweep_interval_sec: int = 0
     continuous_vehicle_confidence: float = 0.5
-    continuous_confirm_hits: int = 1
     continuous_retrigger_sec: int = 60
     continuous_moving_px: int = 600
     events_table_name: str = None
@@ -131,14 +126,9 @@ DEFAULT_CONFIG = {
         "detection_timeout_in_sec": 120,
         "frame_skip": 5,
         "detection_mode": "frigate",
-        "continuous_motion_threshold": 500,
-        "continuous_inactivity_sec": 3,
+        "continuous_motion_threshold": 150,
         "continuous_event_window_sec": 30,
-        "continuous_cooldown_sec": 5,
-        "continuous_max_cameras": 3,
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
-        "continuous_sweep_interval_sec": 0,
-        "continuous_confirm_hits": 1,
         "continuous_retrigger_sec": 60,
         "continuous_moving_px": 600,
         "continuous_vehicle_confidence": 0.5,
@@ -370,14 +360,9 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         replay_executor=replay_executor,
         frame_skip=data.get("plate_recogniser", {}).get("frame_skip", 5),
         detection_mode=data.get("plate_recogniser", {}).get("detection_mode", "frigate") or "frigate",
-        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 500)),
-        continuous_inactivity_sec=int(data.get("plate_recogniser", {}).get("continuous_inactivity_sec", 3)),
+        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 150)),
         continuous_event_window_sec=int(data.get("plate_recogniser", {}).get("continuous_event_window_sec", 30)),
-        continuous_cooldown_sec=int(data.get("plate_recogniser", {}).get("continuous_cooldown_sec", 5)),
-        continuous_max_cameras=int(data.get("plate_recogniser", {}).get("continuous_max_cameras", 3)),
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
-        continuous_sweep_interval_sec=int(data.get("plate_recogniser", {}).get("continuous_sweep_interval_sec", 0)),
-        continuous_confirm_hits=max(1, int(float(data.get("plate_recogniser", {}).get("continuous_confirm_hits", 1) or 1))),
         continuous_retrigger_sec=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_retrigger_sec", 60) or 0))),
         continuous_moving_px=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_moving_px", 600) or 0))),
         continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
@@ -485,13 +470,8 @@ def config_to_dict(config: Config) -> dict:
             "frame_skip": config.frame_skip,
             "detection_mode": config.detection_mode,
             "continuous_motion_threshold": config.continuous_motion_threshold,
-            "continuous_inactivity_sec": config.continuous_inactivity_sec,
             "continuous_event_window_sec": config.continuous_event_window_sec,
-            "continuous_cooldown_sec": config.continuous_cooldown_sec,
-            "continuous_max_cameras": config.continuous_max_cameras,
             "continuous_vehicle_model": config.continuous_vehicle_model,
-            "continuous_sweep_interval_sec": config.continuous_sweep_interval_sec,
-            "continuous_confirm_hits": config.continuous_confirm_hits,
             "continuous_retrigger_sec": config.continuous_retrigger_sec,
             "continuous_moving_px": config.continuous_moving_px,
             "continuous_vehicle_confidence": config.continuous_vehicle_confidence,
@@ -554,11 +534,8 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
         "schedular_interval_in_minutes", "detection_resize_factor",
         "detection_mode", "continuous_motion_threshold",
-        "continuous_inactivity_sec", "continuous_event_window_sec",
-        "continuous_cooldown_sec",
-        "continuous_max_cameras", "continuous_vehicle_model",
-        "continuous_sweep_interval_sec", "continuous_vehicle_confidence",
-        "continuous_confirm_hits", "continuous_moving_px",
+        "continuous_event_window_sec", "continuous_vehicle_model",
+        "continuous_vehicle_confidence", "continuous_moving_px",
         "continuous_retrigger_sec",
         "frame_skip", "events_table_name", "plate_events_table_name",
         "plates_table_name", "guest_plate_expiry_hours",
@@ -595,14 +572,10 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "discovery_topic", "days_to_keep_media",
             "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
             "schedular_interval_in_minutes", "detection_resize_factor",
-                "detection_mode", "continuous_motion_threshold",
-            "continuous_inactivity_sec", "continuous_event_window_sec",
-            "continuous_cooldown_sec",
-            "continuous_max_cameras", "continuous_vehicle_model",
-            "continuous_sweep_interval_sec", "continuous_vehicle_confidence",
-            "continuous_confirm_hits", "continuous_moving_px",
+            "detection_mode", "continuous_motion_threshold",
+            "continuous_event_window_sec", "continuous_vehicle_model",
+            "continuous_vehicle_confidence", "continuous_moving_px",
             "continuous_retrigger_sec",
-        "continuous_retrigger_sec",
             "frame_skip",
             "events_table_name", "plate_events_table_name",
             "plates_table_name", "guest_plate_expiry_hours",

@@ -17,7 +17,7 @@ class MotionGate:
     expensive YOLO / ALPR work is only started once this gate reports motion.
     """
 
-    def __init__(self, threshold=500, inactivity_sec=3, session_window_sec=30, cooldown_sec=5, size=(160, 90),
+    def __init__(self, threshold=150, inactivity_sec=3, session_window_sec=30, cooldown_sec=5, size=(160, 90),
                  strong_px=None):
         self.threshold = int(threshold)
         self.inactivity_sec = float(inactivity_sec)
@@ -67,14 +67,12 @@ class MotionGate:
         return (time.monotonic() - self._last_motion) <= self.inactivity_sec
 
     def should_continue(self):
-        """Session window: keep one event open through brief stops. Driven by
-        strong motion OR a vehicle still present in the zone — a parked car on
-        the road (outside the polygons) can't hold a session open."""
-        last_activity = self._last_strong_motion
-        vehicle_seen = getattr(self, "last_vehicle_in_zone", None)
-        if vehicle_seen and vehicle_seen > last_activity:
-            last_activity = vehicle_seen
-        return (time.monotonic() - last_activity) <= self.session_window_sec
+        """Hard stop: the episode runs at most Event Window seconds from its
+        start, regardless of ongoing activity."""
+        started = getattr(self, "_episode_started", None)
+        if started is None:
+            return True
+        return (time.monotonic() - started) <= self.session_window_sec
 
     def can_trigger(self):
         return self._armed and self.motion_detected and self.cooldown_passed()
@@ -89,6 +87,7 @@ class MotionGate:
 
     def start_episode(self):
         self._last_motion = time.monotonic()
+        self._episode_started = time.monotonic()
         self._armed = False
 
     def finish(self):

@@ -62,10 +62,8 @@
                     allObjects: [...VEHICLE_OBJECTS, ...cfg.objects.filter(o => !VEHICLE_OBJECTS.includes(o))],
                     NUMERIC: ['mqtt_port', 'frigate_port', 'server_port', 'days_to_keep_media', 'binary_sensor_reset_in_sec',
                               'detection_timeout_in_sec', 'schedular_interval_in_minutes', 'frame_skip',
-                              'continuous_motion_threshold', 'continuous_inactivity_sec',
-                              'continuous_event_window_sec', 'continuous_cooldown_sec',
-                              'continuous_max_cameras', 'continuous_sweep_interval_sec',
-                              'continuous_confirm_hits', 'continuous_retrigger_sec',
+                              'continuous_motion_threshold',
+                              'continuous_event_window_sec', 'continuous_retrigger_sec',
                               'continuous_moving_px',
                               'mqtt_destination_port', 'guest_plate_expiry_hours'],
                     FLOAT: ['fuzzy_match', 'detection_resize_factor', 'continuous_vehicle_confidence'],
@@ -1177,8 +1175,8 @@
                                     <div><span class="muted">Fuzzy match</span><b x-text="cfg.fuzzy_match ?? '—'"></b></div>
                                     <div><span class="muted">Timeout</span><b x-text="cfg.detection_timeout_in_sec ?? '—'"></b></div>
                                     <div><span class="muted">Mode</span><b x-text="cfg.detection_mode ?? '—'"></b></div>
-                                    <div><span class="muted">Max cameras</span><b x-text="cfg.continuous_max_cameras ?? '—'"></b></div>
-                                    <div><span class="muted">Sweep interval</span><b x-text="cfg.continuous_sweep_interval_sec ?? '—'"></b></div>
+                                    <div><span class="muted">Moving pixels</span><b x-text="cfg.continuous_moving_px ?? '—'"></b></div>
+                                    <div><span class="muted">Event window</span><b x-text="cfg.continuous_event_window_sec ?? '—'"></b></div>
                                 </div>
                             </div>
                             <div class="section">
@@ -1372,8 +1370,8 @@
                                                 <div><span class="muted">Fuzzy match</span><b x-text="$store.ui.testResult.settings?.fuzzy_match ?? '—'"></b></div>
                                                 <div><span class="muted">Timeout</span><b x-text="$store.ui.testResult.settings?.detection_timeout_in_sec ?? '—'"></b></div>
                                                 <div><span class="muted">Mode</span><b x-text="$store.ui.testResult.settings?.detection_mode ?? '—'"></b></div>
-                                                <div><span class="muted">Max cameras</span><b x-text="$store.ui.testResult.settings?.continuous_max_cameras ?? '—'"></b></div>
-                                                <div><span class="muted">Sweep interval</span><b x-text="$store.ui.testResult.settings?.continuous_sweep_interval_sec ?? '—'"></b></div>
+                                                <div><span class="muted">Moving pixels</span><b x-text="$store.ui.testResult.settings?.continuous_moving_px ?? '—'"></b></div>
+                                                <div><span class="muted">Event window</span><b x-text="$store.ui.testResult.settings?.continuous_event_window_sec ?? '—'"></b></div>
                                             </div>
                                         </div>
                                         <div class="bench-stats" style="margin-top:12px;">

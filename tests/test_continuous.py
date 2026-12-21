@@ -81,12 +81,8 @@ class FakeGate:
 def _config():
     config = Mock()
     config.cameras = [Camera(name="c1", rtsp_url="rtsp://cam/stream", enabled=True)]
-    config.continuous_max_cameras = 3
     config.continuous_motion_threshold = 50
-    config.continuous_inactivity_sec = 3
     config.continuous_event_window_sec = 30
-    config.continuous_cooldown_sec = 5
-    config.continuous_sweep_interval_sec = 0
     config.detection_timeout_in_sec = 120
     config.continuous_vehicle_model = "rf-detr-nano-384-coco"
     config.continuous_vehicle_confidence = 0.5
@@ -114,7 +110,6 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
          patch("modules.continuous.watcher.create_event"), \
          patch("modules.continuous.watcher.update_event"), \
          patch("modules.continuous.watcher.claim_event"):
-        config.continuous_confirm_hits = 2  # multi-frame confirmation
         from types import SimpleNamespace as _NS
         vehicle_cls.return_value.detect.return_value = [
             _NS(label="car", confidence=0.9,
@@ -161,12 +156,11 @@ def test_watcher_skips_episode_when_motion_is_not_a_vehicle():
     process_stream.assert_not_called()
 
 
-def test_start_caps_cameras_and_connects_publisher():
+def test_start_starts_all_enabled_cameras_and_connects_publisher():
     config = _config()
     config.cameras = [
-        Camera(name=f"c{i}", rtsp_url=f"rtsp://cam/{i}", enabled=True) for i in range(5)
+        Camera(name=f"c{i}", rtsp_url=f"rtsp://cam/{i}", enabled=True) for i in range(3)
     ]
-    config.continuous_max_cameras = 2
     watcher = ContinuousWatcher(config)
 
     started = []
@@ -183,7 +177,7 @@ def test_start_caps_cameras_and_connects_publisher():
         watcher.start()
 
     camera_threads = [args[0].name for target, args in started if target == watcher._watch_camera]
-    assert camera_threads == ["c0", "c1"]
+    assert camera_threads == ["c0", "c1", "c2"]
     assert any(getattr(target, "__name__", "") == "_connect_mqtt" for target, _ in started)
 
 
@@ -210,7 +204,10 @@ def test_start_skips_mqtt_connector_for_webhook_destination():
     assert any(target == watcher._watch_camera for target, _ in started)
 
 
-def test_sliding_window_reuses_event_and_skips_after_identify():
+def test_hard_stop_finalizes_event_and_blocks_retrigger():
+    """The episode end (the Event Window hard stop or the identify path)
+    finalizes the event immediately, and the re-trigger block then prevents
+    a parked car from spawning a fresh one."""
     config = _config()
     watcher_holder = {}
 
@@ -236,28 +233,24 @@ def test_sliding_window_reuses_event_and_skips_after_identify():
          patch("modules.continuous.watcher.create_event") as mock_create, \
          patch("modules.continuous.watcher.update_event") as mock_update, \
          patch("modules.continuous.watcher.claim_event"):
-        vehicle_cls.return_value.vehicle_detected.return_value = True
+        from types import SimpleNamespace as _NS
+        vehicle_cls.return_value.detect.return_value = [
+            _NS(label="car", confidence=0.9,
+                bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
+        ]
         watcher = ContinuousWatcher(config)
         watcher_holder["watcher"] = watcher
         watcher._watch_camera(config.cameras[0])
 
         assert mock_create.call_count == 1
-        assert len(calls) == 1  # no ALPR after identification
-        assert len(watcher.sessions) == 1
-        session = next(iter(watcher.sessions.values()))
-        event_id = session["event_id"]
-        assert event_id == calls[0]
-        # event is closed immediately after identification, not 30s later
-        assert session["finalized"] is True
-        assert any(
-            call.kwargs.get("event_processing") == 2 for call in mock_update.call_args_list
-        )
-
-        watcher._finalize_sessions()
+        assert len(calls) == 1
+        # the event was finalized and the session released at the episode end
         assert watcher.sessions == {}
         assert any(
             call.kwargs.get("event_processing") == 2 for call in mock_update.call_args_list
         )
+        # the parked-car re-trigger block is armed for this camera
+        assert watcher._retrigger_until["c1"] > 0
 
 
 def test_finalized_session_does_not_log_or_evaluate_every_frame():
@@ -295,35 +288,39 @@ def test_finalized_session_does_not_log_or_evaluate_every_frame():
     assert mock_stream.call_count == 1
 
 
-def test_expired_session_uses_last_activity_and_finishes_cooldown():
+def test_finalized_session_is_replaced_by_a_fresh_event():
+    """After the Event Window hard stop finalizes an event, the next
+    confirmed trigger creates a NEW event instead of reusing the old id."""
     config = _config()
-    config.continuous_event_window_sec = 1
     watcher_holder = {}
 
     class StopCapture(FakeCapture):
         def read(self):
             result = super().read()
-            if self.reads >= 3:
+            if self.reads >= 12:
                 watcher_holder["watcher"]._stop.set()
+            time.sleep(0.2)  # let the confirm retry cadence (0.5s) elapse
             return result
+    calls = []
 
-    gate = Mock()
-    gate.last_motion = 0.0  # far older than the 1s window
-    gate.last_strong_motion = 0.0  # far older than the 1s window
-    gate.last_vehicle_in_zone = 0.0  # far older than the 1s window
-    gate.rearm.return_value = True
-    gate.can_trigger.return_value = False
-    gate.cooldown_passed.return_value = True
-    gate.motion_detected = False
+    def fake_stream(cfg, event_id, camera, camera_name, detected_at, start, mqtt, **kwargs):
+        calls.append(event_id)
+        kwargs["stats"]["identified"] = 1
+        kwargs["stats"]["plate_found"] = 1
 
     with patch("modules.continuous.watcher.initialize_video",
                return_value=(StopCapture(), 320, 240, (320, 240))), \
-         patch("modules.continuous.watcher.MotionGate", return_value=gate), \
-         patch("modules.continuous.watcher.VehicleGate"), \
-         patch("modules.continuous.watcher.process_stream") as mock_stream, \
-         patch("modules.continuous.watcher.create_event"), \
+         patch("modules.continuous.watcher.MotionGate", FakeGate), \
+         patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
+         patch("modules.continuous.watcher.process_stream", side_effect=fake_stream) as mock_stream, \
+         patch("modules.continuous.watcher.create_event") as mock_create, \
          patch("modules.continuous.watcher.update_event"), \
          patch("modules.continuous.watcher.claim_event"):
+        from types import SimpleNamespace as _NS
+        vehicle_cls.return_value.detect.return_value = [
+            _NS(label="car", confidence=0.9,
+                bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
+        ]
         watcher = ContinuousWatcher(config)
         watcher_holder["watcher"] = watcher
         watcher.sessions["c1"] = {
@@ -333,6 +330,11 @@ def test_expired_session_uses_last_activity_and_finishes_cooldown():
         }
         watcher._watch_camera(config.cameras[0])
 
-    gate.finish.assert_called_once()
+    # the finalized seed was released (no wedge), the first confirmed trigger
+    # minted a fresh event, and the re-trigger block stopped the follow-up
+    assert mock_create.call_count == 1
+    assert mock_stream.call_count == 1
+    assert calls and calls[0] != "old-event"
+    assert calls[0].startswith("continuous-c1-")
     assert watcher.sessions == {}
-    mock_stream.assert_not_called()
+    assert watcher._retrigger_until["c1"] > 0

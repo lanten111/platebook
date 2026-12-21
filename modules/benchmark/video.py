@@ -93,8 +93,7 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
                            resize_factor_override=None, debug_ocr=False,
                            detector_model_override=None, ocr_model_override=None,
                            debug_mode=None, vehicle_model_override=None,
-                           fuzzy_override=None, timeout_override=None,
-                           max_cameras_override=None, sweep_override=None):
+                           fuzzy_override=None, timeout_override=None):
     """Run the real detection pipeline (stream_process.process_stream) on an
     uploaded video and return benchmark timings, OCR accuracy stats and the
     detected plates. No MQTT messages are sent, so test runs never trigger
@@ -112,8 +111,6 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
     saved_vehicle_model = getattr(config, "continuous_vehicle_model", None)
     saved_fuzzy = getattr(config, "fuzzy_match", None)
     saved_timeout = getattr(config, "detection_timeout_in_sec", None)
-    saved_max_cameras = getattr(config, "continuous_max_cameras", None)
-    saved_sweep = getattr(config, "continuous_sweep_interval_sec", None)
     try:
         if vehicle_model_override:
             config.continuous_vehicle_model = vehicle_model_override
@@ -132,16 +129,6 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         if timeout_override is not None:
             try:
                 config.detection_timeout_in_sec = max(int(float(timeout_override)), 1)
-            except (TypeError, ValueError):
-                pass
-        if max_cameras_override is not None:
-            try:
-                config.continuous_max_cameras = max(int(max_cameras_override), 1)
-            except (TypeError, ValueError):
-                pass
-        if sweep_override is not None:
-            try:
-                config.continuous_sweep_interval_sec = max(int(sweep_override), 0)
             except (TypeError, ValueError):
                 pass
         if detector_model_override or ocr_model_override:
@@ -214,10 +201,6 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
             config.fuzzy_match = saved_fuzzy
         if saved_timeout is not None:
             config.detection_timeout_in_sec = saved_timeout
-        if saved_max_cameras is not None:
-            config.continuous_max_cameras = saved_max_cameras
-        if saved_sweep is not None:
-            config.continuous_sweep_interval_sec = saved_sweep
         if hasattr(config, "metrics_models_override"):
             delattr(config, "metrics_models_override")
 

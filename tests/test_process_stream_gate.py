@@ -176,11 +176,12 @@ def test_continuous_session_keeps_detecting_after_identify():
 
         def observe(self, frame):
             self.frames_seen += 1
-            if self.frames_seen > 6:  # car stops; no more plate reading
-                self.motion_detected = False
+            self.motion_detected = True
 
         def should_continue(self):
-            return self.frames_seen < 20  # but the event session stays open
+            # the Event Window: the episode ends here even if the car is
+            # still in view — a hard stop
+            return self.frames_seen < 20
 
     config = Mock()
     config.clips_path = tempfile.mkdtemp()
@@ -214,9 +215,10 @@ def test_continuous_session_keeps_detecting_after_identify():
         process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
                        capture=FakeCapture(50, 20), episode_controller=controller, stats=stats)
 
-    assert mock_results.call_count == 10  # detection stays on after the match
-    assert stats["prediction_frames"] == 10  # frames 5..50, every skip frame
-    assert stats["frames"] == 50  # tail (5s * 20fps = 100) is bounded by the clip
+    assert mock_results.call_count == 4  # frames 5, 10, 15, 20
+    assert stats["prediction_frames"] == 4
+    assert stats["frames"] == 20  # the Event Window hard-stops the episode at
+    # frame 20 even though the 50-frame clip continues and the car is active
     assert mock_update.call_count == 1
     assert mock_update.call_args.kwargs["event_processing"] == 2
 

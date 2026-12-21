@@ -65,12 +65,10 @@ class ContinuousWatcher:
             objects=getattr(config, "objects", None),
             conf_thresh=getattr(config, "continuous_vehicle_confidence", 0.5),
         )
-        # how many of the buffered confirmation frames must contain a vehicle
-        # (1 = fastest confirmation, higher = fewer false episodes)
-        try:
-            self.confirm_hits = max(1, min(int(getattr(config, "continuous_confirm_hits", 1) or 1), CONFIRM_FRAMES))
-        except (TypeError, ValueError):
-            self.confirm_hits = 1
+        # one detector hit confirms (fixed: vehicle confidence + zone polygons
+        # already guard false episodes; this used to be configurable but
+        # nobody needed more than 1)
+        self.confirm_hits = 1
         # warm the vehicle detector at startup so the first episode doesn't
         # pay the ~2.7s onnxruntime model load
         if not self.vehicle_gate._failed:
@@ -84,24 +82,18 @@ class ContinuousWatcher:
             threading.Thread(target=self._connect_mqtt, daemon=True, name="mqtt-publisher").start()
         cfg = self.config
         logger.info(
-            "[continuous] tuning: motion_threshold=%s, confirm_hits=%s, vehicle_conf=%s, "
-            "moving_px=%s, retrigger_sec=%s, inactivity=%s, event_window=%s, cooldown=%s, "
-            "sweep=%s, max_cameras=%s",
-            getattr(cfg, "continuous_motion_threshold", 500),
-            self.confirm_hits,
+            "[continuous] tuning: motion_threshold=%s, vehicle_conf=%s, "
+            "moving_px=%s, event_window=%s, retrigger_sec=%s",
+            getattr(cfg, "continuous_motion_threshold", 150),
             getattr(cfg, "continuous_vehicle_confidence", 0.5),
             getattr(cfg, "continuous_moving_px", 600),
-            getattr(cfg, "continuous_retrigger_sec", 60),
-            getattr(cfg, "continuous_inactivity_sec", 3),
             getattr(cfg, "continuous_event_window_sec", 30),
-            getattr(cfg, "continuous_cooldown_sec", 5),
-            getattr(cfg, "continuous_sweep_interval_sec", 0),
-            getattr(cfg, "continuous_max_cameras", 3),
+            getattr(cfg, "continuous_retrigger_sec", 60),
         )
         cameras = [
             cam for cam in (self.config.cameras or [])
             if cam.enabled and cam.rtsp_url
-        ][:max(1, int(getattr(self.config, "continuous_max_cameras", 3) or 3))]
+        ]
         if not cameras:
             logger.warning("Continuous mode enabled but no enabled camera has an rtsp_url")
             return
@@ -190,16 +182,17 @@ class ContinuousWatcher:
     def _watch_camera(self, camera):
         """Resilient outer loop: open the stream, run the read loop, and
         recover from crashes instead of letting the thread die silently."""
+        try:
+            strong_px = int(float(getattr(self.config, "continuous_moving_px", 600) or 600))
+        except (TypeError, ValueError):
+            strong_px = None
         gate = MotionGate(
-            threshold=getattr(self.config, "continuous_motion_threshold", 500),
-            inactivity_sec=getattr(self.config, "continuous_inactivity_sec", 3),
+            threshold=getattr(self.config, "continuous_motion_threshold", 150),
             session_window_sec=getattr(self.config, "continuous_event_window_sec", 30),
-            cooldown_sec=getattr(self.config, "continuous_cooldown_sec", 5),
-            strong_px=getattr(self.config, "continuous_moving_px", 600),
+            strong_px=strong_px,
         )
         session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
         detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
-        sweep_interval = int(getattr(self.config, "continuous_sweep_interval_sec", 0) or 0)
 
         while not self._stop.is_set():
             try:
@@ -212,7 +205,7 @@ class ContinuousWatcher:
             clear_detection_error()
 
             try:
-                self._read_camera(camera, gate, session_window, detection_timeout, sweep_interval, capture)
+                self._read_camera(camera, gate, session_window, detection_timeout, capture)
             except Exception as e:
                 # a dead watcher thread used to vanish silently — log it and recover
                 logger.error(f"[{camera.name}] watch loop crashed: {e}", exc_info=True)
@@ -221,11 +214,10 @@ class ContinuousWatcher:
                 capture.release()
                 gate.reset()
 
-    def _read_camera(self, camera, gate, session_window, detection_timeout, sweep_interval, capture):
+    def _read_camera(self, camera, gate, session_window, detection_timeout, capture):
         """Inner loop for one connected stream; returns when the stream ends."""
         recent_frames = deque(maxlen=CONFIRM_FRAMES)
         last_confirm_attempt = 0.0
-        last_sweep = time.monotonic()
         first_motion_time = None
         confirm_attempts = 0
         pending_event_id = None
@@ -303,23 +295,16 @@ class ContinuousWatcher:
 
             session = self.sessions.get(camera.name)
             if session:
-                last_activity = gate.last_strong_motion
-                vehicle_seen = getattr(gate, "last_vehicle_in_zone", None)
-                if vehicle_seen and vehicle_seen > last_activity:
-                    last_activity = vehicle_seen
-                if now - last_activity > session_window:
-                    logger.info(f"[{session['event_id']}] event window expired — finalizing")
-                    self._finalize_session(camera.name)
+                if session.get("finalized"):
+                    # the event was already closed (the Event Window hard stop
+                    # or the identify path) — release the session so the next
+                    # confirmed trigger starts a fresh event
+                    self.sessions.pop(camera.name, None)
                     session = None
-                    recent_frames.clear()
-                    gate.finish()
-                    first_motion_time = None
-                    confirm_attempts = 0
-                    pending_event_id = None
                 else:
-                    # One event at a time. Any motion inside the sliding
-                    # window belongs to this session: keep observing, but
-                    # do not evaluate triggers, vehicles, or re-arm.
+                    # One event at a time. While a session exists, keep
+                    # observing, but do not evaluate triggers or re-arm —
+                    # the running episode ends at the Event Window hard stop.
                     continue
 
             if gate.rearm():
@@ -328,15 +313,7 @@ class ContinuousWatcher:
                 confirm_attempts = 0
             recent_frames.append(_confirmation_frame(frame))
 
-            sweep_due = (
-                sweep_interval > 0
-                and now - last_sweep >= sweep_interval
-                and gate.cooldown_passed()
-            )
-            if sweep_due:
-                last_sweep = now
-
-            if not (gate.can_trigger() or sweep_due):
+            if not gate.can_trigger():
                 continue
 
             if (len(recent_frames) < self.confirm_hits
@@ -360,7 +337,7 @@ class ContinuousWatcher:
             moving = gate.moving_magnitude()
             if boxes_now:
                 # a vehicle is present inside the zone polygons right now —
-                # this keeps the event session alive (see the expiry checks)
+                # tracked so the parked-car/re-trigger logic can see occupancy
                 gate.last_vehicle_in_zone = now
 
             try:
@@ -420,32 +397,31 @@ class ContinuousWatcher:
                 f"{confirm_span:.1f}s after first motion"
             )
 
-            if session:
-                event_id = session["event_id"]
-            else:
-                event_id = pending_event_id or f"continuous-{camera.name}-{int(time.time() * 1000)}"
-                create_event(self.config, event_id, 1, json.dumps({
-                    "type": "continuous", "camera": camera.name,
-                }))
-                update_event(self.config, event_id, camera_name=camera.name)
-                claim_event(self.config, event_id)
-                session = {
-                    "event_id": event_id,
-                    "started_at": now, "finalized": False,
-                    "identified": False, "plate_found": 0,
-                    "replay_track": {}, "car_track": {}, "stats": {},
-                }
-                self.sessions[camera.name] = session
             # a recently identified plate blocks a NEW episode for a while (a
-            # parked car), but the tracking above keeps running so the session
-            # stays alive while the car is still in the zone
+            # parked car). The check must run before the event/session is
+            # created — a blocked trigger that already created its event would
+            # leave an orphan session wedging this camera's loop
             try:
                 retrigger = max(0, int(float(getattr(self.config, "continuous_retrigger_sec", 60) or 0)))
             except (TypeError, ValueError):
                 retrigger = 60
             if retrigger > 0 and now < self._retrigger_until.get(camera.name, 0):
-                logger.info(f"[{tag}] re-trigger blocked for {retrigger}s after the last identification — tracking continues")
+                logger.info(f"[{tag}] re-trigger blocked for {retrigger}s after the last identification")
                 continue
+
+            event_id = pending_event_id or f"continuous-{camera.name}-{int(time.time() * 1000)}"
+            create_event(self.config, event_id, 1, json.dumps({
+                "type": "continuous", "camera": camera.name,
+            }))
+            update_event(self.config, event_id, camera_name=camera.name)
+            claim_event(self.config, event_id)
+            session = {
+                "event_id": event_id,
+                "started_at": now, "finalized": False,
+                "identified": False, "plate_found": 0,
+                "replay_track": {}, "car_track": {}, "stats": {},
+            }
+            self.sessions[camera.name] = session
 
             gate.start_episode()
             car_detections = self.vehicle_gate.detect(frame)
@@ -468,18 +444,22 @@ class ContinuousWatcher:
                 session["plate_found"] = max(
                     session["plate_found"], 1 if stats.get("plate_found") else 0,
                 )
-                # Close the event as soon as detection is done (or the hard
-                # timeout is reached). The session stays for ID reuse only.
-                if session["identified"] or (now - session["started_at"]) >= detection_timeout:
-                    self._finish_session(camera.name, session)
-                    # a car that stays parked must not re-trigger a stream of
-                    # new episodes: block new EPISODES for a while after an
-                    # identified one (the vehicle tracking keeps running)
-                    if session["identified"] and retrigger > 0:
-                        gate.finish()
-                        self._retrigger_until[camera.name] = now + retrigger
+                # the episode ended (the Event Window hard stop, the tail, or
+                # the clip ending) — finalize the event unconditionally
+                self._finish_session(camera.name, session)
+                self.sessions.pop(camera.name, None)
+                # a car that stays parked must not re-trigger a stream of
+                # new episodes: block new EPISODES for a while after an
+                # identified one (the vehicle tracking keeps running)
+                if session["identified"] and retrigger > 0:
+                    gate.finish()
+                    self._retrigger_until[camera.name] = now + retrigger
             except Exception as e:
                 logger.error(f"[{event_id}] episode failed: {e}")
+                # a lingering unfinalized session wedges the camera loop
+                # (one event at a time) — always close it
+                self._finish_session(camera.name, session)
+                self.sessions.pop(camera.name, None)
             finally:
                 recent_frames.clear()
                 first_motion_time = None

@@ -712,16 +712,22 @@ def test_continuous_mode_config_round_trip():
     values = {
         "detection_mode": "continuous",
         "continuous_motion_threshold": 750,
-        "continuous_inactivity_sec": 4,
-        "continuous_cooldown_sec": 9,
-        "continuous_max_cameras": 2,
         "continuous_vehicle_model": "rf-detr-small-512-coco",
-        "continuous_sweep_interval_sec": 45,
+        "continuous_event_window_sec": 45,
+        "continuous_moving_px": 800,
+        "continuous_retrigger_sec": 90,
+        "continuous_vehicle_confidence": 0.6,
     }
     cfg = apply_config_updates(cfg, {"plate_recogniser": values})
     pr = config_to_dict(cfg)["plate_recogniser"]
     for key, value in values.items():
         assert pr[key] == value, key
+    # removed continuous settings stay removed: saves must not resurrect them
+    stale = apply_config_updates(cfg, {"plate_recogniser": {
+        "continuous_max_cameras": 2, "continuous_confirm_hits": 3,
+    }})
+    assert "continuous_max_cameras" not in config_to_dict(stale)["plate_recogniser"]
+    assert "continuous_confirm_hits" not in config_to_dict(stale)["plate_recogniser"]
 
 
 def test_restart_route_schedules_execv():

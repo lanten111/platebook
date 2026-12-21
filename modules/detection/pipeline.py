@@ -236,11 +236,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
         frame_process_time = time.time()
         pending_frame = initial_frame
-        # event keep-alive OR the post-identify tail: once a plate matched, the
-        # episode keeps running until the tail completes even if the zone flag
-        # or the session controller ends it earlier
-        while (identified_flag and tail_on_identify) or (
-                episode_controller.should_continue() if episode_controller else vehicle_in_detection_zone == 1):
+        # the Event Window is a hard stop for controller-driven episodes: the
+        # episode ends when the window expires, even mid-activity
+        while (episode_controller.should_continue() if episode_controller
+               else ((identified_flag and tail_on_identify) or vehicle_in_detection_zone == 1)):
             if cancel.is_requested(event_id):
                 logger.info(f"[{event_id}] cancel requested — stopping early")
                 cancelled = True
@@ -537,12 +536,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         "schedular_interval_in_minutes": getattr(config, "schedular_interval_in_minutes", None),
                         "days_to_keep_media": getattr(config, "days_to_keep_media", None),
                         "log_timings": getattr(config, "log_timings", None),
-                        "continuous_max_cameras": getattr(config, "continuous_max_cameras", None),
                         "continuous_motion_threshold": getattr(config, "continuous_motion_threshold", None),
-                        "continuous_inactivity_sec": getattr(config, "continuous_inactivity_sec", None),
+                        "continuous_moving_px": getattr(config, "continuous_moving_px", None),
                         "continuous_event_window_sec": getattr(config, "continuous_event_window_sec", None),
-                        "continuous_cooldown_sec": getattr(config, "continuous_cooldown_sec", None),
-                        "continuous_sweep_interval_sec": getattr(config, "continuous_sweep_interval_sec", None),
+                        "continuous_retrigger_sec": getattr(config, "continuous_retrigger_sec", None),
                     },
                     extra={
                         "car_detections": stats.get("car_reads", []) if event_type == "debug" else [],
