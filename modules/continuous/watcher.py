@@ -59,6 +59,7 @@ class ContinuousWatcher:
         self._threads = []
         self.mqtt_client = None
         self.sessions = {}  # camera name -> sliding event session
+        self._retrigger_until = {}  # camera name -> monotonic time new episodes are blocked until
         self.vehicle_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
@@ -302,7 +303,11 @@ class ContinuousWatcher:
 
             session = self.sessions.get(camera.name)
             if session:
-                if now - gate.last_strong_motion > session_window:
+                last_activity = gate.last_strong_motion
+                vehicle_seen = getattr(gate, "last_vehicle_in_zone", None)
+                if vehicle_seen and vehicle_seen > last_activity:
+                    last_activity = vehicle_seen
+                if now - last_activity > session_window:
                     logger.info(f"[{session['event_id']}] event window expired — finalizing")
                     self._finalize_session(camera.name)
                     session = None
@@ -353,6 +358,10 @@ class ContinuousWatcher:
             best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
             tag = pending_event_id or camera.name
             moving = gate.moving_magnitude()
+            if boxes_now:
+                # a vehicle is present inside the zone polygons right now —
+                # this keeps the event session alive (see the expiry checks)
+                gate.last_vehicle_in_zone = now
 
             try:
                 moving_px = max(0, int(float(getattr(self.config, "continuous_moving_px", 600) or 0)))
@@ -427,6 +436,17 @@ class ContinuousWatcher:
                     "replay_track": {}, "car_track": {}, "stats": {},
                 }
                 self.sessions[camera.name] = session
+            # a recently identified plate blocks a NEW episode for a while (a
+            # parked car), but the tracking above keeps running so the session
+            # stays alive while the car is still in the zone
+            try:
+                retrigger = max(0, int(float(getattr(self.config, "continuous_retrigger_sec", 60) or 0)))
+            except (TypeError, ValueError):
+                retrigger = 60
+            if retrigger > 0 and now < self._retrigger_until.get(camera.name, 0):
+                logger.info(f"[{tag}] re-trigger blocked for {retrigger}s after the last identification — tracking continues")
+                continue
+
             gate.start_episode()
             car_detections = self.vehicle_gate.detect(frame)
             if polygons:
@@ -453,15 +473,11 @@ class ContinuousWatcher:
                 if session["identified"] or (now - session["started_at"]) >= detection_timeout:
                     self._finish_session(camera.name, session)
                     # a car that stays parked must not re-trigger a stream of
-                    # new episodes: block triggers for a while after an
-                    # identified episode
-                    try:
-                        retrigger = max(0, int(float(getattr(self.config, "continuous_retrigger_sec", 60) or 0)))
-                    except (TypeError, ValueError):
-                        retrigger = 60
+                    # new episodes: block new EPISODES for a while after an
+                    # identified one (the vehicle tracking keeps running)
                     if session["identified"] and retrigger > 0:
                         gate.finish()
-                        gate.block_until(now + retrigger)
+                        self._retrigger_until[camera.name] = now + retrigger
             except Exception as e:
                 logger.error(f"[{event_id}] episode failed: {e}")
             finally:

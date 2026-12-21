@@ -68,12 +68,16 @@ class MotionGate:
 
     def should_continue(self):
         """Session window: keep one event open through brief stops. Driven by
-        strong motion — a parked car (only sensor noise) can't hold a session
-        open for the full detection timeout."""
-        return (time.monotonic() - self._last_strong_motion) <= self.session_window_sec
+        strong motion OR a vehicle still present in the zone — a parked car on
+        the road (outside the polygons) can't hold a session open."""
+        last_activity = self._last_strong_motion
+        vehicle_seen = getattr(self, "last_vehicle_in_zone", None)
+        if vehicle_seen and vehicle_seen > last_activity:
+            last_activity = vehicle_seen
+        return (time.monotonic() - last_activity) <= self.session_window_sec
 
     def can_trigger(self):
-        return self._armed and self.motion_detected and self.cooldown_passed() and time.monotonic() >= self._cooldown_until
+        return self._armed and self.motion_detected and self.cooldown_passed()
 
     def block_until(self, t):
         """Hold triggers off until a monotonic time (e.g. after a vehicle was

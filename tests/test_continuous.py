@@ -295,7 +295,7 @@ def test_finalized_session_does_not_log_or_evaluate_every_frame():
     assert mock_stream.call_count == 1
 
 
-def test_expired_session_uses_gate_last_motion_and_finishes_cooldown():
+def test_expired_session_uses_last_activity_and_finishes_cooldown():
     config = _config()
     config.continuous_event_window_sec = 1
     watcher_holder = {}
@@ -310,6 +310,7 @@ def test_expired_session_uses_gate_last_motion_and_finishes_cooldown():
     gate = Mock()
     gate.last_motion = 0.0  # far older than the 1s window
     gate.last_strong_motion = 0.0  # far older than the 1s window
+    gate.last_vehicle_in_zone = 0.0  # far older than the 1s window
     gate.rearm.return_value = True
     gate.can_trigger.return_value = False
     gate.cooldown_passed.return_value = True
