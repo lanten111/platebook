@@ -430,6 +430,7 @@
                 modalOpen: false,
                 modalMode: 'add',
                 modalData: { plate_id: '', number: '', vehicle_owner: '', vehicle_brand: '', vehicle_model: '', is_guest: false, expiry_hours: 24 },
+                enableGuest: { open: false, plateId: '', number: '', hours: 24 },
                 notif: { show: false, type: 'success', text: '' },
                 loading: false,
                 loadingText: '',
@@ -942,7 +943,19 @@
                         }
                     } catch (e) { this.notify('Network error', 'error'); }
                 },
-                async togglePlate(plateId, enabled) {                    this.showLoader(enabled ? 'Enabling plate...' : 'Disabling plate...');
+                async togglePlate(plateId, enabled, plate = {}) {
+                    if (enabled && plate.isGuest) {
+                        // a guest plate needs a window when (re)enabled — ask
+                        // for the duration instead of silently re-using a
+                        // stale (likely expired) one
+                        this.enableGuest = {
+                            open: true, plateId,
+                            number: plate.number || '',
+                            hours: window.PLATEBOOK?.guestExpiryHours || 24,
+                        };
+                        return;
+                    }
+                    this.showLoader(enabled ? 'Enabling plate...' : 'Disabling plate...');
                     try {
                         const body = new URLSearchParams({ enabled: enabled ? '1' : '0' });
                         const resp = await fetch('/plates/' + plateId, { method: 'PUT', body });
@@ -951,6 +964,26 @@
                         else this.notify('Failed to update plate status', 'error');
                         htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                     } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
+                },
+                async confirmEnableGuest() {
+                    const g = this.enableGuest;
+                    this.enableGuest.open = false;
+                    this.showLoader('Enabling guest plate...');
+                    try {
+                        const hours = g.hours || window.PLATEBOOK?.guestExpiryHours || 24;
+                        const body = new URLSearchParams({ enabled: '1', expiry_hours: String(hours) });
+                        const resp = await fetch('/plates/' + g.plateId, { method: 'PUT', body });
+                        this.hideLoader();
+                        if (resp.ok) this.notify('Guest plate enabled — valid for ' + hours + 'h');
+                        else this.notify('Failed to update plate status', 'error');
+                        htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                    } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
+                },
+                cancelEnableGuest() {
+                    this.enableGuest.open = false;
+                    // the toggle already flipped visually — reload the grid to
+                    // show the plate's real state
+                    htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                 },
             });
         });
@@ -1556,6 +1589,27 @@
                     <button type="button" class="btn" @click="$store.ui.closeModal()">Cancel</button>
                     <button type="submit" class="btn btn-success"
                             x-text="$store.ui.modalMode === 'edit' ? 'Update' : 'Register'"></button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- GUEST ENABLE MODAL -->
+    <div x-show="$store.ui.enableGuest.open" x-cloak @keydown.escape.window="$store.ui.cancelEnableGuest()" @click.self="$store.ui.cancelEnableGuest()" class="modal-overlay">
+        <div class="modal">
+            <h3 class="modal-title">Enable guest plate</h3>
+            <form @submit.prevent="$store.ui.confirmEnableGuest()">
+                <div style="margin-bottom:16px;">
+                    <span class="plate-chip" style="font-size:15px;" x-text="$store.ui.enableGuest.number"></span>
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">Expires after (hours)</label>
+                    <input type="number" min="1" step="1" x-model.number="$store.ui.enableGuest.hours" class="input">
+                </div>
+                <p class="muted" style="margin-bottom:16px;">The countdown restarts from now. Re-enabling without a fresh duration would re-apply the old (already expired) window.</p>
+                <div class="modal-actions">
+                    <button type="button" class="btn" @click="$store.ui.cancelEnableGuest()">Cancel</button>
+                    <button type="submit" class="btn btn-success">Enable</button>
                 </div>
             </form>
         </div>

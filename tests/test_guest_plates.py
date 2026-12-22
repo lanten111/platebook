@@ -1,10 +1,13 @@
 import sqlite3
+from datetime import datetime, timedelta
 
 from modules.configuration.settings import Config, apply_config_updates, config_to_dict
 from modules.services.plates_service import (
+    TIMESTAMP_FORMAT,
     create_plate,
     expire_guest_plates,
     get_plates,
+    guest_expiry_for_update,
     update_plate,
 )
 from platebook.schemas.plate_schema import setup_plates_db
@@ -87,6 +90,65 @@ def test_guest_plate_expires_and_is_deleted(tmp_path):
 
     assert expire_guest_plates(cfg) == [guest["plate_id"]]
     assert get_plates(cfg) == []
+
+
+def test_reenabling_expired_guest_plate_restarts_expiry(tmp_path):
+    cfg = _config(tmp_path)
+    setup_plates_db(cfg)
+
+    create_plate(cfg, "Toyota", "Camry", "Guest", "GUEST3", is_guest=1, guest_expiry_hours=2)
+    guest = [p for p in get_plates(cfg) if p["number"] == "GUEST3"][0]
+    update_plate(cfg, guest["plate_id"], enabled=0, expires_at="2020-01-01 00:00:00.000000")
+
+    # enabling without an explicit duration starts a fresh window from now
+    expires_at = guest_expiry_for_update(cfg, get_plates(cfg, guest["plate_id"]), enabling=True)
+    assert expires_at
+    assert datetime.strptime(expires_at, TIMESTAMP_FORMAT) > datetime.now()
+
+    update_plate(cfg, guest["plate_id"], enabled=1, expires_at=expires_at)
+    # the fresh window is not expired: the scheduler leaves the plate enabled
+    assert expire_guest_plates(cfg) == []
+    assert get_plates(cfg, guest["plate_id"])["enabled"] == 1
+
+
+def test_reenabling_valid_guest_keeps_remaining_time(tmp_path):
+    cfg = _config(tmp_path)
+    setup_plates_db(cfg)
+
+    create_plate(cfg, "Toyota", "Camry", "Guest", "GUEST4", is_guest=1, guest_expiry_hours=10)
+    guest = [p for p in get_plates(cfg) if p["number"] == "GUEST4"][0]
+
+    # the window is still in the future — enabling must not reset it
+    assert guest_expiry_for_update(cfg, guest, enabling=True) is None
+
+
+def test_explicit_hours_restart_guest_window(tmp_path):
+    cfg = _config(tmp_path)
+    setup_plates_db(cfg)
+
+    create_plate(cfg, "Toyota", "Camry", "Guest", "GUEST5", is_guest=1, guest_expiry_hours=2)
+    guest = [p for p in get_plates(cfg) if p["number"] == "GUEST5"][0]
+    update_plate(cfg, guest["plate_id"], enabled=0, expires_at="2020-01-01 00:00:00.000000")
+
+    expires_at = guest_expiry_for_update(cfg, guest, expiry_hours="4", enabling=True)
+    parsed = datetime.strptime(expires_at, TIMESTAMP_FORMAT)
+    assert timedelta(hours=3.9) < parsed - datetime.now() < timedelta(hours=4.1)
+
+
+def test_non_guest_and_disable_never_touch_window(tmp_path):
+    cfg = _config(tmp_path)
+    setup_plates_db(cfg)
+
+    create_plate(cfg, "Honda", "Civic", "Owner", "REG2")
+    regular = [p for p in get_plates(cfg) if p["number"] == "REG2"][0]
+    assert guest_expiry_for_update(cfg, regular, enabling=True) is None
+
+    create_plate(cfg, "Toyota", "Camry", "Guest", "GUEST6", is_guest=1)
+    guest = [p for p in get_plates(cfg) if p["number"] == "GUEST6"][0]
+    update_plate(cfg, guest["plate_id"], expires_at="2020-01-01 00:00:00.000000")
+    expired = get_plates(cfg, guest["plate_id"])
+    # disabling never re-arms the window
+    assert guest_expiry_for_update(cfg, expired, enabling=False) is None
 
 
 def test_guest_expiry_config_defaults_and_round_trip(tmp_path):

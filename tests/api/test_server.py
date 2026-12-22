@@ -1,6 +1,7 @@
 # python
 import io
 import os
+from datetime import datetime
 from unittest.mock import patch
 
 from modules.api import server
@@ -174,9 +175,31 @@ def test_update_plate_api_sets_guest_expiry(mock_update_plate, mock_get_plates):
     assert kwargs["expires_at"]
 
 
+@patch("modules.api.server.get_plates")
 @patch("modules.api.server.update_plate")
-def test_update_plate_api_calls_update(mock_update_plate):
+def test_enabling_expired_guest_plate_restarts_expiry(mock_update_plate, mock_get_plates):
+    """The enable toggle sends only enabled=1 — an expired guest plate must
+    get a fresh window instead of keeping the stale (past) one."""
+    server.config = type("C", (), {"guest_plate_expiry_hours": 24})()
+    mock_get_plates.return_value = {
+        "plate_id": "p1", "is_guest": 1,
+        "expires_at": "2020-01-01 00:00:00.000000",
+    }
+    mock_update_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    resp = client.put("/plates/p1", data={"enabled": "1"})
+
+    assert resp.status_code == 200
+    kwargs = mock_update_plate.call_args.kwargs
+    expires_at = datetime.strptime(kwargs["expires_at"], "%Y-%m-%d %H:%M:%S.%f")
+    assert expires_at > datetime.now()  # a fresh window, not the old one
+
+
+@patch("modules.api.server.get_plates")
+@patch("modules.api.server.update_plate")
+def test_update_plate_api_calls_update(mock_update_plate, mock_get_plates):
     server.config = type("C", (), {})()
+    mock_get_plates.return_value = {"plate_id": "p2", "is_guest": 0}
     mock_update_plate.return_value = {"plate_id": "p2"}
     client = server.app.test_client()
     data = {

@@ -164,6 +164,7 @@ Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events ke
 Guest plates are temporary registrations for visitors:
 
 - Tick **Guest** when registering a plate and choose how many hours it stays valid.
+- Toggling a guest plate back **on** asks for a fresh duration and restarts the countdown — without it, the old (already expired) window would be re-applied and the plate disabled again immediately. A guest whose window is still valid keeps its remaining time when enabled.
 - While valid, a guest plate behaves like any other: fuzzy matching, MQTT/webhook notifications and vehicle details all apply.
 - When its expiry time passes, the scheduler **disables** it (default) or **deletes** it — configured with `guest_plate_expiry_action`.
 - Guest plates show a *Guest* badge and their **Expires** timestamp in the grid.

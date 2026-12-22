@@ -40,6 +40,7 @@ from modules.services.plates_service import (
     get_plates,
     update_plate,
     delete_plate,
+    guest_expiry_for_update,
 )
 
 PLATE_DETECTOR_MODELS = list(typing.get_args(PlateDetectorModel))
@@ -291,24 +292,16 @@ def update_plate_api(plate_id):
         1 if str(is_guest_raw).strip().lower() in ("1", "true", "yes", "on") else 0
     )
     expiry_hours = request.form.get("expiry_hours", None)
+    enabling = enabled is not None and str(enabled).strip().lower() in ("1", "true", "yes", "on")
     expires_at = None
-    if is_guest == 1:
+    if is_guest == 1 or (is_guest is None and enabling):
         existing = get_plates(config, plate_id)
         if isinstance(existing, list):
             existing = existing[0] if existing else {}
-        existing = existing or {}
-        raw_hours = expiry_hours
-        if raw_hours in (None, "") and not existing.get("expires_at"):
-            raw_hours = getattr(config, "guest_plate_expiry_hours", 24)
-        if raw_hours not in (None, ""):
-            try:
-                hours = float(raw_hours)
-            except (TypeError, ValueError):
-                hours = 0
-            if hours > 0:
-                expires_at = (datetime.now() + timedelta(hours=hours)).strftime(
-                    "%Y-%m-%d %H:%M:%S.%f"
-                )
+        expires_at = guest_expiry_for_update(
+            config, existing,
+            expiry_hours=expiry_hours, is_guest=is_guest, enabling=enabling,
+        )
     return jsonify(
         update_plate(
             config,

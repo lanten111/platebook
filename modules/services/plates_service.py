@@ -51,6 +51,48 @@ def _resolve_expiry_hours(config, guest_expiry_hours=None):
     return hours if hours > 0 else 24
 
 
+def guest_expiry_for_update(config, existing_plate, expiry_hours=None, is_guest=None, enabling=False):
+    """The ``expires_at`` value to store for a plate update, or None to keep
+    the current one.
+
+    - An explicit duration (hours) always (re)starts the guest window.
+    - A guest plate that is enabled again restarts an expired (or missing)
+      window with the configured default duration; a still-valid window
+      keeps its remaining time.
+    - Non-guest plates and disabling never change the window.
+    """
+    plate = existing_plate or {}
+    if is_guest is None:
+        if not enabling or not _as_flag(plate.get("is_guest")):
+            return None
+    elif not _as_flag(is_guest):
+        return None
+
+    def _window(hours):
+        return (datetime.now() + timedelta(hours=hours)).strftime(TIMESTAMP_FORMAT)
+
+    if expiry_hours not in (None, ""):
+        try:
+            hours = float(expiry_hours)
+        except (TypeError, ValueError):
+            hours = 0
+        if hours > 0:
+            return _window(hours)
+
+    if is_guest == 1 and not plate.get("expires_at"):
+        # a guest without any duration yet: start the configured default window
+        return _window(_resolve_expiry_hours(config))
+
+    if enabling:
+        current = _parse_timestamp(plate.get("expires_at"))
+        if current is None or current <= datetime.now():
+            # re-enabling an expired guest plate: a fresh window from now —
+            # the old one would be disabled again immediately by the scheduler
+            return _window(_resolve_expiry_hours(config))
+
+    return None
+
+
 def create_plate(
     config,
     vehicle_brand,
