@@ -35,6 +35,7 @@ logger = setup_logger(__name__)
 CONFIRM_FRAMES = 3       # inspect the last few frames, not just the triggering one
 CONFIRM_MIN_HITS = 2     # at least two of them must contain a vehicle
 CONFIRM_RETRY_SEC = 0.5  # don't re-run the detector on every frame while waiting
+CAMERA_RECHECK_SEC = 5  # how often a standing-by watcher re-checks a disabled camera
 CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
 
@@ -92,10 +93,10 @@ class ContinuousWatcher:
         )
         cameras = [
             cam for cam in (self.config.cameras or [])
-            if cam.enabled and cam.rtsp_url
+            if cam.rtsp_url
         ]
         if not cameras:
-            logger.warning("Continuous mode enabled but no enabled camera has an rtsp_url")
+            logger.warning("Continuous mode enabled but no camera has an rtsp_url")
             return
         for camera in cameras:
             thread = threading.Thread(target=self._watch_camera, args=(camera,), daemon=True,
@@ -179,6 +180,14 @@ class ContinuousWatcher:
                 logger.warning(f"Continuous mode MQTT connect failed ({e}), retrying in 10 seconds")
                 self._stop.wait(10)
 
+    def _current_camera(self, name):
+        """The camera's live config state (edits replace the Camera objects,
+        so the reference a thread started with goes stale)."""
+        for cam in (self.config.cameras or []):
+            if cam.name == name:
+                return cam
+        return None
+
     def _watch_camera(self, camera):
         """Resilient outer loop: open the stream, run the read loop, and
         recover from crashes instead of letting the thread die silently."""
@@ -194,7 +203,23 @@ class ContinuousWatcher:
         session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
         detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
 
+        name = camera.name
+        standing_by = False
         while not self._stop.is_set():
+            # camera settings are edited live: re-read the camera state every
+            # iteration so a disabled camera stands down and a re-enabled one
+            # starts again without an app restart
+            current = self._current_camera(name)
+            if current is None or not current.enabled:
+                if not standing_by:
+                    logger.info(f"[{name}] camera disabled — detection standing by")
+                    standing_by = True
+                self._stop.wait(CAMERA_RECHECK_SEC)
+                continue
+            camera = current
+            if standing_by:
+                logger.info(f"[{name}] camera enabled — detection started")
+                standing_by = False
             try:
                 capture = initialize_video(self.config, camera)[0]
             except Exception as e:
@@ -221,6 +246,7 @@ class ContinuousWatcher:
         first_motion_time = None
         confirm_attempts = 0
         pending_event_id = None
+        was_in_motion = False
 
         try:
             moving_px = max(0, int(float(getattr(self.config, "continuous_moving_px", 600) or 0)))
@@ -281,7 +307,16 @@ class ContinuousWatcher:
 
             gate.observe(frame)
             now = time.monotonic()
-            if gate.motion_detected and first_motion_time is None:
+            in_motion = gate.motion_detected
+            if in_motion and not was_in_motion:
+                # one line per motion episode: the observed magnitude and the
+                # bars it is judged against (for threshold calibration)
+                logger.info(
+                    f"[{camera.name}] motion {gate.moving_magnitude()}px detected "
+                    f"(arm threshold {getattr(gate, 'threshold', '?')}px, moving bar {moving_px}px)"
+                )
+            was_in_motion = in_motion
+            if in_motion and first_motion_time is None:
                 # mint the pending episode only when the motion is strong
                 # AND sustained: sensor noise, an IR exposure jump or a
                 # decode glitch spikes for a single frame and never

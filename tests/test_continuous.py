@@ -207,6 +207,79 @@ def test_start_skips_mqtt_connector_for_webhook_destination():
     assert any(target == watcher._watch_camera for target, _ in started)
 
 
+def test_disabled_camera_stands_by_without_opening_stream():
+    """A camera disabled in the settings stands down live: the watcher stops
+    opening its stream and re-checks periodically until it is re-enabled."""
+    config = _config()
+    config.cameras[0].enabled = 0
+    calls = []
+
+    with patch("modules.continuous.watcher.initialize_video") as mock_init, \
+         patch("modules.continuous.watcher.VehicleGate"), \
+         patch("modules.continuous.watcher.MotionGate", FakeGate):
+        w = ContinuousWatcher(config)
+
+        def fake_wait(sec):
+            calls.append(sec)
+            if len(calls) >= 3:
+                w._stop.set()
+            return True
+        w._stop.wait = fake_wait
+
+        w._watch_camera(config.cameras[0])
+
+    mock_init.assert_not_called()
+    assert calls == [5, 5, 5]
+
+
+def test_disabled_camera_stands_down_after_current_episode():
+    """Disabling a camera mid-episode lets the running episode finish, then
+    the watcher stands down instead of reconnecting."""
+    config = _config()
+    init_calls = []
+
+    def fake_init(cfg, camera):
+        init_calls.append(camera.name)
+        return BoundedCapture(), 320, 240, (320, 240)
+
+    class BoundedCapture(FakeCapture):
+        def read(self):
+            if self.reads >= 8:
+                return False, None
+            return super().read()
+
+    def fake_stream(cfg, event_id, camera, camera_name, detected_at, start, mqtt, **kwargs):
+        config.cameras[0].enabled = 0  # disabled while the episode runs
+        kwargs["stats"]["identified"] = 1
+        kwargs["stats"]["plate_found"] = 1
+
+    with patch("modules.continuous.watcher.initialize_video", side_effect=fake_init), \
+         patch("modules.continuous.watcher.MotionGate", FakeGate), \
+         patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
+         patch("modules.continuous.watcher.process_stream", side_effect=fake_stream), \
+         patch("modules.continuous.watcher.create_event"), \
+         patch("modules.continuous.watcher.update_event"), \
+         patch("modules.continuous.watcher.claim_event"):
+        from types import SimpleNamespace as _NS
+        vehicle_cls.return_value.detect.return_value = [
+            _NS(label="car", confidence=0.9,
+                bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
+        ]
+        w = ContinuousWatcher(config)
+
+        def fake_wait(sec):
+            if len(waits) >= 3:
+                w._stop.set()
+            waits.append(sec)
+            return True
+        waits = []
+        w._stop.wait = fake_wait
+
+        w._watch_camera(config.cameras[0])
+
+    assert init_calls == ["c1"]  # one connection, then standing by
+
+
 def test_hard_stop_finalizes_event_and_blocks_retrigger():
     """The episode end (the Event Window hard stop or the identify path)
     finalizes the event immediately, and the re-trigger block then prevents
