@@ -47,6 +47,9 @@ class FakeGate:
     def moving_magnitude(self):
         return self.moving_value
 
+    def sustained_magnitude(self):
+        return self.moving_value
+
     def reset(self):
         self.trigger_count = 0
         self.continue_count = 0

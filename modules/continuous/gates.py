@@ -56,6 +56,13 @@ class MotionGate:
         car spikes into the thousands."""
         return max(self._recent_magnitude) if self._recent_magnitude else 0
 
+    def sustained_magnitude(self):
+        """Smallest of the recent magnitudes: strong motion must persist
+        across the last frames. A single-frame IR exposure jump / decode
+        glitch spikes once and is gone — a driving car stays strong for
+        many consecutive frames."""
+        return min(self._recent_magnitude) if self._recent_magnitude else 0
+
     @property
     def last_motion(self):
         """Monotonic timestamp of the last detected motion."""

@@ -283,9 +283,10 @@ class ContinuousWatcher:
             now = time.monotonic()
             if gate.motion_detected and first_motion_time is None:
                 # mint the pending episode only when the motion is strong
-                # enough to be a moving object: sensor noise on a parked car
-                # fires the threshold too, but never the moving bar
-                if gate.moving_magnitude() < moving_px:
+                # AND sustained: sensor noise, an IR exposure jump or a
+                # decode glitch spikes for a single frame and never
+                # sustains; a driving car stays strong for many frames
+                if gate.sustained_magnitude() < moving_px:
                     continue
                 first_motion_time = now
                 # the episode id is minted at first motion so every log line in
@@ -347,8 +348,10 @@ class ContinuousWatcher:
 
             confirmed = hits >= self.confirm_hits
             # night/day equalizer: when the vehicle detector can't see anything
-            # (IR footage), strong motion counts as the confirmation instead
-            motion_confirmed = not confirmed and hits == 0 and moving >= moving_px
+            # (IR footage), strong motion counts as the confirmation instead —
+            # but only SUSTAINED strong motion: a one-frame exposure jump or
+            # decode glitch must never confirm an episode by itself
+            motion_confirmed = not confirmed and hits == 0 and gate.sustained_magnitude() >= moving_px
             if not confirmed and not motion_confirmed:
                 # visible at INFO so every failed confirmation is explainable
                 try:
@@ -388,7 +391,7 @@ class ContinuousWatcher:
             confirm_span = now - first_motion_time if first_motion_time else 0.0
             if boxes_now:
                 parked_box = boxes_now[0]
-            how = (f"motion {moving}px (vehicle detector saw nothing)"
+            how = (f"motion {gate.sustained_magnitude()}px sustained (vehicle detector saw nothing)"
                    if motion_confirmed else
                    f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
                    f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}")
