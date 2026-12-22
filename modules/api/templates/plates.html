@@ -170,7 +170,7 @@
                                     Alpine.store('ui').restartApp();
                                     return true;
                                 }
-                                Alpine.store('ui').notify('Settings applied');
+                                Alpine.store('ui').notify('Setting updated');
                                 htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                                 return true;
                             }
@@ -204,9 +204,7 @@
                             });
                             if (resp.ok) {
                                 this.savedCfg.cameras = JSON.parse(JSON.stringify(cameras));
-                                Alpine.store('ui').notify(cam.enabled
-                                    ? 'Camera enabled — detection starts within a few seconds'
-                                    : 'Camera disabled — detection stops within a few seconds');
+                                Alpine.store('ui').notify('Setting updated');
                             } else {
                                 const err = await resp.json().catch(() => ({}));
                                 Alpine.store('ui').notify(err.error || 'Failed to update camera', 'error');

@@ -36,6 +36,12 @@ CONFIRM_FRAMES = 3       # inspect the last few frames, not just the triggering 
 CONFIRM_MIN_HITS = 2     # at least two of them must contain a vehicle
 CONFIRM_RETRY_SEC = 0.5  # don't re-run the detector on every frame while waiting
 CAMERA_RECHECK_SEC = 5  # how often a standing-by watcher re-checks a disabled camera
+
+
+def _banner(text):
+    """Loud, easy-to-scan markers for the detection lifecycle in the logs."""
+    dashes = "-" * 40
+    return f"{dashes} {text} {dashes}"
 CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
 
@@ -109,12 +115,14 @@ class ContinuousWatcher:
             f"{c.name} -> {c.rtsp_url}" + ("" if c.enabled else " (disabled — standing by)")
             for c in cameras
         )
+        logger.info(_banner("continuous detection starting"))
         logger.info(
             f"Continuous detection started: {len(active)} active camera(s), "
             f"{len(standby)} standing by: {streams}"
         )
 
     def stop(self):
+        logger.info(_banner("continuous detection stopped"))
         self._finalize_sessions()
         self._stop.set()
         if self.mqtt_client is not None:
@@ -220,13 +228,13 @@ class ContinuousWatcher:
             current = self._current_camera(name)
             if current is None or not current.enabled:
                 if not standing_by:
-                    logger.info(f"[{name}] camera disabled — detection standing by")
+                    logger.info(_banner(f"[{name}] detection STOP (camera disabled)"))
                     standing_by = True
                 self._stop.wait(CAMERA_RECHECK_SEC)
                 continue
             camera = current
             if standing_by:
-                logger.info(f"[{name}] camera enabled — detection started")
+                logger.info(_banner(f"[{name}] detection START"))
                 standing_by = False
             try:
                 capture = initialize_video(self.config, camera)[0]
@@ -236,6 +244,7 @@ class ContinuousWatcher:
                 self._stop.wait(5)
                 continue
             clear_detection_error()
+            logger.info(_banner(f"[{camera.name}] detection START"))
 
             try:
                 self._read_camera(camera, gate, session_window, detection_timeout, capture)
@@ -309,7 +318,7 @@ class ContinuousWatcher:
         while not self._stop.is_set():
             ret, frame = capture.read()
             if not ret:
-                logger.warning(f"[{camera.name}] stream ended; reopening in 2 seconds")
+                logger.warning(_banner(f"[{camera.name}] stream ended — reconnecting"))
                 self._stop.wait(2)
                 return
 
