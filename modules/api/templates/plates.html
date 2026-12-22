@@ -65,7 +65,21 @@
                               'continuous_motion_threshold',
                               'continuous_event_window_sec', 'continuous_retrigger_sec',
                               'continuous_moving_px',
-                              'mqtt_destination_port', 'guest_plate_expiry_hours'],
+                              'mqtt_destination_port', 'guest_plate_expiry_hours',
+                              'log_max_mb', 'log_backups'],
+                    // settings that only take effect on an app restart — Save
+                    // restarts automatically ONLY when one of these changed
+                    RESTART_KEYS: ['detection_mode', 'detection_timeout_in_sec', 'frame_skip', 'detection_resize_factor',
+                        'continuous_vehicle_model', 'continuous_vehicle_confidence', 'continuous_motion_threshold',
+                        'continuous_moving_px', 'continuous_event_window_sec', 'objects',
+                        'mqtt_server', 'mqtt_port', 'mqtt_username', 'mqtt_password', 'frigate_url', 'frigate_host',
+                        'frigate_port', 'frigate_mqtt_topic', 'discovery_topic', 'frigate_auth_enabled',
+                        'mqtt_auth_enabled', 'frigate_username', 'frigate_password',
+                        'destination_type', 'webhook_url', 'mqtt_use_frigate', 'mqtt_destination_server',
+                        'mqtt_destination_port', 'mqtt_destination_username', 'mqtt_destination_password',
+                        'mqtt_destination_auth_enabled', 'binary_sensor_reset_in_sec', 'schedular_interval_in_minutes',
+                        'server_host', 'server_port', 'db_path', 'log_file_path', 'log_max_mb', 'log_backups',
+                        'snapshots_path', 'clips_path', 'gifs_path', 'test_stream_dir'],
                     FLOAT: ['fuzzy_match', 'detection_resize_factor', 'continuous_vehicle_confidence'],
                     toggleObject(obj) {
                         const i = this.cfg.objects.indexOf(obj);
@@ -106,6 +120,27 @@
                         }
                         this.downloadingModels = false;
                     },
+                    needsRestart(out) {
+                        const saved = this.savedCfg || {};
+                        for (const k of this.RESTART_KEYS) {
+                            const a = out[k], b = saved[k];
+                            const same = (Array.isArray(a) || Array.isArray(b))
+                                ? JSON.stringify(a) === JSON.stringify(b)
+                                : a === b;
+                            if (!same) return true;
+                        }
+                        // camera edits need a restart too — except the enabled
+                        // toggle, which the watcher applies live
+                        const cams = out.cameras || [], savedCams = saved.cameras || [];
+                        if (cams.length !== savedCams.length) return true;
+                        for (let i = 0; i < cams.length; i++) {
+                            for (const k of Object.keys(cams[i])) {
+                                if (k === 'enabled') continue;
+                                if (JSON.stringify(cams[i][k]) !== JSON.stringify((savedCams[i] || {})[k])) return true;
+                            }
+                        }
+                        return false;
+                    },
                     async save() {
                         this.saving = true;
                         Alpine.store('ui').savingConfig = true;
@@ -126,11 +161,17 @@
                                 body: JSON.stringify({ plate_recogniser: out }),
                             });
                             if (resp.ok) {
+                                const restart = this.needsRestart(out);
                                 this.savedCfg = JSON.parse(JSON.stringify(out));
-                                Alpine.store('ui').notify('Configuration saved!');
-                                htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                                 this.saving = false;
                                 Alpine.store('ui').savingConfig = false;
+                                if (restart) {
+                                    Alpine.store('ui').notify('Saved — restarting to apply');
+                                    Alpine.store('ui').restartApp();
+                                    return true;
+                                }
+                                Alpine.store('ui').notify('Settings applied');
+                                htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                                 return true;
                             }
                             const err = await resp.json().catch(() => ({}));
@@ -141,10 +182,6 @@
                         this.saving = false;
                         Alpine.store('ui').savingConfig = false;
                         return false;
-                    },
-                    async saveAndRestart() {
-                        const saved = await this.save();
-                        if (saved) await Alpine.store('ui').restartApp();
                     },
                     removeCamera(i) {
                         if (!confirm('Remove camera ' + (this.cfg.cameras[i].name || i + 1) + '?')) return;

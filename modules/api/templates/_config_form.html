@@ -1,5 +1,5 @@
 <div id="configPanel" x-data='configForm({{ cfg|tojson }}, {{ vehicle_objects|tojson }})'>
-    <form @submit.prevent="save()" @settings-save.window="save()" @settings-save-restart.window="saveAndRestart()">
+    <form @submit.prevent="save()" @settings-save.window="save()" @settings-save-restart.window="save()">
         <div class="settings-tabs" role="tablist">
             <button type="button" :class="$store.ui.settingsTab === 'connections' ? 'active' : ''" @click="$store.ui.settingsTab = 'connections'">Connections</button>
             <button type="button" :class="$store.ui.settingsTab === 'detection' ? 'active' : ''" @click="$store.ui.settingsTab = 'detection'">Detection</button>
@@ -184,7 +184,7 @@
                         <label class="label">Web / API port <span class="req-restart" title="Requires restart" x-show="changed('server_port')">*</span></label>
                         <input type="number" x-model="cfg.server_port" class="input">
                     </div>
-                    <div title="Log verbosity for the application.">
+                    <div title="Log verbosity for the application. Applies immediately.">
                         <label class="label">Log level</label>
                         <select x-model="cfg.logger_level" class="input">
                             <option>DEBUG</option>
@@ -193,6 +193,14 @@
                             <option>ERROR</option>
                             <option>CRITICAL</option>
                         </select>
+                    </div>
+                    <div title="Rotate the log file when it grows past this size. 0 = keep appending forever.">
+                        <label class="label">Log file limit (MB) <span class="req-restart" title="Requires restart" x-show="changed('log_max_mb')">*</span></label>
+                        <input type="number" min="0" x-model.number="cfg.log_max_mb" class="input">
+                    </div>
+                    <div title="How many rotated log files to keep on disk.">
+                        <label class="label">Log backups <span class="req-restart" title="Requires restart" x-show="changed('log_backups')">*</span></label>
+                        <input type="number" min="0" x-model.number="cfg.log_backups" class="input">
                     </div>
                     <div title="Timestamp format used for saved media filenames.">
                         <label class="label">Filename date format</label>
@@ -322,7 +330,7 @@
                 <div class="card-body">
                     <div class="form-grid">
                         <div title="COCO detector confirming motion was caused by a vehicle.">
-                            <label class="label">Vehicle detector</label>
+                            <label class="label">Vehicle detector <span class="req-restart" title="Requires restart" x-show="changed('continuous_vehicle_model')">*</span></label>
                             <select x-model="cfg.continuous_vehicle_model" class="input mono">
                                 {% set cur_vehicle = cfg.continuous_vehicle_model %}
                                 {% set vmodels = vehicle_detector_models + ([cur_vehicle] if cur_vehicle and cur_vehicle not in vehicle_detector_models else []) %}
@@ -332,19 +340,19 @@
                             </select>
                         </div>
                         <div title="Changed pixels (on a 160x90 preview) needed to arm motion detection. Keep it just above your camera's noise floor — 100–200 works for most cameras; higher is less sensitive.">
-                            <label class="label">Motion Threshold</label>
+                            <label class="label">Motion Threshold <span class="req-restart" title="Requires restart" x-show="changed('continuous_motion_threshold')">*</span></label>
                             <input type="number" x-model.number="cfg.continuous_motion_threshold" class="input">
                         </div>
                         <div title="How many pixels of the 160x90 motion view must change to count as a moving vehicle — a driving car spikes past this, a parked car and sensor noise stay below it. At night, when the vehicle detector can't see (IR), strong motion above this bar confirms the episode instead.">
-                            <label class="label">Moving pixels</label>
+                            <label class="label">Moving pixels <span class="req-restart" title="Requires restart" x-show="changed('continuous_moving_px')">*</span></label>
                             <input type="number" min="0" x-model.number="cfg.continuous_moving_px" class="input">
                         </div>
                         <div title="Minimum vehicle-detector confidence to confirm motion was a car. Lower it if cars drive by unconfirmed (e.g. at night).">
-                            <label class="label">Vehicle confidence</label>
+                            <label class="label">Vehicle confidence <span class="req-restart" title="Requires restart" x-show="changed('continuous_vehicle_confidence')">*</span></label>
                             <input type="number" step="0.05" min="0.05" max="1" x-model.number="cfg.continuous_vehicle_confidence" class="input">
                         </div>
                         <div title="Hard stop: an episode runs at most this long from its start, even if the car is still in view. The next trigger starts a new event.">
-                            <label class="label">Event Window (sec)</label>
+                            <label class="label">Event Window (sec) <span class="req-restart" title="Requires restart" x-show="changed('continuous_event_window_sec')">*</span></label>
                             <input type="number" x-model.number="cfg.continuous_event_window_sec" class="input">
                         </div>
                         <div title="After a plate is identified, this camera won't start a new episode for this long — stops a parked car from spamming events. The same car parked in the same spot stays filtered afterwards.">
