@@ -384,6 +384,11 @@ class ContinuousWatcher:
                 if found:
                     hits += 1
                     boxes_now.extend(boxes)
+                    if hits >= self.confirm_hits:
+                        # enough confirmation — don't spend detector passes on
+                        # the remaining buffered frames (confirm_hits is fixed
+                        # at 1, so this usually saves 2 of 3 passes)
+                        break
             attempt_ms = (time.perf_counter() - attempt_start) * 1000
             best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
             tag = pending_event_id or camera.name
