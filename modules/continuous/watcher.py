@@ -103,8 +103,16 @@ class ContinuousWatcher:
                                       name=f"watch-{camera.name}")
             thread.start()
             self._threads.append(thread)
-        streams = ", ".join(f"{c.name} -> {c.rtsp_url}" for c in cameras)
-        logger.info(f"Continuous detection started for {len(cameras)} camera(s): {streams}")
+        active = [c for c in cameras if c.enabled]
+        standby = [c for c in cameras if not c.enabled]
+        streams = ", ".join(
+            f"{c.name} -> {c.rtsp_url}" + ("" if c.enabled else " (disabled — standing by)")
+            for c in cameras
+        )
+        logger.info(
+            f"Continuous detection started: {len(active)} active camera(s), "
+            f"{len(standby)} standing by: {streams}"
+        )
 
     def stop(self):
         self._finalize_sessions()
