@@ -740,6 +740,8 @@ def test_continuous_mode_config_round_trip():
         "continuous_moving_px": 800,
         "continuous_retrigger_sec": 90,
         "continuous_vehicle_confidence": 0.6,
+        "log_max_mb": 25,
+        "log_backups": 5,
     }
     cfg = apply_config_updates(cfg, {"plate_recogniser": values})
     pr = config_to_dict(cfg)["plate_recogniser"]

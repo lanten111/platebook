@@ -1,4 +1,5 @@
 import logging
+import logging.handlers
 import os
 import re
 import sys
@@ -28,16 +29,62 @@ class BufferHandler(logging.Handler):
 
 
 _buffer_handler = BufferHandler()
+_log_file_path = None  # set by configure_file_logging (env LOG_FILE_PATH as fallback)
 
 
 def get_recent_logs(count=300, hide_access=False):
-    """Return the last `count` formatted log lines captured in-process."""
+    """Return the last `count` formatted log lines.
+
+    Reads the log FILE when one is configured — that history survives app
+    restarts (the Save button restarts the process, which used to wipe the
+    in-memory buffer and every line logged before it). Falls back to the
+    in-process buffer when no file exists.
+    """
     if count <= 0:
         return []
-    lines = list(_log_buffer)[-count:]
+    lines = _file_log_lines(count * 2)
+    if not lines:
+        lines = list(_log_buffer)[-count * 2:]
     if hide_access:
         lines = [line for line in lines if not ACCESS_LOG_RE.search(line)]
-    return lines
+    return lines[-count:]
+
+
+def _file_log_lines(count):
+    """Tail of the log file (and its rotated backups, oldest first)."""
+    log_file = _log_file_path or os.getenv("LOG_FILE_PATH")
+    if not log_file or not os.path.exists(log_file):
+        return []
+    lines = _tail_file(log_file, count)
+    rotated = 0
+    while len(lines) < count and rotated < 10:
+        rotated += 1
+        backup = f"{log_file}.{rotated}"
+        if not os.path.exists(backup):
+            break
+        lines = _tail_file(backup, count - len(lines)) + lines
+    return [_ANSI_RE.sub("", line) for line in lines]
+
+
+def _tail_file(path, count):
+    """Last `count` lines of a file, read from the end."""
+    if count <= 0:
+        return []
+    window = max(count * 220, 8192)
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            start = max(0, size - window)
+            f.seek(start)
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    lines = text.splitlines()
+    # the first line may be cut mid-write when we only read a window
+    if start > 0 and lines:
+        lines = lines[1:]
+    return lines[-count:]
 
 
 def set_global_level(level_name):
@@ -87,6 +134,8 @@ def setup_logger(name: str, level=None):
             logger.addHandler(file_handler)
         except OSError:
             pass
+    elif _file_handler is not None:
+        logger.addHandler(_file_handler)
 
     root = logging.getLogger()
     if not any(isinstance(h, BufferHandler) for h in root.handlers):
@@ -94,3 +143,49 @@ def setup_logger(name: str, level=None):
 
     logger.propagate = False
     return logger
+
+
+_file_handler = None
+
+
+def configure_file_logging(log_path, max_mb=10, backups=3):
+    """Attach one shared rotating file handler to every logger (current and
+    future). Called once the config is loaded; the in-memory buffer stays
+    for the /logs endpoint and the file keeps history across restarts.
+
+    Returns True when file logging is active.
+    """
+    global _file_handler, _log_file_path
+    if not log_path:
+        return False
+    try:
+        os.makedirs(os.path.dirname(str(log_path)) or ".", exist_ok=True)
+        try:
+            max_bytes = max(0, int(float(max_mb or 0))) * 1024 * 1024
+        except (TypeError, ValueError):
+            max_bytes = 10 * 1024 * 1024
+        try:
+            backup_count = max(0, int(float(backups or 0)))
+        except (TypeError, ValueError):
+            backup_count = 3
+        if max_bytes > 0:
+            handler = logging.handlers.RotatingFileHandler(
+                str(log_path), maxBytes=max_bytes, backupCount=backup_count,
+                encoding="utf-8")
+        else:
+            handler = logging.FileHandler(str(log_path), encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    except OSError as e:
+        logging.getLogger(__name__).warning(f"Log file {log_path} not usable: {e}")
+        return False
+
+    _file_handler = handler
+    _log_file_path = str(log_path)
+    targets = list(logging.root.manager.loggerDict) + ["root"]
+    for name in targets:
+        lg = logging.getLogger(name)
+        if not any(getattr(h, "baseFilename", None) == getattr(handler, "baseFilename", None)
+                   for h in lg.handlers):
+            lg.addHandler(handler)
+    return True

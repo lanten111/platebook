@@ -324,7 +324,10 @@ Direction source per mode:
 | `days_to_keep_media` | `7` | Delete events, plate events, metrics and media older than this. |
 | `schedular_interval_in_minutes` | `60` | Minutes between cleanup runs. |
 | `server_port` | `5556` | Web UI/API port. |
-| `logger_level` | `INFO` | Log verbosity. |
+| `logger_level` | `INFO` | Log verbosity. Applies immediately. |
+| `log_file_path` | `plate_recogniser.log` | Log file location (inside the config dir). The log viewer reads it, so history survives restarts. |
+| `log_max_mb` | `10` | Rotate the log file when it grows past this size (MB). `0` = keep appending forever. |
+| `log_backups` | `3` | How many rotated log files to keep on disk. |
 | `log_timings` | `false` | Write processing timings to the timing log. |
 | `binary_sensor_reset_in_sec` | `30` | Seconds before Home Assistant binary sensors reset. |
 

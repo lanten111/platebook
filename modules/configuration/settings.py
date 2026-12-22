@@ -42,6 +42,8 @@ class Config:
     server_port: Optional[str] = None
     db_path: Optional[str] = None
     log_file_path: Optional[str] = None
+    log_max_mb: int = 10
+    log_backups: int = 3
     snapshots_path: Optional[str] = None
     clips_path: Optional[str] = None
     gifs_path: Optional[str] = None
@@ -134,6 +136,8 @@ DEFAULT_CONFIG = {
         "continuous_vehicle_confidence": 0.5,
         "db_path": "platebook.db",
         "log_file_path": "plate_recogniser.log",
+        "log_max_mb": 10,
+        "log_backups": 3,
         "snapshots_path": "snapshots",
         "clips_path": "clips",
         "gifs_path": "gifs",
@@ -303,6 +307,15 @@ def get_yaml_config() -> dict[Any, Any] | Config:
     gifs_path = resolve_path(data.get("plate_recogniser", {}).get("gifs_path", "gifs"))
     test_stream_dir = resolve_path(data.get("plate_recogniser", {}).get("test_stream_dir", "test_stream"))
 
+    def _int_setting(key, default, minimum):
+        try:
+            return max(minimum, int(float(data.get("plate_recogniser", {}).get(key, default) or default)))
+        except (TypeError, ValueError):
+            return default
+
+    log_max_mb = _int_setting("log_max_mb", 10, 0)
+    log_backups = _int_setting("log_backups", 3, 0)
+
     # Frigate connection: host/port fields (frigate_url kept for backward compat)
     frigate_host_val = data.get("plate_recogniser", {}).get("frigate_host")
     frigate_port_val = data.get("plate_recogniser", {}).get("frigate_port", 5000)
@@ -353,6 +366,8 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         detection_timeout_in_sec=data.get("plate_recogniser", {}).get("detection_timeout_in_sec", 120),
         test_stream_dir=test_stream_dir,
         log_file_path=log_file_path,
+        log_max_mb=log_max_mb,
+        log_backups=log_backups,
         snapshots_path=snapshots_path,
         clips_path=clips_path,
         gifs_path=gifs_path,
@@ -440,6 +455,8 @@ def config_to_dict(config: Config) -> dict:
             "server_port": config.server_port,
             "db_path": config.db_path,
             "log_file_path": config.log_file_path,
+            "log_max_mb": config.log_max_mb,
+            "log_backups": config.log_backups,
             "snapshots_path": config.snapshots_path,
             "clips_path": config.clips_path,
             "gifs_path": config.gifs_path,
@@ -529,6 +546,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
         "mqtt_username", "mqtt_password", "server_host", "server_port", "db_path",
         "log_file_path", "snapshots_path", "clips_path", "gifs_path",
+        "log_max_mb", "log_backups",
         "test_stream_dir", "date_format", "table", "manufacturer",
         "frigate_mqtt_topic", "discovery_topic", "days_to_keep_media",
         "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
@@ -567,6 +585,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
             "mqtt_username", "mqtt_password", "server_host", "server_port",
             "db_path", "log_file_path", "snapshots_path", "clips_path",
+            "log_max_mb", "log_backups",
             "gifs_path", "test_stream_dir", "date_format", "table",
             "manufacturer", "frigate_mqtt_topic",
             "discovery_topic", "days_to_keep_media",
