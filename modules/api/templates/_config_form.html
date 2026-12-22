@@ -378,7 +378,8 @@
                             <div class="toggle-row">
                                 <span class="cam-name" x-text="cam.name || 'Camera ' + (i + 1)"></span>
                                 <label class="toggle" @click.stop>
-                                    <input type="checkbox" x-model="cam.enabled">
+                                    <input type="checkbox" x-model="cam.enabled"
+                                           @change="toggleCameraLive(i)">
                                     <span class="toggle-slider"></span>
                                 </label>
                                 <span class="toggle-state" x-text="cam.enabled ? 'Enabled' : 'Disabled'"></span>

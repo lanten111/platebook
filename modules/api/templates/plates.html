@@ -187,6 +187,36 @@
                         if (!confirm('Remove camera ' + (this.cfg.cameras[i].name || i + 1) + '?')) return;
                         this.cfg.cameras.splice(i, 1);
                     },
+                    async toggleCameraLive(i) {
+                        // the enabled toggle applies instantly (no Save needed):
+                        // the watcher picks up the change within a few seconds
+                        const cam = this.cfg.cameras[i];
+                        try {
+                            const cameras = JSON.parse(JSON.stringify(this.cfg.cameras));
+                            cameras.forEach(c => {
+                                c.zones = String(c.zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                                c.polygons = Array.isArray(c.polygons) ? c.polygons : [];
+                            });
+                            const resp = await fetch('/config', {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ plate_recogniser: { cameras } }),
+                            });
+                            if (resp.ok) {
+                                this.savedCfg.cameras = JSON.parse(JSON.stringify(cameras));
+                                Alpine.store('ui').notify(cam.enabled
+                                    ? 'Camera enabled — detection starts within a few seconds'
+                                    : 'Camera disabled — detection stops within a few seconds');
+                            } else {
+                                const err = await resp.json().catch(() => ({}));
+                                Alpine.store('ui').notify(err.error || 'Failed to update camera', 'error');
+                                cam.enabled = !cam.enabled;  // revert on failure
+                            }
+                        } catch (e) {
+                            Alpine.store('ui').notify('Network error', 'error');
+                            cam.enabled = !cam.enabled;
+                        }
+                    },
                     addCamera() {
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
                         this.cfg.cameras.push({
