@@ -13,3 +13,4 @@ notes.txt
 plates/*
 tools/
 venv
+*.db
