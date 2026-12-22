@@ -192,22 +192,10 @@
                         // the watcher picks up the change within a few seconds
                         const cam = this.cfg.cameras[i];
                         try {
-                            const cameras = JSON.parse(JSON.stringify(this.cfg.cameras));
-                            cameras.forEach(c => {
-                                c.zones = String(c.zones || '').split(',').map(s => s.trim()).filter(Boolean);
-                                c.polygons = Array.isArray(c.polygons) ? c.polygons : [];
-                            });
-                            const resp = await fetch('/config', {
-                                method: 'PUT',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ plate_recogniser: { cameras } }),
-                            });
-                            if (resp.ok) {
-                                this.savedCfg.cameras = JSON.parse(JSON.stringify(cameras));
+                            if (await this.saveCamerasLive()) {
                                 Alpine.store('ui').notify('Setting updated');
                             } else {
-                                const err = await resp.json().catch(() => ({}));
-                                Alpine.store('ui').notify(err.error || 'Failed to update camera', 'error');
+                                Alpine.store('ui').notify('Failed to update camera', 'error');
                                 cam.enabled = !cam.enabled;  // revert on failure
                             }
                         } catch (e) {
@@ -217,10 +205,58 @@
                     },
                     addCamera() {
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
-                        this.cfg.cameras.push({
+                        // new cameras go on top so the empty config is right
+                        // where the user is looking
+                        this.cfg.cameras.unshift({
                             name: '', rtsp_url: '', video_file_name: '', enabled: true,
                             zones: '', first_zone: '', last_zone: '', polygons: [],
                         });
+                    },
+                    addCameraModal: { open: false, name: '', rtsp_url: '' },
+                    openAddCamera() {
+                        this.addCameraModal = { open: true, name: '', rtsp_url: '' };
+                    },
+                    closeAddCamera() {
+                        this.addCameraModal.open = false;
+                    },
+                    async saveCamerasLive() {
+                        const cameras = JSON.parse(JSON.stringify(this.cfg.cameras));
+                        cameras.forEach(c => {
+                            c.zones = String(c.zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                            c.polygons = Array.isArray(c.polygons) ? c.polygons : [];
+                        });
+                        const resp = await fetch('/config', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ plate_recogniser: { cameras } }),
+                        });
+                        if (resp.ok) {
+                            this.savedCfg.cameras = JSON.parse(JSON.stringify(cameras));
+                            return true;
+                        }
+                        return false;
+                    },
+                    async confirmAddCamera() {
+                        const m = Alpine.store('ui').addCameraModal;
+                        const name = (m.name || '').trim();
+                        const url = (m.rtsp_url || '').trim();
+                        if (!name || !url) {
+                            Alpine.store('ui').notify('Name and RTSP URL are required', 'error');
+                            return;
+                        }
+                        if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
+                        this.cfg.cameras.unshift({
+                            name, rtsp_url: url, video_file_name: '', enabled: true,
+                            zones: '', first_zone: '', last_zone: '', polygons: [],
+                        });
+                        const ok = await this.saveCamerasLive();
+                        if (ok) {
+                            this.addCameraModal.open = false;
+                            Alpine.store('ui').notify('Setting updated');
+                        } else {
+                            this.cfg.cameras.shift();  // revert on failure
+                            Alpine.store('ui').notify('Failed to add camera', 'error');
+                        }
                     },
                 };
             };
@@ -489,6 +525,13 @@
                 tab: 'events',
                 settingsTab: 'connections',
                 savingConfig: false,
+                addCameraModal: { open: false, name: '', rtsp_url: '' },
+                openAddCamera() {
+                    this.addCameraModal = { open: true, name: '', rtsp_url: '' };
+                },
+                closeAddCamera() {
+                    this.addCameraModal.open = false;
+                },
                 selectedType: null,
                 selected: null,
                 media: 'snapshot',
@@ -648,6 +691,11 @@
                         expiry_hours: expiryHours,
                     };
                     this.modalOpen = true;
+                    // focus the plate number field so typing starts immediately
+                    setTimeout(() => {
+                        const el = document.getElementById('plateNumberInput');
+                        if (el) el.focus();
+                    }, 60);
                     if (mode === 'add' && (data.detected_plate || data.number)) {
                         this.notify('Pre-filled with detected plate number. Add vehicle details below.');
                     }
@@ -1621,7 +1669,7 @@
                 <div style="margin-bottom:16px;">
                     <label class="label">Plate Number *</label>
                     <input type="text" x-model="$store.ui.modalData.number" required class="input mono"
-                           :readonly="$store.ui.modalMode === 'add' && $store.ui.modalData.number !== ''"
+                           id="plateNumberInput"
                            style="letter-spacing:.12em; font-weight:700;">
                 </div>
                 <div style="margin-bottom:16px;">
@@ -1675,6 +1723,32 @@
                 <div class="modal-actions">
                     <button type="button" class="btn" @click="$store.ui.cancelEnableGuest()">Cancel</button>
                     <button type="submit" class="btn btn-success">Enable</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ADD CAMERA MODAL -->
+    <div x-show="$store.ui.addCameraModal.open" x-cloak
+         @keydown.escape.window="$store.ui.closeAddCamera()"
+         @click.self="$store.ui.closeAddCamera()" class="modal-overlay">
+        <div class="modal">
+            <h3 class="modal-title">Add camera</h3>
+            <form @submit.prevent="$dispatch('settings-add-camera')">
+                <div style="margin-bottom:16px;">
+                    <label class="label">Camera name *</label>
+                    <input type="text" x-model="$store.ui.addCameraModal.name" required class="input"
+                           placeholder="e.g. outside_gate">
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">RTSP URL *</label>
+                    <input type="text" x-model="$store.ui.addCameraModal.rtsp_url" required class="input mono"
+                           placeholder="rtsp://192.168.1.2:8554/my_camera">
+                </div>
+                <p class="muted" style="margin-bottom:16px;">The camera is added on top and detection starts within a few seconds — no restart needed.</p>
+                <div class="modal-actions">
+                    <button type="button" class="btn" @click="$store.ui.closeAddCamera()">Cancel</button>
+                    <button type="submit" class="btn btn-success">Add camera</button>
                 </div>
             </form>
         </div>

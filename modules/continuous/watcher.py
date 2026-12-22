@@ -67,6 +67,7 @@ class ContinuousWatcher:
         self.mqtt_client = None
         self.sessions = {}  # camera name -> sliding event session
         self._retrigger_until = {}  # camera name -> monotonic time new episodes are blocked until
+        self._watched = set()  # camera names that already have a watcher thread
         self.vehicle_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
@@ -105,9 +106,9 @@ class ContinuousWatcher:
             logger.warning("Continuous mode enabled but no camera has an rtsp_url")
             return
         for camera in cameras:
+            self._watched.add(camera.name)
             thread = threading.Thread(target=self._watch_camera, args=(camera,), daemon=True,
                                       name=f"watch-{camera.name}")
-            thread.start()
             self._threads.append(thread)
         active = [c for c in cameras if c.enabled]
         standby = [c for c in cameras if not c.enabled]
@@ -120,6 +121,11 @@ class ContinuousWatcher:
             f"Continuous detection started: {len(active)} active camera(s), "
             f"{len(standby)} standing by: {streams}"
         )
+        for thread in self._threads:
+            thread.start()
+        # cameras added while running (Settings UI) get a thread within seconds
+        threading.Thread(target=self._supervise_cameras, daemon=True,
+                         name="camera-supervisor").start()
 
     def stop(self):
         logger.info(_banner("continuous detection stopped"))
@@ -203,6 +209,21 @@ class ContinuousWatcher:
             if cam.name == name:
                 return cam
         return None
+
+    def _supervise_cameras(self):
+        """Spawn watcher threads for cameras added while running — the
+        Settings UI can add cameras live, no restart needed. Removed or
+        renamed cameras stand down inside their own loop."""
+        while not self._stop.is_set():
+            for cam in (self.config.cameras or []):
+                if cam.rtsp_url and cam.name and cam.name not in self._watched:
+                    self._watched.add(cam.name)
+                    thread = threading.Thread(target=self._watch_camera, args=(cam,),
+                                              daemon=True, name=f"watch-{cam.name}")
+                    thread.start()
+                    self._threads.append(thread)
+                    logger.info(_banner(f"[{cam.name}] camera added — detection starting"))
+            self._stop.wait(CAMERA_RECHECK_SEC)
 
     def _watch_camera(self, camera):
         """Resilient outer loop: open the stream, run the read loop, and

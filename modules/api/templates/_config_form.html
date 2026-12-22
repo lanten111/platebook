@@ -1,5 +1,5 @@
 <div id="configPanel" x-data='configForm({{ cfg|tojson }}, {{ vehicle_objects|tojson }})'>
-    <form @submit.prevent="save()" @settings-save.window="save()" @settings-save-restart.window="save()">
+    <form @submit.prevent="save()" @settings-save.window="save()" @settings-save-restart.window="save()" @settings-add-camera.window="confirmAddCamera()">
         <div class="settings-tabs" role="tablist">
             <button type="button" :class="$store.ui.settingsTab === 'connections' ? 'active' : ''" @click="$store.ui.settingsTab = 'connections'">Connections</button>
             <button type="button" :class="$store.ui.settingsTab === 'detection' ? 'active' : ''" @click="$store.ui.settingsTab = 'detection'">Detection</button>
@@ -368,7 +368,7 @@
         <div class="card panel" x-show="$store.ui.settingsTab === 'cameras'">
             <div class="card-header">
                 <h2 class="card-title">Cameras</h2>
-                <button type="button" class="btn btn-success btn-sm" @click="addCamera()">Add Camera</button>
+                <button type="button" class="btn btn-success btn-sm" @click="openAddCamera()">Add Camera</button>
             </div>
             <div class="card-body">
                 <div class="cameras-grid">

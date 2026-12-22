@@ -280,6 +280,28 @@ def test_disabled_camera_stands_down_after_current_episode():
     assert init_calls == ["c1"]  # one connection, then standing by
 
 
+def test_supervisor_spawns_threads_for_cameras_added_later():
+    """A camera added in the Settings UI while running gets a watcher thread
+    within seconds — no restart needed."""
+    config = _config()
+
+    with patch("modules.continuous.watcher.threading.Thread") as thread_cls:
+        w = ContinuousWatcher(config)
+        w._watched = {"c1"}
+
+        def fake_wait(sec):
+            if thread_cls.call_count >= 1:
+                w._stop.set()
+            return True
+        w._stop.wait = fake_wait
+
+        config.cameras.append(Camera(name="c2", rtsp_url="rtsp://cam/2", enabled=True))
+        w._supervise_cameras()
+
+    assert thread_cls.call_args.kwargs["args"][0].name == "c2"
+    assert "c2" in w._watched
+
+
 def test_hard_stop_finalizes_event_and_blocks_retrigger():
     """The episode end (the Event Window hard stop or the identify path)
     finalizes the event immediately, and the re-trigger block then prevents
