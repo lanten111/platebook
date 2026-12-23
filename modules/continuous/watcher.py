@@ -295,33 +295,39 @@ class ContinuousWatcher:
 
         def _vehicle_boxes_in_zones(frame):
             """Confirm a vehicle is present (inside the zone polygons) and
-            return its normalized box(es); (found, boxes, raw_count) where
-            raw_count counts detections before the zone filter (the polygons
-            can eat reads when the car's anchor leaves the zone)."""
+            return its normalized box(es) with labels;
+            (found, boxes, raw_count, labels, raw_labels) where raw_count
+            counts detections before the zone filter (the polygons can eat
+            reads when the car's anchor leaves the zone) and raw_labels are
+            the labels of ALL detections, in-zone or not."""
             if not polygons:
                 detections = self.vehicle_gate.detect(frame)
+                raw_labels = [str(getattr(d, "label", "?") or "?") for d in (detections or [])]
                 if getattr(self.vehicle_gate, "_failed", False):
-                    return True, [], len(detections or [])
-                boxes = []
+                    return True, [], len(detections or []), [], raw_labels
+                height, width = frame.shape[:2]
+                boxes, labels = [], []
                 for d in (detections or []):
                     box = getattr(d, "bounding_box", None)
                     if box is None:
                         continue
-                    height, width = frame.shape[:2]
                     boxes.append((
                         float(getattr(box, "x1", 0)) / width,
                         float(getattr(box, "y1", 0)) / height,
                         float(getattr(box, "x2", 0)) / width,
                         float(getattr(box, "y2", 0)) / height,
                     ))
-                return bool(boxes), boxes, len(boxes)
+                    labels.append(
+                        f"{getattr(d, 'label', '?')} {float(getattr(d, 'confidence', 0) or 0):.2f}")
+                return bool(boxes), boxes, len(boxes), labels, raw_labels
             detections = self.vehicle_gate.detect(frame)
+            raw_labels = [str(getattr(d, "label", "?") or "?") for d in (detections or [])]
             raw_count = len(detections or [])
             if getattr(self.vehicle_gate, "_failed", False):
-                return True, [], raw_count
+                return True, [], raw_count, [], raw_labels
             height, width = frame.shape[:2]
             kept = filter_vehicle_detections(detections, polygons, width, height, camera)
-            boxes = []
+            boxes, labels = [], []
             for d in kept:
                 box = getattr(d, "bounding_box", None)
                 if box is None:
@@ -332,7 +338,9 @@ class ContinuousWatcher:
                     float(getattr(box, "x2", 0)) / width,
                     float(getattr(box, "y2", 0)) / height,
                 ))
-            return bool(boxes), boxes, raw_count
+                labels.append(
+                    f"{getattr(d, 'label', '?')} {float(getattr(d, 'confidence', 0) or 0):.2f}")
+            return bool(boxes), boxes, raw_count, labels, raw_labels
 
         session = None
         parked_box = None  # a car that was already identified and may still be parked
@@ -403,12 +411,16 @@ class ContinuousWatcher:
             hits = 0
             boxes_now = []
             raw_seen = 0
+            raw_labels = []
+            labels_now = []
             for recent in recent_frames:
-                found, boxes, raw = _vehicle_boxes_in_zones(recent)
+                found, boxes, raw, labels, rlabels = _vehicle_boxes_in_zones(recent)
                 raw_seen += raw
+                raw_labels.extend(rlabels)
                 if found:
                     hits += 1
                     boxes_now.extend(boxes)
+                    labels_now.extend(labels)
                     if hits >= self.confirm_hits:
                         # enough confirmation — don't spend detector passes on
                         # the remaining buffered frames (confirm_hits is fixed
@@ -452,7 +464,8 @@ class ContinuousWatcher:
                 else:
                     logger.info(
                         f"[{tag}] confirm attempt {confirm_attempts}: no vehicle "
-                        f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections, "
+                        f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections"
+                        f"{': ' + ', '.join(raw_labels) if raw_labels else ''}, "
                         f"moving {moving}px, best confidence {float(best):.2f} < {thresh}, "
                         f"took {attempt_ms:.0f} ms)"
                     )
@@ -477,6 +490,7 @@ class ContinuousWatcher:
                    if motion_confirmed else
                    f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
                    f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}, "
+                   f"{labels_now[0] if labels_now else '—'}, "
                    f"sustained {gate.sustained_magnitude()}px")
             trigger = f"{how} — {confirm_span:.1f}s after motion"
             logger.info(
