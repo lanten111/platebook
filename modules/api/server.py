@@ -157,9 +157,21 @@ def _prepare_events():
         event_type = (event_metrics or {}).get("event_type")
         if not event_type:
             event_id = str(event.get("event_id") or "")
+            try:
+                msg_type = (json.loads(event.get("message") or "{}") or {}).get("type")
+            except (ValueError, TypeError):
+                msg_type = None
             event_type = ("debug" if event_id.startswith("test-upload-")
+                          else msg_type if msg_type in ("continuous", "frigate")
                           else "continuous" if event_id.startswith("continuous-") else "frigate")
         event["event_type"] = event_type
+        # surface the trigger chain (continuous events store it in the message)
+        try:
+            msg = json.loads(event.get("message") or "{}") or {}
+            if msg.get("trigger"):
+                event["trigger"] = msg["trigger"]
+        except (ValueError, TypeError):
+            pass
         event.pop("id", None)
         event.pop("message", None)
 

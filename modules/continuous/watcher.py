@@ -364,7 +364,7 @@ class ContinuousWatcher:
                 first_motion_time = now
                 # the episode id is minted at first motion so every log line in
                 # the trigger chain is tagged with it
-                pending_event_id = f"continuous-{camera.name}-{int(time.time() * 1000)}"
+                pending_event_id = f"{camera.name}-{int(time.time() * 1000)}"
                 logger.info(f"[{pending_event_id}] motion detected ({gate.moving_magnitude()}px) — waiting for vehicle confirmation")
 
             session = self.sessions.get(camera.name)
@@ -478,9 +478,9 @@ class ContinuousWatcher:
                    f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
                    f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}, "
                    f"sustained {gate.sustained_magnitude()}px")
+            trigger = f"{how} — {confirm_span:.1f}s after motion"
             logger.info(
-                f"[{tag}] vehicle confirmed — {how}, "
-                f"{confirm_span:.1f}s after first motion"
+                f"[{tag}] vehicle confirmed — {trigger}"
             )
 
             # a recently identified plate blocks a NEW episode for a while (a
@@ -495,9 +495,9 @@ class ContinuousWatcher:
                 logger.info(f"[{tag}] re-trigger blocked for {retrigger}s after the last identification")
                 continue
 
-            event_id = pending_event_id or f"continuous-{camera.name}-{int(time.time() * 1000)}"
+            event_id = pending_event_id or f"{camera.name}-{int(time.time() * 1000)}"
             create_event(self.config, event_id, 1, json.dumps({
-                "type": "continuous", "camera": camera.name,
+                "type": "continuous", "camera": camera.name, "trigger": trigger,
             }))
             update_event(self.config, event_id, camera_name=camera.name)
             claim_event(self.config, event_id)

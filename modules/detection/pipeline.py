@@ -511,6 +511,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 fast_alpr = getattr(config, "fast_alpr", None)
                 if event_id.startswith("test-upload-"):
                     event_type = "debug"
+                elif episode_controller is not None:
+                    # controller-driven episodes are continuous regardless of
+                    # the event id (ids no longer carry a type prefix)
+                    event_type = "continuous"
                 elif event_id.startswith("continuous-"):
                     event_type = "continuous"
                 else:

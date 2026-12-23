@@ -598,9 +598,24 @@
                 },
                 eventFieldEntries() {
                     const dateKeys = ['created_at', 'finished_at', 'updated_at', 'detected_at', 'identified_at'];
-                    return Object.entries(this.selected || {})
-                        .filter(([k]) => k !== 'metrics' && k !== 'matched_plates')
-                        .sort(([a], [b]) => {
+                    const s = this.selected || {};
+                    const entries = Object.entries(s)
+                        .filter(([k]) => k !== 'metrics' && k !== 'matched_plates');
+                    if (s.created_at && s.finished_at) {
+                        const ms = new Date(String(s.finished_at).slice(0, 19).replace(' ', 'T'))
+                                 - new Date(String(s.created_at).slice(0, 19).replace(' ', 'T'));
+                        if (ms > 0) entries.push(['duration', Math.round(ms / 1000) + 's']);
+                    }
+                    const plates = this.eventPlates || [];
+                    if (plates.length) {
+                        const best = plates.reduce((a, b) => {
+                            const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
+                            return !a || n(b) > n(a) ? b : a;
+                        }, null);
+                        if (best) entries.push(['best_read', `${best.detected_plate || '—'} (${best.confidence || '—'})`]);
+                        entries.push(['plate_reads', String(plates.length)]);
+                    }
+                    return entries.sort(([a], [b]) => {
                             if (a === 'event_id') return -1;
                             if (b === 'event_id') return 1;
                             const da = dateKeys.indexOf(a), db = dateKeys.indexOf(b);

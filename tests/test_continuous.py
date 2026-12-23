@@ -433,6 +433,6 @@ def test_finalized_session_is_replaced_by_a_fresh_event():
     assert mock_create.call_count == 1
     assert mock_stream.call_count == 1
     assert calls and calls[0] != "old-event"
-    assert calls[0].startswith("continuous-c1-")
+    assert calls[0].startswith("c1-")
     assert watcher.sessions == {}
     assert watcher._retrigger_until["c1"] > 0
