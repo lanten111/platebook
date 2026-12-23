@@ -138,7 +138,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
     direction = _resolve_direction(current_camera, entered_zones)
     if direction:
-        logger.debug(f"[{event_id}] travel direction resolved to {direction} from entered zones {entered_zones}")
+        logger.info(f"[{event_id}] travel direction resolved to {direction} from entered zones {entered_zones}")
 
     camera_polygons = getattr(current_camera, "polygons", None) or []
     first_zone, last_zone = direction_names(current_camera)

@@ -150,7 +150,17 @@ class ContinuousWatcher:
             return
         session["finalized"] = True
         event_id = session["event_id"]
-        logger.info(f"[{camera_name}] event {event_id} closed — ignoring further motion for this visit")
+        stats = session.get("stats") or {}
+        duration = ""
+        started = session.get("started_at")
+        if started:
+            duration = f"{time.monotonic() - started:.1f}s, "
+        replay_track = session.get("replay_track") or {}
+        logger.info(
+            f"[{camera_name}] event {event_id} closed — {duration}"
+            f"{stats.get('frames', 0)} frames, {len(replay_track)} frames with detections, "
+            f"plate_found={session.get('plate_found', 0)}"
+        )
         update_event(self.config, event_id, event_processing=2,
                      finished_at=datetime.now(), plate_found=session.get("plate_found", 0))
         plate_event_groups.pop(event_id, None)
@@ -293,6 +303,7 @@ class ContinuousWatcher:
             moving_px = 600
 
         polygons = getattr(camera, "polygons", None) or []
+        crop_dims = ["—"]  # last confirm-attempt crop size, set by the closure
 
         def _vehicle_boxes_in_zones(frame, bbox_small=None):
             """Confirm a vehicle is present (inside the zone polygons) and
@@ -323,6 +334,9 @@ class ContinuousWatcher:
                 if cx1 - cx0 > 8 and cy1 - cy0 > 8:
                     crop = frame[cy0:cy1, cx0:cx1]
                     origin = (cx0, cy0)
+                    crop_dims[0] = f"{cx1 - cx0}x{cy1 - cy0}"
+                else:
+                    crop_dims[0] = "full"
             ch, cw = crop.shape[:2]
 
             def remap(detection):
@@ -484,7 +498,7 @@ class ContinuousWatcher:
                         f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections"
                         f"{': ' + ', '.join(raw_labels) if raw_labels else ''}, "
                         f"moving {moving}px, best confidence {float(best):.2f} < {thresh}, "
-                        f"took {attempt_ms:.0f} ms)"
+                        f"crop {crop_dims[0]}, took {attempt_ms:.0f} ms)"
                     )
                 continue
 
@@ -506,7 +520,7 @@ class ContinuousWatcher:
             how = (f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
                    f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}, "
                    f"{labels_now[0] if labels_now else '—'}, "
-                   f"sustained {gate.sustained_magnitude()}px")
+                   f"sustained {gate.sustained_magnitude()}px, crop {crop_dims[0]}")
             trigger = f"{how} — {confirm_span:.1f}s after motion"
             logger.info(
                 f"[{tag}] vehicle confirmed — {trigger}"
