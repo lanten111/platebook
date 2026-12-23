@@ -387,7 +387,11 @@ class ContinuousWatcher:
                 confirm_attempts = 0
             recent_frames.append(_confirmation_frame(frame))
 
-            if not gate.can_trigger():
+            if not (gate.can_trigger() and pending_event_id):
+                # the expensive vehicle detector only runs once sustained
+                # motion minted a pending trigger — noise that merely crosses
+                # the arm threshold never reaches it (this is what makes a
+                # low arm threshold affordable)
                 continue
 
             if (len(recent_frames) < self.confirm_hits
