@@ -1,3 +1,4 @@
+import json
 import time
 from unittest.mock import Mock, patch
 
@@ -49,6 +50,9 @@ class FakeGate:
 
     def sustained_magnitude(self):
         return self.moving_value
+
+    def motion_bbox(self):
+        return None  # tests run the full-frame confirm path (no crops)
 
     def reset(self):
         self.trigger_count = 0
@@ -300,6 +304,59 @@ def test_supervisor_spawns_threads_for_cameras_added_later():
 
     assert thread_cls.call_args.kwargs["args"][0].name == "c2"
     assert "c2" in w._watched
+
+
+def test_motion_crop_confirm_and_coordinate_remap():
+    """With a motion bbox from the gate, the detector runs on a CROP and the
+    confirmed box is remapped back to full-frame normalized coordinates."""
+    config = _config()
+    watcher_holder = {}
+
+    class StopCapture(FakeCapture):
+        def read(self):
+            result = super().read()
+            if self.reads >= 4:
+                watcher_holder["watcher"]._stop.set()
+            return result
+
+    class BboxGate(FakeGate):
+        def motion_bbox(self):
+            return (40, 20, 120, 70)  # small-view coords (160x90 space)
+
+    crop_shapes = []
+
+    def fake_detect(frame):
+        crop_shapes.append(frame.shape[:2])
+        from types import SimpleNamespace as _NS
+        h, w = frame.shape[:2]
+        return [_NS(label="car", confidence=0.9,
+                    bounding_box=_NS(x1=w * 0.5, y1=h * 0.25, x2=w * 0.9, y2=h * 0.75))]
+
+    with patch("modules.continuous.watcher.initialize_video",
+               return_value=(StopCapture(), 320, 240, (320, 240))), \
+         patch("modules.continuous.watcher.MotionGate", BboxGate), \
+         patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
+         patch("modules.continuous.watcher.process_stream") as mock_stream, \
+         patch("modules.continuous.watcher.create_event") as mock_create, \
+         patch("modules.continuous.watcher.update_event"), \
+         patch("modules.continuous.watcher.claim_event"):
+        vehicle_cls.return_value.detect.side_effect = fake_detect
+        vehicle_cls.return_value._failed = False  # exercise the real confirm path
+        watcher = ContinuousWatcher(config)
+        watcher_holder["watcher"] = watcher
+        watcher._watch_camera(config.cameras[0])
+
+    # the detector ran on a cropped frame (narrower than the 320px confirm frame;
+    # the warmup call at 1280px and the episode-start full-frame call don't count)
+    assert any(h == 240 and w < 320 for h, w in crop_shapes)
+    # the confirmed box must be remapped into full-frame normalized coords:
+    # crop origin (16, 0) + crop-px box (144, 60, 259.2, 180) -> (0.5, 0.25, 0.86, 0.75)
+    message = json.loads(mock_create.call_args.args[3])
+    box_text = message["trigger"].split("box ")[1].split(")")[0]
+    x1, y1, x2, y2 = [float(v) for v in box_text.replace("(", "").split(", ")]
+    assert abs(x1 - 0.5) < 0.02 and abs(y1 - 0.25) < 0.02
+    assert abs(x2 - 0.86) < 0.03 and abs(y2 - 0.75) < 0.03
+    assert "car 0.90" in message["trigger"]
 
 
 def test_hard_stop_finalizes_event_and_blocks_retrigger():

@@ -162,3 +162,16 @@ def test_sustained_motion_comes_from_real_frames():
     assert gate.sustained_magnitude() == 0  # the old quiet frames still count
     gate.observe(_frame(100))  # motion persists across the whole buffer
     assert gate.sustained_magnitude() > 0
+
+
+def test_motion_bbox_tracks_changed_region():
+    gate = MotionGate(threshold=50)
+    gate.observe(_frame())
+    assert gate.motion_bbox() is None  # nothing changed yet
+    gate.observe(_frame(60))
+    bbox = gate.motion_bbox()
+    assert bbox is not None and bbox[2] > bbox[0] and bbox[3] > bbox[1]
+    gate.observe(_frame(60))  # identical frame: no change
+    assert gate.motion_bbox() is None
+    gate.reset()
+    assert gate.motion_bbox() is None

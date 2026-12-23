@@ -4,6 +4,7 @@ import time
 from collections import deque
 
 import cv2
+import numpy as np
 
 from platebook.logger import setup_logger
 
@@ -43,12 +44,25 @@ class MotionGate:
             _, changed = cv2.threshold(diff, 18, 255, cv2.THRESH_BINARY)
             magnitude = int(cv2.countNonZero(changed))
             self._recent_magnitude.append(magnitude)
+            if magnitude:
+                ys, xs = np.nonzero(changed)
+                # where the motion is, in small-frame coords — the confirm
+                # detector crops to this region (Frigate-style motion crops)
+                self._motion_bbox = (
+                    int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+            else:
+                self._motion_bbox = None
             if magnitude >= self.threshold:
                 self._last_motion = time.monotonic()
             if magnitude >= self.strong_px:
                 self._last_strong_motion = time.monotonic()
         self._previous = small
         return self.motion_detected
+
+    def motion_bbox(self):
+        """The changed-pixel bounding box of the last observed frame, in the
+        small motion-view coordinate space — None when nothing changed."""
+        return getattr(self, "_motion_bbox", None)
 
     def moving_magnitude(self):
         """Largest changed-pixel count over the recent frames — how much is
@@ -112,6 +126,7 @@ class MotionGate:
         self._previous = None
         self._last_motion = 0.0
         self._last_episode = 0.0
+        self._motion_bbox = None
         self._armed = True
 
 

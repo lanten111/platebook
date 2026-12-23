@@ -8,6 +8,7 @@ Home Assistant exactly like Frigate-driven events do.
 import json
 import threading
 import time
+import types
 from collections import deque
 from datetime import datetime
 
@@ -293,50 +294,71 @@ class ContinuousWatcher:
 
         polygons = getattr(camera, "polygons", None) or []
 
-        def _vehicle_boxes_in_zones(frame):
+        def _vehicle_boxes_in_zones(frame, bbox_small=None):
             """Confirm a vehicle is present (inside the zone polygons) and
             return its normalized box(es) with labels;
             (found, boxes, raw_count, labels, raw_labels) where raw_count
             counts detections before the zone filter (the polygons can eat
             reads when the car's anchor leaves the zone) and raw_labels are
-            the labels of ALL detections, in-zone or not."""
-            if not polygons:
-                detections = self.vehicle_gate.detect(frame)
-                raw_labels = [str(getattr(d, "label", "?") or "?") for d in (detections or [])]
-                if getattr(self.vehicle_gate, "_failed", False):
-                    return True, [], len(detections or []), [], raw_labels
-                height, width = frame.shape[:2]
-                boxes, labels = [], []
-                for d in (detections or []):
-                    box = getattr(d, "bounding_box", None)
-                    if box is None:
-                        continue
-                    boxes.append((
-                        float(getattr(box, "x1", 0)) / width,
-                        float(getattr(box, "y1", 0)) / height,
-                        float(getattr(box, "x2", 0)) / width,
-                        float(getattr(box, "y2", 0)) / height,
-                    ))
-                    labels.append(
-                        f"{getattr(d, 'label', '?')} {float(getattr(d, 'confidence', 0) or 0):.2f}")
-                return bool(boxes), boxes, len(boxes), labels, raw_labels
-            detections = self.vehicle_gate.detect(frame)
+            the labels of ALL detections, in-zone or not.
+
+            Frigate-style motion crops: when the motion gate supplies the
+            changed-pixel region, the detector runs on a padded crop of it
+            (fewer pixels, objects effectively zoomed) and the coordinates
+            are remapped back to the full frame."""
+            fh, fw = frame.shape[:2]
+            crop, origin = frame, (0, 0)
+            if bbox_small:
+                x0, y0, x1, y1 = bbox_small
+                sx, sy = fw / 160.0, fh / 90.0
+                pw, ph = (x1 - x0) * sx, (y1 - y0) * sy
+                # pad generously: objects straddle the motion edge, and a
+                # minimum size keeps tiny blobs from over-zooming the model
+                px = max(pw * 0.4, fw * 0.2)
+                py = max(ph * 0.4, fh * 0.2)
+                cx0 = max(0, int(x0 * sx - px))
+                cy0 = max(0, int(y0 * sy - py))
+                cx1 = min(fw, int(x1 * sx + px))
+                cy1 = min(fh, int(y1 * sy + py))
+                if cx1 - cx0 > 8 and cy1 - cy0 > 8:
+                    crop = frame[cy0:cy1, cx0:cx1]
+                    origin = (cx0, cy0)
+            ch, cw = crop.shape[:2]
+
+            def remap(detection):
+                """Detection coords are in crop pixels — build a copy in
+                full-frame pixels so the zone filter sees the right space."""
+                box = getattr(detection, "bounding_box", None)
+                if box is None:
+                    return detection
+                return types.SimpleNamespace(
+                    label=getattr(detection, "label", None),
+                    confidence=getattr(detection, "confidence", None),
+                    bounding_box=types.SimpleNamespace(
+                        x1=origin[0] + float(getattr(box, "x1", 0) or 0),
+                        y1=origin[1] + float(getattr(box, "y1", 0) or 0),
+                        x2=origin[0] + float(getattr(box, "x2", 0) or 0),
+                        y2=origin[1] + float(getattr(box, "y2", 0) or 0),
+                    ),
+                )
+
+            detections = self.vehicle_gate.detect(crop)
             raw_labels = [str(getattr(d, "label", "?") or "?") for d in (detections or [])]
             raw_count = len(detections or [])
             if getattr(self.vehicle_gate, "_failed", False):
                 return True, [], raw_count, [], raw_labels
-            height, width = frame.shape[:2]
-            kept = filter_vehicle_detections(detections, polygons, width, height, camera)
+            remapped = [remap(d) for d in (detections or [])]
+            kept = filter_vehicle_detections(remapped, polygons, fw, fh, camera)
             boxes, labels = [], []
             for d in kept:
                 box = getattr(d, "bounding_box", None)
                 if box is None:
                     continue
                 boxes.append((
-                    float(getattr(box, "x1", 0)) / width,
-                    float(getattr(box, "y1", 0)) / height,
-                    float(getattr(box, "x2", 0)) / width,
-                    float(getattr(box, "y2", 0)) / height,
+                    float(getattr(box, "x1", 0)) / fw,
+                    float(getattr(box, "y1", 0)) / fh,
+                    float(getattr(box, "x2", 0)) / fw,
+                    float(getattr(box, "y2", 0)) / fh,
                 ))
                 labels.append(
                     f"{getattr(d, 'label', '?')} {float(getattr(d, 'confidence', 0) or 0):.2f}")
@@ -393,7 +415,7 @@ class ContinuousWatcher:
                 logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
                 pending_event_id = None
                 confirm_attempts = 0
-            recent_frames.append(_confirmation_frame(frame))
+            recent_frames.append((_confirmation_frame(frame), gate.motion_bbox()))
 
             if not (gate.can_trigger() and pending_event_id):
                 # the expensive vehicle detector only runs once sustained
@@ -413,8 +435,8 @@ class ContinuousWatcher:
             raw_seen = 0
             raw_labels = []
             labels_now = []
-            for recent in recent_frames:
-                found, boxes, raw, labels, rlabels = _vehicle_boxes_in_zones(recent)
+            for recent, bbox_small in recent_frames:
+                found, boxes, raw, labels, rlabels = _vehicle_boxes_in_zones(recent, bbox_small)
                 raw_seen += raw
                 raw_labels.extend(rlabels)
                 if found:
@@ -441,12 +463,7 @@ class ContinuousWatcher:
                 moving_px = 600
 
             confirmed = hits >= self.confirm_hits
-            # night/day equalizer: when the vehicle detector can't see anything
-            # (IR footage), strong motion counts as the confirmation instead —
-            # but only SUSTAINED strong motion: a one-frame exposure jump or
-            # decode glitch must never confirm an episode by itself
-            motion_confirmed = not confirmed and hits == 0 and gate.sustained_magnitude() >= moving_px
-            if not confirmed and not motion_confirmed:
+            if not confirmed:
                 # visible at INFO so every failed confirmation is explainable
                 try:
                     thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
@@ -486,9 +503,7 @@ class ContinuousWatcher:
             confirm_span = now - first_motion_time if first_motion_time else 0.0
             if boxes_now:
                 parked_box = boxes_now[0]
-            how = (f"motion {gate.sustained_magnitude()}px sustained (vehicle detector saw nothing)"
-                   if motion_confirmed else
-                   f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
+            how = (f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
                    f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}, "
                    f"{labels_now[0] if labels_now else '—'}, "
                    f"sustained {gate.sustained_magnitude()}px")

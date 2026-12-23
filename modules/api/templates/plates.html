@@ -1242,15 +1242,6 @@
                         @click="$dispatch('settings-save-restart')"
                         x-text="$store.ui.savingConfig ? 'Saving...' : 'Save'"></button>
             </template>
-            <template x-if="$store.ui.tab === 'test'">
-                <div style="display:flex; gap:8px; align-items:center;">
-                    <button class="btn btn-ghost btn-sm" x-show="$store.ui.processing"
-                            @click="$store.ui.cancelTestVideo()">Stop</button>
-                    <button class="btn btn-success btn-sm" :disabled="$store.ui.processing"
-                            @click="$store.ui.uploadTestVideo()"
-                            x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
-                </div>
-            </template>
             <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
             <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events'" @click="$store.ui.refreshEvents()">Refresh</button>
         </div>
@@ -1451,6 +1442,8 @@
                     <div class="loader-bar" x-show="$store.ui.progressPct !== null">
                         <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
                     </div>
+                    <button class="btn btn-danger btn-sm" style="margin-top:10px;"
+                            @click="$store.ui.cancelTestVideo()">Stop</button>
                 </div>
                 <div class="workspace-top debug-top">
                     <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>
@@ -1615,7 +1608,7 @@
                                 <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template>
                             </select>
                         </label>
-                        <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing" x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
+                        <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
                     </div>
                     <div class="help" style="margin-top:8px;">Settings above apply to the next run. Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
                     <template x-if="$store.ui.processing">
