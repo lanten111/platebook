@@ -212,13 +212,6 @@
                             zones: '', first_zone: '', last_zone: '', polygons: [],
                         });
                     },
-                    addCameraModal: { open: false, name: '', rtsp_url: '' },
-                    openAddCamera() {
-                        this.addCameraModal = { open: true, name: '', rtsp_url: '' };
-                    },
-                    closeAddCamera() {
-                        this.addCameraModal.open = false;
-                    },
                     async saveCamerasLive() {
                         const cameras = JSON.parse(JSON.stringify(this.cfg.cameras));
                         cameras.forEach(c => {
@@ -251,7 +244,7 @@
                         });
                         const ok = await this.saveCamerasLive();
                         if (ok) {
-                            this.addCameraModal.open = false;
+                            Alpine.store('ui').closeAddCamera();
                             Alpine.store('ui').notify('Setting updated');
                         } else {
                             this.cfg.cameras.shift();  // revert on failure
