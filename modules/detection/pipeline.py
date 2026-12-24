@@ -207,6 +207,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     t_read = t_resize = t_predict = t_record_resize = 0.0
     resized_frames = 0
     t_first_read = None  # wall time of the first decoded frame
+    t_first_record = None  # wall time when the clip recorder started writing
 
     def _detection_frame(source):
         """Downscale to the detection resolution, but only for frames that need it."""
@@ -323,6 +324,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                                      color=(0, 255, 255), draw_background=True)
 
             if frame_count > rec_skip:
+                if t_first_record is None:
+                    t_first_record = time.time()
                 _ensure_recorder()
             if recording and frame_count > rec_skip:
                 source = detect_frame if detect_frame is not None else frame
@@ -458,13 +461,16 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             update_event(config, event_id, event_processing=2, finished_at=datetime.now(), plate_found=plate_found)
 
         # RTSP sources often misreport CAP_PROP_FPS (the recorded clip's
-        # duration then lies); measure the real rate from the read span
+        # duration then lies); measure the real rate from the RECORDED span —
+        # frame_count includes the rec_skip frames the recorder never wrote,
+        # which would inflate the rate and time-compress the replay
         real_fps = app_fps
         try:
-            if t_first_read and frame_count > rec_skip:
-                elapsed = time.time() - t_first_read
+            rec_frames = max(0, frame_count - rec_skip)
+            if t_first_record and rec_frames:
+                elapsed = time.time() - t_first_record
                 if elapsed > 0.5:
-                    real_fps = frame_count / elapsed
+                    real_fps = rec_frames / elapsed
         except Exception:
             pass
 
