@@ -37,6 +37,7 @@ CONFIRM_FRAMES = 3       # inspect the last few frames, not just the triggering 
 CONFIRM_MIN_HITS = 2     # at least two of them must contain a vehicle
 CONFIRM_RETRY_SEC = 0.5  # don't re-run the detector on every frame while waiting
 CONFIRM_MAX_ATTEMPTS = 12  # a pending older than this is stale — ambient motion keeps it alive, the minted trigger is long gone
+CONFIRM_MAX_AGE_SEC = 60  # pendings also expire by age: confirm attempts stop when motion quiets, but the pending must not outlive its trigger by minutes/hours
 CAMERA_RECHECK_SEC = 5  # how often a standing-by watcher re-checks a disabled camera
 
 
@@ -70,6 +71,8 @@ class ContinuousWatcher:
         self.sessions = {}  # camera name -> sliding event session
         self._retrigger_until = {}  # camera name -> monotonic time new episodes are blocked until
         self._watched = set()  # camera names that already have a watcher thread
+        self._thread_progress = {}  # camera name -> last monotonic time the loop advanced
+        self._stall_reported = {}  # camera name -> monotonic time of the last stall warning
         self.vehicle_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
@@ -128,6 +131,8 @@ class ContinuousWatcher:
         # cameras added while running (Settings UI) get a thread within seconds
         threading.Thread(target=self._supervise_cameras, daemon=True,
                          name="camera-supervisor").start()
+        threading.Thread(target=self._watch_stalls, daemon=True,
+                         name="watcher-watchdog").start()
 
     def stop(self):
         logger.info(_banner("continuous detection stopped"))
@@ -236,6 +241,36 @@ class ContinuousWatcher:
                     self._threads.append(thread)
                     logger.info(_banner(f"[{cam.name}] camera added — detection starting"))
             self._stop.wait(CAMERA_RECHECK_SEC)
+
+    def _watch_stalls(self):
+        """Watchdog: when a watcher thread stops advancing, log it WITH its
+        current stack — a silent freeze used to eat whole log windows (the
+        29-minute hole during the 18:01 car) and nobody could tell where it
+        blocked."""
+        import sys
+        import traceback
+        while not self._stop.is_set():
+            self._stop.wait(30)
+            if self._stop.is_set():
+                return
+            now = time.monotonic()
+            frames_map = sys._current_frames()
+            for name, last in list(self._thread_progress.items()):
+                if now - last < 60:
+                    self._stall_reported.pop(name, None)
+                    continue
+                if now - self._stall_reported.get(name, 0) < 300:
+                    continue  # already warning — re-report every 5 minutes
+                self._stall_reported[name] = now
+                stuck = None
+                for thread in threading.enumerate():
+                    if thread.name == f"watch-{name}":
+                        stuck = frames_map.get(thread.ident)
+                stack = "".join(traceback.format_stack(stuck)[-8:]) if stuck else "(thread not found)"
+                logger.error(
+                    f"[{name}] WATCHDOG: watcher thread has not advanced for "
+                    f"{now - last:.0f}s — current stack:\n{stack}"
+                )
 
     def _watch_camera(self, camera):
         """Resilient outer loop: open the stream, run the read loop, and
@@ -405,17 +440,27 @@ class ContinuousWatcher:
                 )
             was_in_motion = in_motion
             if in_motion and first_motion_time is None:
-                # mint the pending episode only when the motion is strong
-                # AND sustained: sensor noise, an IR exposure jump or a
-                # decode glitch spikes for a single frame and never
-                # sustains; a driving car stays strong for many frames
-                if gate.sustained_magnitude() < moving_px:
+                # mint the pending episode when the motion is strong AND
+                # recent: a majority of the last frames must be above the
+                # moving bar. A single-frame flicker / IR exposure jump never
+                # mints; a fast car seen on 2 of the last 3 frames does — the
+                # all-3-frames rule missed cars on a CPU-starved capture loop.
+                if not gate.motion_recently_strong(moving_px):
                     continue
                 first_motion_time = now
                 # the episode id is minted at first motion so every log line in
                 # the trigger chain is tagged with it
                 pending_event_id = f"{camera.name}-{int(time.time() * 1000)}"
                 logger.info(f"[{pending_event_id}] motion detected ({gate.moving_magnitude()}px) — waiting for vehicle confirmation")
+
+            # a pending trigger expires by AGE, not just by failed attempts:
+            # confirm attempts stop when the motion goes quiet but the pending
+            # would otherwise sit stale for hours and fire on unrelated motion
+            if pending_event_id and first_motion_time and now - first_motion_time > CONFIRM_MAX_AGE_SEC:
+                pending_event_id = None
+                first_motion_time = None
+                confirm_attempts = 0
+                logger.info(f"[{camera.name}] pending trigger expired ({CONFIRM_MAX_AGE_SEC}s old) — dropped")
 
             session = self.sessions.get(camera.name)
             if session:
@@ -436,6 +481,7 @@ class ContinuousWatcher:
                 pending_event_id = None
                 confirm_attempts = 0
             recent_frames.append((_confirmation_frame(frame), gate.motion_bbox()))
+            self._thread_progress[camera.name] = time.monotonic()
 
             if not (gate.can_trigger() and pending_event_id):
                 # the expensive vehicle detector only runs once sustained

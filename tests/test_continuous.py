@@ -54,6 +54,9 @@ class FakeGate:
     def motion_bbox(self):
         return None  # tests run the full-frame confirm path (no crops)
 
+    def motion_recently_strong(self, bar, needed=2):
+        return self.moving_value >= bar
+
     def reset(self):
         self.trigger_count = 0
         self.continue_count = 0

@@ -51,6 +51,22 @@ def test_motion_gate_session_window_outlives_motion_window():
         assert gate.should_continue() is False
 
 
+def test_motion_recently_strong_majority_check():
+    """The mint gate: a majority of recent frames above the bar — single-frame
+    spikes fail, cars seen on 2 of 3 frames pass (the strict all-3 rule missed
+    cars on a CPU-starved capture loop)."""
+    gate = MotionGate(threshold=50)
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([5000, 10, 10])
+    assert not gate.motion_recently_strong(150)  # lone spike
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([5000, 300, 10])
+    assert gate.motion_recently_strong(150)      # car on 2 frames
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([200, 300, 400])
+    assert gate.motion_recently_strong(150)      # fully sustained
+
+
 def test_vehicle_gate_classes_and_confidence():
     from types import SimpleNamespace
     from unittest.mock import Mock

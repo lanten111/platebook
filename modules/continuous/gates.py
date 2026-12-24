@@ -77,6 +77,16 @@ class MotionGate:
         many consecutive frames."""
         return min(self._recent_magnitude) if self._recent_magnitude else 0
 
+    def motion_recently_strong(self, bar, needed=2):
+        """True when at least `needed` of the recent frames were above `bar`.
+
+        The strict all-3-frames sustained check assumes the capture loop is
+        fast enough to see a car on several consecutive frames — but when
+        the loop is CPU-starved (multiple cameras), a fast car may exist in
+        only 1-2 captured frames and would never mint. Requiring a majority
+        of the recent frames still rejects single-frame flicker."""
+        return sum(1 for m in self._recent_magnitude if m >= bar) >= needed
+
     @property
     def last_motion(self):
         """Monotonic timestamp of the last detected motion."""
