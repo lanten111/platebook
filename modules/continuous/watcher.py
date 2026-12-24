@@ -36,6 +36,7 @@ logger = setup_logger(__name__)
 CONFIRM_FRAMES = 3       # inspect the last few frames, not just the triggering one
 CONFIRM_MIN_HITS = 2     # at least two of them must contain a vehicle
 CONFIRM_RETRY_SEC = 0.5  # don't re-run the detector on every frame while waiting
+CONFIRM_MAX_ATTEMPTS = 12  # a pending older than this is stale — ambient motion keeps it alive, the minted trigger is long gone
 CAMERA_RECHECK_SEC = 5  # how often a standing-by watcher re-checks a disabled camera
 
 
@@ -74,10 +75,10 @@ class ContinuousWatcher:
             objects=getattr(config, "objects", None),
             conf_thresh=getattr(config, "continuous_vehicle_confidence", 0.5),
         )
-        # one detector hit confirms (fixed: vehicle confidence + zone polygons
-        # already guard false episodes; this used to be configurable but
-        # nobody needed more than 1)
-        self.confirm_hits = 1
+        # two detector hits in the buffered frames confirm an episode (fixed):
+        # one marginal detection — a corner sliver, a single-frame flash — can
+        # no longer start an event; real cars are detected on most attempts
+        self.confirm_hits = 2
         # warm the vehicle detector at startup so the first episode doesn't
         # pay the ~2.7s onnxruntime model load
         if not self.vehicle_gate._failed:
@@ -357,7 +358,12 @@ class ContinuousWatcher:
                 )
 
             detections = self.vehicle_gate.detect(crop)
-            raw_labels = [str(getattr(d, "label", "?") or "?") for d in (detections or [])]
+            raw_labels = [
+                f"{str(getattr(d, 'label', '?') or '?')}@"
+                f"({(origin[0] + float(getattr(getattr(d, 'bounding_box', None), 'x1', 0) or 0) + float(getattr(getattr(d, 'bounding_box', None), 'x2', 0) or 0)) / 2 / fw:.2f},"
+                f"{(origin[1] + float(getattr(getattr(d, 'bounding_box', None), 'y1', 0) or 0) + float(getattr(getattr(d, 'bounding_box', None), 'y2', 0) or 0)) / 2 / fh:.2f})"
+                for d in (detections or [])
+            ]
             raw_count = len(detections or [])
             if getattr(self.vehicle_gate, "_failed", False):
                 return True, [], raw_count, [], raw_labels
@@ -485,7 +491,19 @@ class ContinuousWatcher:
                     thresh = "?"
                 if not boxes_now and raw_seen == 0:
                     parked_box = None  # the zone is clear — any next car is a new visit
-                if moving < moving_px:
+                if confirm_attempts >= CONFIRM_MAX_ATTEMPTS:
+                    # stale pending: the motion that minted it is long gone and
+                    # ambient motion (wind, rain) keeps the gate armed — a
+                    # marginal detection 80s later must not confirm it
+                    pending_age = now - first_motion_time if first_motion_time else 0
+                    pending_event_id = None
+                    first_motion_time = None
+                    confirm_attempts = 0
+                    logger.info(
+                        f"[{camera.name}] confirm gave up after {CONFIRM_MAX_ATTEMPTS} attempts "
+                        f"({pending_age:.0f}s) — trigger dropped"
+                    )
+                elif moving < moving_px:
                     # the scene went static while a trigger was pending: the
                     # "motion" was noise — cancel the pending trigger
                     pending_event_id = None
