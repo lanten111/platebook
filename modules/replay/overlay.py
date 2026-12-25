@@ -76,6 +76,7 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
                 logger.warning(f"[{event_id}] overlay replay writer failed")
                 capture.release()
                 return
+        clip_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
 
         app_frames = sorted(int(k) for k in overlay_track.keys())
         car_frames = sorted(int(k) for k in (car_track or {}).keys())
@@ -112,7 +113,7 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
         finally:
             capture.release()
             writer.release()
-        logger.info(f"[{event_id}] overlay replay written: {out_path} ({frame_idx} frames)")
+        logger.info(f"[{event_id}] overlay replay written: {out_path} ({frame_idx} frames; clip had {clip_frames})")
     except Exception as e:
         logger.error(f"[{event_id}] overlay replay failed: {e}")
 
