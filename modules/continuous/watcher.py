@@ -29,7 +29,7 @@ from modules.detection.pipeline import (
     polygon_zone_sequence,
     process_stream,
 )
-from platebook.zones import filter_vehicle_detections
+from platebook.zones import filter_vehicle_detections, iou
 
 logger = setup_logger(__name__)
 
@@ -333,6 +333,8 @@ class ContinuousWatcher:
 
         polygons = getattr(camera, "polygons", None) or []
         crop_dims = ["—"]  # last detection crop size, set by the closure
+        last_box = None    # the confirmed/candidate vehicle box, for the same-car dedup
+        dedup_logged = False
 
         def _vehicle_boxes_in_zones(frame, bbox_small=None):
             """Confirm a vehicle is present (inside the zone polygons) and
@@ -464,7 +466,24 @@ class ContinuousWatcher:
             attempt_ms = (time.perf_counter() - attempt_start) * 1000
 
             if found:
+                if consec_hits == 0 and last_box is not None:
+                    # a NEW candidate: when it is the same vehicle as the last
+                    # episode (a car parked in view, slow street traffic), it
+                    # must not start another one. The box clears when a pass
+                    # sees the spot empty, so a car that leaves and returns
+                    # starts fresh.
+                    overlap = max((iou(b, last_box) for b in boxes), default=0.0)
+                    if overlap > 0.5:
+                        last_box = boxes[0]
+                        if not dedup_logged:
+                            logger.info(
+                                f"[{camera.name}] same vehicle as the recent episode "
+                                f"(IoU {overlap:.2f}) — no new episode")
+                            dedup_logged = True
+                        continue
                 consec_hits += 1
+                if boxes:
+                    last_box = boxes[0]
             else:
                 if consec_hits:
                     logger.info(
@@ -472,6 +491,8 @@ class ContinuousWatcher:
                         f"on the next pass ({raw_count} raw detections"
                         f"{': ' + ', '.join(raw_labels) if raw_labels else ''})")
                 consec_hits = 0
+                if raw_count == 0:
+                    last_box = None  # the spot is seen empty — any next car is a new visit
                 continue
 
             if consec_hits < 2:
