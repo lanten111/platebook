@@ -13,6 +13,7 @@ from collections import deque
 from datetime import datetime
 
 import cv2
+import os
 import numpy as np
 
 from platebook.video.helpers import initialize_video
@@ -177,8 +178,23 @@ class ContinuousWatcher:
             return
         try:
             from modules.replay.overlay import burn_overlay_replay_local
+            # the replay must play in real time: neither the source's fps
+            # metadata nor the loop's own rate estimate is trustworthy (both
+            # drift) — measure the rate from the ACTUAL clip: its frame count
+            # over the event's wall duration
+            real_rate = stats.get("real_fps") or 20.0
+            try:
+                clip_path = os.path.join(self.config.clips_path, f"{event_id}.mp4")
+                cap = cv2.VideoCapture(clip_path)
+                clip_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                cap.release()
+                wall = time.monotonic() - session.get("started_at", time.monotonic())
+                if clip_frames and wall > 1:
+                    real_rate = clip_frames / wall
+            except Exception:
+                pass
             args = (self.config, event_id, replay_track,
-                    stats.get("real_fps") or 20.0,
+                    real_rate,
                     stats.get("proc_res") or (960, 540))
             # the clip's first recorded frame is variable (the artifact skip is
             # time-bounded) — map the overlay track onto where the clip starts
