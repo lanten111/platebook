@@ -343,9 +343,6 @@
                             <label class="label">Motion Threshold <span class="req-restart" title="Requires restart" x-show="changed('continuous_motion_threshold')">*</span></label>
                             <input type="number" x-model.number="cfg.continuous_motion_threshold" class="input">
                         </div>
-                        <div title="How many pixels of the 160x90 motion view must change to count as a moving vehicle — a driving car spikes past this, a parked car and sensor noise stay below it. At night, when the vehicle detector can't see (IR), strong motion above this bar confirms the episode instead.">
-                            <label class="label">Moving pixels <span class="req-restart" title="Requires restart" x-show="changed('continuous_moving_px')">*</span></label>
-                            <input type="number" min="0" x-model.number="cfg.continuous_moving_px" class="input">
                         </div>
                         <div title="Minimum vehicle-detector confidence to confirm motion was a car. Lower it if cars drive by unconfirmed (e.g. at night).">
                             <label class="label">Vehicle confidence <span class="req-restart" title="Requires restart" x-show="changed('continuous_vehicle_confidence')">*</span></label>

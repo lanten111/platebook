@@ -737,7 +737,6 @@ def test_continuous_mode_config_round_trip():
         "continuous_motion_threshold": 750,
         "continuous_vehicle_model": "rf-detr-small-512-coco",
         "continuous_event_window_sec": 45,
-        "continuous_moving_px": 800,
         "continuous_retrigger_sec": 90,
         "continuous_vehicle_confidence": 0.6,
         "log_max_mb": 25,

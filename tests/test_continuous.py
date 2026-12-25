@@ -126,6 +126,7 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
                 bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
         ]
         watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
         watcher.mqtt_client = mqtt_client
         watcher._watch_camera(config.cameras[0])
 
@@ -153,6 +154,7 @@ def test_watcher_skips_episode_when_motion_is_not_a_vehicle():
          patch.object(FakeGate, "moving_value", 100):  # weak motion: below the moving-px bar
         vehicle_cls.return_value.vehicle_detected.return_value = False
         watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
 
         # stop after a couple of idle frames
         def fake_read():
@@ -172,6 +174,7 @@ def test_start_starts_all_enabled_cameras_and_connects_publisher():
         Camera(name=f"c{i}", rtsp_url=f"rtsp://cam/{i}", enabled=True) for i in range(3)
     ]
     watcher = ContinuousWatcher(config)
+    watcher.detect_interval = 0.0  # instant cadence for tests
 
     started = []
 
@@ -196,6 +199,7 @@ def test_start_skips_mqtt_connector_for_webhook_destination():
     config.destination_type = "webhook"
     config.cameras = [Camera(name="c0", rtsp_url="rtsp://cam/0", enabled=True)]
     watcher = ContinuousWatcher(config)
+    watcher.detect_interval = 0.0  # instant cadence for tests
 
     started = []
 
@@ -273,6 +277,7 @@ def test_disabled_camera_stands_down_after_current_episode():
                 bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
         ]
         w = ContinuousWatcher(config)
+        w.detect_interval = 0.0  # instant cadence for tests
 
         def fake_wait(sec):
             if len(waits) >= 3:
@@ -346,6 +351,7 @@ def test_motion_crop_confirm_and_coordinate_remap():
         vehicle_cls.return_value.detect.side_effect = fake_detect
         vehicle_cls.return_value._failed = False  # exercise the real confirm path
         watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
         watcher_holder["watcher"] = watcher
         watcher._watch_camera(config.cameras[0])
 
@@ -397,6 +403,7 @@ def test_hard_stop_finalizes_event_and_blocks_retrigger():
                 bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
         ]
         watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
         watcher_holder["watcher"] = watcher
         watcher._watch_camera(config.cameras[0])
 
@@ -437,6 +444,7 @@ def test_finalized_session_does_not_log_or_evaluate_every_frame():
          patch("modules.continuous.watcher.logger.debug") as mock_debug:
         vehicle_cls.return_value.vehicle_detected.return_value = True
         watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
         watcher_holder["watcher"] = watcher
         watcher._watch_camera(config.cameras[0])
 
@@ -480,6 +488,7 @@ def test_finalized_session_is_replaced_by_a_fresh_event():
                 bounding_box=_NS(x1=1, y1=2, x2=3, y2=4)),
         ]
         watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
         watcher_holder["watcher"] = watcher
         watcher.sessions["c1"] = {
             "event_id": "old-event", "started_at": 0.0,

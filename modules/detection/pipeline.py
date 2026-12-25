@@ -116,7 +116,8 @@ def _car_boxes(detections, source_resolution, processing_resolution):
 def _process_stream(config: Config, event_id,  current_camera, camera_name, detected_at, detection_start_time, mqtt_client, stats=None,
                    capture=None, episode_controller=None, initial_frame=None,
                    finalize_event=True, replay_track=None, car_track=None,
-                   car_detections=None, debug_mode=None, vehicle_gate=None, entered_zones=None):
+                   car_detections=None, debug_mode=None, vehicle_gate=None, entered_zones=None,
+                   prime_frames=None):
     """Run one plate-detection episode.
 
     ``capture`` reuses a caller-owned VideoCapture (continuous mode); otherwise
@@ -132,8 +133,11 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     ``debug_mode='car'`` runs the vehicle detector on prediction frames and
     adds its boxes to the car overlay track. ``vehicle_gate`` lets continuous
     mode hand in its already-loaded detector instead of loading a second copy
-    of the same model.
+    of the same model. ``prime_frames`` are pre-trigger frames (the approach
+    the watcher held) — they are ALPR'd and recorded before the live loop so
+    plates visible during the approach are still read.
     """
+    prime_frames = list(prime_frames or [])
     append_timings("event_setup", time.time() - detection_start_time)
 
     direction = _resolve_direction(current_camera, entered_zones)
@@ -240,6 +244,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
         frame_process_time = time.time()
         pending_frame = initial_frame
+        priming = False
         # the Event Window is a hard stop for controller-driven episodes: the
         # episode ends when the window expires, even mid-activity
         while (episode_controller.should_continue() if episode_controller
@@ -257,7 +262,14 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 event = get_event(config, event_id)
                 vehicle_in_detection_zone = event.vehicle_in_detection_zone
 
-            if pending_frame is not None:
+            priming = False
+            if prime_frames:
+                # the pre-trigger approach frames come first, chronologically
+                priming = True
+                frame = prime_frames.pop(0)
+                if t_first_read is None:
+                    t_first_read = time.time()
+            elif pending_frame is not None:
                 frame = pending_frame
                 pending_frame = None
             else:
@@ -328,6 +340,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
             rec_go = (
                 frame_count > rec_skip
+                or priming
                 or (t_first_read is not None
                     and time.time() - t_first_read > rec_skip_deadline)
             )
@@ -561,7 +574,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         "days_to_keep_media": getattr(config, "days_to_keep_media", None),
                         "log_timings": getattr(config, "log_timings", None),
                         "continuous_motion_threshold": getattr(config, "continuous_motion_threshold", None),
-                        "continuous_moving_px": getattr(config, "continuous_moving_px", None),
                         "continuous_event_window_sec": getattr(config, "continuous_event_window_sec", None),
                         "continuous_retrigger_sec": getattr(config, "continuous_retrigger_sec", None),
                     },

@@ -64,14 +64,13 @@
                               'detection_timeout_in_sec', 'schedular_interval_in_minutes', 'frame_skip',
                               'continuous_motion_threshold',
                               'continuous_event_window_sec', 'continuous_retrigger_sec',
-                              'continuous_moving_px',
                               'mqtt_destination_port', 'guest_plate_expiry_hours',
                               'log_max_mb', 'log_backups'],
                     // settings that only take effect on an app restart — Save
                     // restarts automatically ONLY when one of these changed
                     RESTART_KEYS: ['detection_mode', 'detection_timeout_in_sec', 'frame_skip', 'detection_resize_factor',
                         'continuous_vehicle_model', 'continuous_vehicle_confidence', 'continuous_motion_threshold',
-                        'continuous_moving_px', 'continuous_event_window_sec', 'objects',
+                        'continuous_event_window_sec', 'objects',
                         'mqtt_server', 'mqtt_port', 'mqtt_username', 'mqtt_password', 'frigate_url', 'frigate_host',
                         'frigate_port', 'frigate_mqtt_topic', 'discovery_topic', 'frigate_auth_enabled',
                         'mqtt_auth_enabled', 'frigate_username', 'frigate_password',
@@ -1320,7 +1319,6 @@
                                     <div><span class="muted">Fuzzy match</span><b x-text="cfg.fuzzy_match ?? '—'"></b></div>
                                     <div><span class="muted">Timeout</span><b x-text="cfg.detection_timeout_in_sec ?? '—'"></b></div>
                                     <div><span class="muted">Mode</span><b x-text="cfg.detection_mode ?? '—'"></b></div>
-                                    <div><span class="muted">Moving pixels</span><b x-text="cfg.continuous_moving_px ?? '—'"></b></div>
                                     <div><span class="muted">Event window</span><b x-text="cfg.continuous_event_window_sec ?? '—'"></b></div>
                                 </div>
                             </div>
@@ -1517,7 +1515,6 @@
                                                 <div><span class="muted">Fuzzy match</span><b x-text="$store.ui.testResult.settings?.fuzzy_match ?? '—'"></b></div>
                                                 <div><span class="muted">Timeout</span><b x-text="$store.ui.testResult.settings?.detection_timeout_in_sec ?? '—'"></b></div>
                                                 <div><span class="muted">Mode</span><b x-text="$store.ui.testResult.settings?.detection_mode ?? '—'"></b></div>
-                                                <div><span class="muted">Moving pixels</span><b x-text="$store.ui.testResult.settings?.continuous_moving_px ?? '—'"></b></div>
                                                 <div><span class="muted">Event window</span><b x-text="$store.ui.testResult.settings?.continuous_event_window_sec ?? '—'"></b></div>
                                             </div>
                                         </div>

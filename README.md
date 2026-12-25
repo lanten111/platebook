@@ -213,7 +213,6 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | Setting | Default | Description |
 | --- | ---: | --- |
 | `continuous_motion_threshold` | `150` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
-| `continuous_moving_px` | `600` | Changed pixels that count as a *moving* vehicle — a driving car spikes past this, a parked car and sensor noise stay below it. Also the night fallback: when the vehicle detector can't see (IR), strong motion above this bar confirms the episode. |
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
 | `continuous_event_window_sec` | `30` | Hard stop: an episode runs at most this long from its start, even if the car is still in view. The next trigger starts a new event. |

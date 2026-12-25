@@ -82,7 +82,6 @@ class Config:
     continuous_vehicle_model: str = "rf-detr-nano-384-coco"
     continuous_vehicle_confidence: float = 0.5
     continuous_retrigger_sec: int = 60
-    continuous_moving_px: int = 600
     events_table_name: str = None
     plate_events_table_name: str = None
     plates_table_name: Optional[str] = None
@@ -132,7 +131,6 @@ DEFAULT_CONFIG = {
         "continuous_event_window_sec": 30,
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
         "continuous_retrigger_sec": 60,
-        "continuous_moving_px": 600,
         "continuous_vehicle_confidence": 0.5,
         "db_path": "platebook.db",
         "log_file_path": "plate_recogniser.log",
@@ -379,7 +377,6 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         continuous_event_window_sec=int(data.get("plate_recogniser", {}).get("continuous_event_window_sec", 30)),
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
         continuous_retrigger_sec=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_retrigger_sec", 60) or 0))),
-        continuous_moving_px=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_moving_px", 600) or 0))),
         continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
         date_format=date_format,
         default_objects=default_objects,
@@ -490,7 +487,6 @@ def config_to_dict(config: Config) -> dict:
             "continuous_event_window_sec": config.continuous_event_window_sec,
             "continuous_vehicle_model": config.continuous_vehicle_model,
             "continuous_retrigger_sec": config.continuous_retrigger_sec,
-            "continuous_moving_px": config.continuous_moving_px,
             "continuous_vehicle_confidence": config.continuous_vehicle_confidence,
             "events_table_name": config.events_table_name,
             "plate_events_table_name": config.plate_events_table_name,
@@ -553,7 +549,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "schedular_interval_in_minutes", "detection_resize_factor",
         "detection_mode", "continuous_motion_threshold",
         "continuous_event_window_sec", "continuous_vehicle_model",
-        "continuous_vehicle_confidence", "continuous_moving_px",
+        "continuous_vehicle_confidence",
         "continuous_retrigger_sec",
         "frame_skip", "events_table_name", "plate_events_table_name",
         "plates_table_name", "guest_plate_expiry_hours",
@@ -593,7 +589,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "schedular_interval_in_minutes", "detection_resize_factor",
             "detection_mode", "continuous_motion_threshold",
             "continuous_event_window_sec", "continuous_vehicle_model",
-            "continuous_vehicle_confidence", "continuous_moving_px",
+            "continuous_vehicle_confidence",
             "continuous_retrigger_sec",
             "frame_skip",
             "events_table_name", "plate_events_table_name",

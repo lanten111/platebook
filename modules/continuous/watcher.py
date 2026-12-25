@@ -29,15 +29,10 @@ from modules.detection.pipeline import (
     polygon_zone_sequence,
     process_stream,
 )
-from platebook.zones import filter_vehicle_detections, iou
+from platebook.zones import filter_vehicle_detections
 
 logger = setup_logger(__name__)
 
-CONFIRM_FRAMES = 3       # inspect the last few frames, not just the triggering one
-CONFIRM_MIN_HITS = 2     # at least two of them must contain a vehicle
-CONFIRM_RETRY_SEC = 0.5  # don't re-run the detector on every frame while waiting
-CONFIRM_MAX_ATTEMPTS = 12  # a pending older than this is stale — ambient motion keeps it alive, the minted trigger is long gone
-CONFIRM_MAX_AGE_SEC = 60  # pendings also expire by age: confirm attempts stop when motion quiets, but the pending must not outlive its trigger by minutes/hours
 CAMERA_RECHECK_SEC = 5  # how often a standing-by watcher re-checks a disabled camera
 
 
@@ -47,6 +42,8 @@ def _banner(text):
     return f"{dashes} {text} {dashes}"
 CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
+PREROLL_FRAMES = 15      # pre-trigger frames primed into the episode (approach ALPR + clip)
+DETECT_INTERVAL_SEC = 1.0  # Frigate-style cadence: one vehicle-model pass per second during motion
 
 
 def _confirmation_frame(frame):
@@ -78,10 +75,9 @@ class ContinuousWatcher:
             objects=getattr(config, "objects", None),
             conf_thresh=getattr(config, "continuous_vehicle_confidence", 0.5),
         )
-        # two detector hits in the buffered frames confirm an episode (fixed):
-        # one marginal detection — a corner sliver, a single-frame flash — can
-        # no longer start an event; real cars are detected on most attempts
-        self.confirm_hits = 2
+        # the vehicle model runs at a fixed cadence while motion is fresh
+        # (Frigate-style); tests set this to 0 for an instant cadence
+        self.detect_interval = DETECT_INTERVAL_SEC
         # warm the vehicle detector at startup so the first episode doesn't
         # pay the ~2.7s onnxruntime model load
         if not self.vehicle_gate._failed:
@@ -96,12 +92,12 @@ class ContinuousWatcher:
         cfg = self.config
         logger.info(
             "[continuous] tuning: motion_threshold=%s, vehicle_conf=%s, "
-            "moving_px=%s, event_window=%s, retrigger_sec=%s",
-            getattr(cfg, "continuous_motion_threshold", 150),
+            "event_window=%s, retrigger_sec=%s, detect_interval=%ss",
+            getattr(cfg, "continuous_motion_threshold", 100),
             getattr(cfg, "continuous_vehicle_confidence", 0.5),
-            getattr(cfg, "continuous_moving_px", 600),
             getattr(cfg, "continuous_event_window_sec", 30),
             getattr(cfg, "continuous_retrigger_sec", 60),
+            self.detect_interval,
         )
         cameras = [
             cam for cam in (self.config.cameras or [])
@@ -279,14 +275,9 @@ class ContinuousWatcher:
     def _watch_camera(self, camera):
         """Resilient outer loop: open the stream, run the read loop, and
         recover from crashes instead of letting the thread die silently."""
-        try:
-            strong_px = int(float(getattr(self.config, "continuous_moving_px", 600) or 600))
-        except (TypeError, ValueError):
-            strong_px = None
         gate = MotionGate(
-            threshold=getattr(self.config, "continuous_motion_threshold", 150),
+            threshold=getattr(self.config, "continuous_motion_threshold", 100),
             session_window_sec=getattr(self.config, "continuous_event_window_sec", 30),
-            strong_px=strong_px,
         )
         session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
         detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
@@ -329,21 +320,19 @@ class ContinuousWatcher:
                 gate.reset()
 
     def _read_camera(self, camera, gate, session_window, detection_timeout, capture):
-        """Inner loop for one connected stream; returns when the stream ends."""
-        recent_frames = deque(maxlen=CONFIRM_FRAMES)
-        last_confirm_attempt = 0.0
-        first_motion_time = None
-        confirm_attempts = 0
-        pending_event_id = None
+        """Inner loop for one connected stream; returns when the stream ends.
+
+        Frigate-style chain: the cheap motion gate runs on every frame and the
+        vehicle model only exists while motion is fresh (one pass per detect
+        interval). Two consecutive in-zone detections start the episode — the
+        pre-trigger frames ride along so the ALPR reads the approach."""
+        preroll = deque(maxlen=PREROLL_FRAMES)
+        last_detect = 0.0
+        consec_hits = 0
         was_in_motion = False
 
-        try:
-            moving_px = max(0, int(float(getattr(self.config, "continuous_moving_px", 600) or 0)))
-        except (TypeError, ValueError):
-            moving_px = 600
-
         polygons = getattr(camera, "polygons", None) or []
-        crop_dims = ["—"]  # last confirm-attempt crop size, set by the closure
+        crop_dims = ["—"]  # last detection crop size, set by the closure
 
         def _vehicle_boxes_in_zones(frame, bbox_small=None):
             """Confirm a vehicle is present (inside the zone polygons) and
@@ -424,7 +413,6 @@ class ContinuousWatcher:
             return bool(boxes), boxes, raw_count, labels, raw_labels
 
         session = None
-        parked_box = None  # a car that was already identified and may still be parked
         while not self._stop.is_set():
             ret, frame = capture.read()
             if not ret:
@@ -437,34 +425,16 @@ class ContinuousWatcher:
             in_motion = gate.motion_detected
             if in_motion and not was_in_motion:
                 # one line per motion episode: the observed magnitude and the
-                # bars it is judged against (for threshold calibration)
+                # arm bar it is judged against
                 logger.info(
                     f"[{camera.name}] motion {gate.moving_magnitude()}px detected "
-                    f"(arm threshold {getattr(gate, 'threshold', '?')}px, moving bar {moving_px}px)"
+                    f"(threshold {getattr(gate, 'threshold', '?')}px)"
                 )
             was_in_motion = in_motion
-            if in_motion and first_motion_time is None:
-                # mint the pending episode when the motion is strong AND
-                # recent: a majority of the last frames must be above the
-                # moving bar. A single-frame flicker / IR exposure jump never
-                # mints; a fast car seen on 2 of the last 3 frames does — the
-                # all-3-frames rule missed cars on a CPU-starved capture loop.
-                if not gate.motion_recently_strong(moving_px):
-                    continue
-                first_motion_time = now
-                # the episode id is minted at first motion so every log line in
-                # the trigger chain is tagged with it
-                pending_event_id = f"{camera.name}-{int(time.time() * 1000)}"
-                logger.info(f"[{pending_event_id}] motion detected ({gate.moving_magnitude()}px) — waiting for vehicle confirmation")
+            self._thread_progress[camera.name] = now
 
-            # a pending trigger expires by AGE, not just by failed attempts:
-            # confirm attempts stop when the motion goes quiet but the pending
-            # would otherwise sit stale for hours and fire on unrelated motion
-            if pending_event_id and first_motion_time and now - first_motion_time > CONFIRM_MAX_AGE_SEC:
-                pending_event_id = None
-                first_motion_time = None
-                confirm_attempts = 0
-                logger.info(f"[{camera.name}] pending trigger expired ({CONFIRM_MAX_AGE_SEC}s old) — dropped")
+            # keep the last few frames so the episode can ALPR the approach
+            preroll.append((_confirmation_frame(frame), gate.motion_bbox()))
 
             session = self.sessions.get(camera.name)
             if session:
@@ -482,133 +452,52 @@ class ContinuousWatcher:
 
             if gate.rearm():
                 logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
-                pending_event_id = None
-                confirm_attempts = 0
-            recent_frames.append((_confirmation_frame(frame), gate.motion_bbox()))
-            self._thread_progress[camera.name] = time.monotonic()
 
-            if not (gate.can_trigger() and pending_event_id):
-                # the expensive vehicle detector only runs once sustained
-                # motion minted a pending trigger — noise that merely crosses
-                # the arm threshold never reaches it (this is what makes a
-                # low arm threshold affordable)
+            # Frigate-style: the vehicle model exists only while motion is
+            # fresh, at a fixed cadence — zero detector time on a quiet scene
+            if not in_motion or now - last_detect < self.detect_interval:
                 continue
-
-            if (len(recent_frames) < self.confirm_hits
-                    or now - last_confirm_attempt < CONFIRM_RETRY_SEC):
-                continue
-            last_confirm_attempt = now
-            confirm_attempts += 1
+            last_detect = now
             attempt_start = time.perf_counter()
-            hits = 0
-            boxes_now = []
-            raw_seen = 0
-            raw_labels = []
-            labels_now = []
-            for recent, bbox_small in reversed(recent_frames):
-                # newest frame first: the car is most likely still there, so
-                # the 2-hit confirm completes after fewer detector passes
-                found, boxes, raw, labels, rlabels = _vehicle_boxes_in_zones(recent, bbox_small)
-                raw_seen += raw
-                raw_labels.extend(rlabels)
-                if found:
-                    hits += 1
-                    boxes_now.extend(boxes)
-                    labels_now.extend(labels)
-                    if hits >= self.confirm_hits:
-                        # enough confirmation — don't spend detector passes on
-                        # the remaining buffered frames (confirm_hits is fixed
-                        # at 1, so this usually saves 2 of 3 passes)
-                        break
+            found, boxes, raw_count, labels, raw_labels = _vehicle_boxes_in_zones(
+                frame, gate.motion_bbox())
             attempt_ms = (time.perf_counter() - attempt_start) * 1000
-            best = getattr(self.vehicle_gate, "last_best_conf", 0.0) or 0.0
-            tag = pending_event_id or camera.name
-            moving = gate.moving_magnitude()
-            if boxes_now:
-                # a vehicle is present inside the zone polygons right now —
-                # tracked so the parked-car/re-trigger logic can see occupancy
-                gate.last_vehicle_in_zone = now
 
-            try:
-                moving_px = max(0, int(float(getattr(self.config, "continuous_moving_px", 600) or 0)))
-            except (TypeError, ValueError):
-                moving_px = 600
-
-            confirmed = hits >= self.confirm_hits
-            if not confirmed:
-                # visible at INFO so every failed confirmation is explainable
-                try:
-                    thresh = f"{float(self.vehicle_gate.conf_thresh):.2f}"
-                except (TypeError, ValueError):
-                    thresh = "?"
-                if not boxes_now and raw_seen == 0:
-                    parked_box = None  # the zone is clear — any next car is a new visit
-                if confirm_attempts >= CONFIRM_MAX_ATTEMPTS:
-                    # stale pending: the motion that minted it is long gone and
-                    # ambient motion (wind, rain) keeps the gate armed — a
-                    # marginal detection 80s later must not confirm it
-                    pending_age = now - first_motion_time if first_motion_time else 0
-                    pending_event_id = None
-                    first_motion_time = None
-                    confirm_attempts = 0
+            if found:
+                consec_hits += 1
+            else:
+                if consec_hits:
                     logger.info(
-                        f"[{camera.name}] confirm gave up after {CONFIRM_MAX_ATTEMPTS} attempts "
-                        f"({pending_age:.0f}s) — trigger dropped"
-                    )
-                elif moving < moving_px:
-                    # the scene went static while a trigger was pending: the
-                    # "motion" was noise — cancel the pending trigger
-                    pending_event_id = None
-                    first_motion_time = None
-                    confirm_attempts = 0
-                    logger.info(f"[{camera.name}] scene went static ({moving}px < {moving_px}px) — trigger cancelled")
-                else:
-                    logger.info(
-                        f"[{tag}] confirm attempt {confirm_attempts}: no vehicle "
-                        f"({hits}/{self.confirm_hits} in zone, {raw_seen} raw detections"
-                        f"{': ' + ', '.join(raw_labels) if raw_labels else ''}, "
-                        f"moving {moving}px, best confidence {float(best):.2f} < {thresh}, "
-                        f"crop {crop_dims[0]}, took {attempt_ms:.0f} ms)"
-                    )
+                        f"[{camera.name}] vehicle candidate lost — no labeled vehicle "
+                        f"on the next pass ({raw_count} raw detections"
+                        f"{': ' + ', '.join(raw_labels) if raw_labels else ''})")
+                consec_hits = 0
                 continue
 
-            # the same car that just parked in front of the camera must not
-            # spawn another episode; a new position (car left/returned) may
-            if parked_box is not None and boxes_now:
-                overlap = max((iou(b, parked_box) for b in boxes_now), default=0.0)
-                if overlap > 0.5:
-                    logger.info(
-                        f"[{tag}] vehicle box overlaps the parked car (IoU {overlap:.2f}) — no new episode"
-                    )
-                    continue
+            if consec_hits < 2:
+                logger.info(
+                    f"[{camera.name}] vehicle candidate {labels[0] if labels else '—'} "
+                    f"box {tuple(round(v, 2) for v in boxes[0]) if boxes else '—'}, "
+                    f"crop {crop_dims[0]} — waiting for a second confirmation")
+                continue
 
-            # instrument the trigger chain: how long from first motion to a
-            # confirmed vehicle, and how many detector attempts it took
-            confirm_span = now - first_motion_time if first_motion_time else 0.0
-            if boxes_now:
-                parked_box = boxes_now[0]
-            how = (f"{confirm_attempts} confirm attempt(s), last attempt {attempt_ms:.0f} ms, "
-                   f"box {tuple(round(v, 2) for v in boxes_now[0]) if boxes_now else '—'}, "
-                   f"{labels_now[0] if labels_now else '—'}, "
-                   f"sustained {gate.sustained_magnitude()}px, crop {crop_dims[0]}")
-            trigger = f"{how} — {confirm_span:.1f}s after motion"
-            logger.info(
-                f"[{tag}] vehicle confirmed — {trigger}"
-            )
+            consec_hits = 0
+            trigger = (f"2 consecutive vehicle detections, {labels[0] if labels else '—'}, "
+                       f"box {tuple(round(v, 2) for v in boxes[0]) if boxes else '—'}, "
+                       f"crop {crop_dims[0]}")
+            logger.info(f"[{camera.name}] vehicle confirmed — {trigger}")
 
             # a recently identified plate blocks a NEW episode for a while (a
-            # parked car). The check must run before the event/session is
-            # created — a blocked trigger that already created its event would
-            # leave an orphan session wedging this camera's loop
+            # parked car)
             try:
                 retrigger = max(0, int(float(getattr(self.config, "continuous_retrigger_sec", 60) or 0)))
             except (TypeError, ValueError):
                 retrigger = 60
             if retrigger > 0 and now < self._retrigger_until.get(camera.name, 0):
-                logger.info(f"[{tag}] re-trigger blocked for {retrigger}s after the last identification")
+                logger.info(f"[{camera.name}] re-trigger blocked for {retrigger}s after the last identification")
                 continue
 
-            event_id = pending_event_id or f"{camera.name}-{int(time.time() * 1000)}"
+            event_id = f"{camera.name}-{int(time.time() * 1000)}"
             create_event(self.config, event_id, 1, json.dumps({
                 "type": "continuous", "camera": camera.name, "trigger": trigger,
             }))
@@ -627,7 +516,10 @@ class ContinuousWatcher:
             if polygons:
                 height, width = frame.shape[:2]
                 car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
-            logger.info(f"[{camera.name}] vehicle confirmed — processing episode {event_id}")
+            prime_frames = [f for f, _ in preroll]
+            if prime_frames:
+                car_detections = None  # the primed frames predate this detection
+            logger.info(f"[{camera.name}] processing episode {event_id} — priming {len(prime_frames)} pre-trigger frames")
             try:
                 process_stream(
                     self.config, event_id, camera, camera.name,
@@ -636,6 +528,7 @@ class ContinuousWatcher:
                     finalize_event=False, replay_track=session["replay_track"],
                     car_track=session["car_track"], car_detections=car_detections,
                     stats=session["stats"], vehicle_gate=self.vehicle_gate,
+                    prime_frames=prime_frames,
                 )
                 stats = session["stats"]
                 if stats.get("identified"):
@@ -660,7 +553,5 @@ class ContinuousWatcher:
                 self._finish_session(camera.name, session)
                 self.sessions.pop(camera.name, None)
             finally:
-                recent_frames.clear()
-                first_motion_time = None
-                confirm_attempts = 0
-                pending_event_id = None
+                preroll.clear()
+                consec_hits = 0
