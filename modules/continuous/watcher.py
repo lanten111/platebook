@@ -184,7 +184,11 @@ class ContinuousWatcher:
             args = (self.config, event_id, replay_track,
                     stats.get("real_fps") or 20.0,
                     stats.get("proc_res") or (960, 540))
-            kwargs = {"frame_offset": REC_SKIP, "car_track": car_track}
+            # the clip's first recorded frame is variable (the artifact skip is
+            # time-bounded) — map the overlay track onto where the clip starts
+            rec_first = stats.get("rec_first_frame")
+            kwargs = {"frame_offset": (rec_first - 1) if rec_first else REC_SKIP,
+                      "car_track": car_track}
             executor = getattr(self.config, "replay_executor", None) or getattr(self.config, "executor", None)
             if executor is not None:
                 executor.submit(burn_overlay_replay_local, *args, **kwargs)
@@ -501,7 +505,9 @@ class ContinuousWatcher:
             raw_seen = 0
             raw_labels = []
             labels_now = []
-            for recent, bbox_small in recent_frames:
+            for recent, bbox_small in reversed(recent_frames):
+                # newest frame first: the car is most likely still there, so
+                # the 2-hit confirm completes after fewer detector passes
                 found, boxes, raw, labels, rlabels = _vehicle_boxes_in_zones(recent, bbox_small)
                 raw_seen += raw
                 raw_labels.extend(rlabels)

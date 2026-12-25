@@ -176,6 +176,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     recorder = None
     recording = False
     rec_skip = 25  # skip the first ~1s: RTSP frames decoded mid-GOP are artifacts
+    rec_skip_deadline = 1.5  # ...but never skip more than this many seconds of footage
 
     frame_count = 0
     predictions = 0
@@ -208,6 +209,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     resized_frames = 0
     t_first_read = None  # wall time of the first decoded frame
     t_first_record = None  # wall time when the clip recorder started writing
+    rec_first_frame = None  # pipeline frame number of the first recorded frame
+    rec_skip_deadline = 1.5  # never skip more than this many seconds of footage
 
     def _detection_frame(source):
         """Downscale to the detection resolution, but only for frames that need it."""
@@ -323,11 +326,21 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                                      processing_resolution, processing_resolution,
                                      color=(0, 255, 255), draw_background=True)
 
-            if frame_count > rec_skip:
+            rec_go = (
+                frame_count > rec_skip
+                or (t_first_read is not None
+                    and time.time() - t_first_read > rec_skip_deadline)
+            )
+            if rec_go:
+                # skip the RTSP startup artifacts, but bound the skip by TIME:
+                # 25 frames at a starved capture rate (3-5fps) is 5-8 SECONDS
+                # of real footage dropped at the start of every clip
                 if t_first_record is None:
                     t_first_record = time.time()
                 _ensure_recorder()
-            if recording and frame_count > rec_skip:
+                if rec_first_frame is None:
+                    rec_first_frame = frame_count
+            if recording and rec_go:
                 source = detect_frame if detect_frame is not None else frame
                 source_res = processing_resolution if detect_frame is not None else (width, height)
                 if source_res != rec_res:
@@ -490,6 +503,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 "car_track": car_overlay_track,
                 "real_fps": real_fps,
                 "app_fps": app_fps,
+                "rec_first_frame": rec_first_frame,
                 "proc_res": processing_resolution or (0, 0),
                 "source_res": (width, height),
                 "resize_factor": resize_factor,
@@ -568,17 +582,20 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             # the saved coordinates onto the LOCAL clip (frame-exact).
             if overlay_track or car_overlay_track:
                 from modules.replay.overlay import burn_overlay_replay, burn_overlay_replay_local
+                # the clip's first frame is the first frame written by the
+                # recorder — variable now that the artifact skip is time-bounded
+                burn_offset = (rec_first_frame - 1) if rec_first_frame is not None else rec_skip
                 if event_id.startswith("test-"):
                     # synchronous: the debug result screen needs the replay ready
                     burn_overlay_replay_local(
                         config, event_id, overlay_track, real_fps, processing_resolution,
-                        frame_offset=rec_skip, car_track=car_overlay_track,
+                        frame_offset=burn_offset, car_track=car_overlay_track,
                     )
                 else:
                     pool = getattr(config, "replay_executor", None) or config.executor
                     pool.submit(
                         burn_overlay_replay_local, config, event_id, overlay_track,
-                        real_fps, processing_resolution, frame_offset=rec_skip,
+                        real_fps, processing_resolution, frame_offset=burn_offset,
                         car_track=car_overlay_track,
                     )
             elif recording:
