@@ -435,8 +435,11 @@ class ContinuousWatcher:
             was_in_motion = in_motion
             self._thread_progress[camera.name] = now
 
-            # keep the last few frames so the episode can ALPR the approach
-            preroll.append((_confirmation_frame(frame), gate.motion_bbox()))
+            # keep the last few frames so the episode can ALPR the approach —
+            # RAW frames: the episode mixes these with the live capture frames,
+            # and the recorder locks its resolution at the first frame, so a
+            # size mismatch here would silently drop every live frame
+            preroll.append((frame, gate.motion_bbox()))
 
             session = self.sessions.get(camera.name)
             if session:
