@@ -229,6 +229,9 @@ def metrics_list_api():
 _system_cpu_last = {"usage_us": None, "wall_us": None}
 
 
+_SYS_CPU_LAST = {"usage_us": None, "wall_us": None}
+
+
 @app.after_request
 def _no_cache_html(response):
     """HTML must always revalidate: after a deploy the browser must pick up

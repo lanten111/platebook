@@ -43,7 +43,7 @@ def _banner(text):
     return f"{dashes} {text} {dashes}"
 CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
-PREROLL_FRAMES = 15      # pre-trigger frames primed into the episode (approach ALPR + clip)
+PREROLL_SEC = 5.0        # pre-trigger footage kept for the episode (approach ALPR + clip)
 DETECT_INTERVAL_SEC = 1.0  # Frigate-style cadence: one vehicle-model pass per second during motion
 
 
@@ -342,7 +342,7 @@ class ContinuousWatcher:
         vehicle model only exists while motion is fresh (one pass per detect
         interval). Two consecutive in-zone detections start the episode — the
         pre-trigger frames ride along so the ALPR reads the approach."""
-        preroll = deque(maxlen=PREROLL_FRAMES)
+        preroll = deque()  # JPEG-encoded, pruned to PREROLL_SEC below
         last_detect = 0.0
         consec_hits = 0
         was_in_motion = False
@@ -451,11 +451,23 @@ class ContinuousWatcher:
             was_in_motion = in_motion
             self._thread_progress[camera.name] = now
 
-            # keep the last few frames so the episode can ALPR the approach —
+            # keep the last few seconds so the episode can ALPR the approach —
             # RAW frames: the episode mixes these with the live capture frames,
             # and the recorder locks its resolution at the first frame, so a
-            # size mismatch here would silently drop every live frame
-            preroll.append((frame, gate.motion_bbox()))
+            # size mismatch here would silently drop every live frame.
+            # Stored JPEG-encoded and pruned to PREROLL_SEC: five seconds of
+            # raw 1080p frames would pin ~150 MB per camera, the encoded
+            # buffer stays in the single-digit MBs and is decoded once,
+            # when an episode actually starts.
+            now_m = time.monotonic()
+            try:
+                ok, blob = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok:
+                    preroll.append((now_m, blob.tobytes()))
+            except Exception:
+                pass  # a skipped preroll frame is harmless
+            while preroll and now_m - preroll[0][0] > PREROLL_SEC:
+                preroll.popleft()
 
             session = self.sessions.get(camera.name)
             if session:
@@ -556,10 +568,17 @@ class ContinuousWatcher:
             if polygons:
                 height, width = frame.shape[:2]
                 car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
-            prime_frames = [f for f, _ in preroll]
+            prime_frames = []
+            for _, blob in preroll:
+                try:
+                    decoded = cv2.imdecode(np.frombuffer(blob, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if decoded is not None:
+                        prime_frames.append(decoded)
+                except Exception:
+                    pass  # a corrupt preroll frame is skipped
             if prime_frames:
                 car_detections = None  # the primed frames predate this detection
-            logger.info(f"[{camera.name}] processing episode {event_id} — priming {len(prime_frames)} pre-trigger frames")
+            logger.info(f"[{camera.name}] processing episode {event_id} — priming {len(prime_frames)} pre-trigger frames (~{PREROLL_SEC:.0f}s of approach)")
             try:
                 process_stream(
                     self.config, event_id, camera, camera.name,

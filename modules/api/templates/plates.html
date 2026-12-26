@@ -1275,6 +1275,10 @@
     </script>
 </head>
 <body x-data x-init="$store.ui.startStatusPolling(); $store.ui.startStatsPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
+    <script>
+        // apply the stored sidebar state BEFORE first paint — no collapse/expand jump on reload
+        if (localStorage.getItem('platebook.sidebarCollapsed') === '1') document.body.classList.add('sidebar-collapsed');
+    </script>
     <header class="topbar">
         <div class="brand">
             <img class="brand-logo" src="/static/icon.png" alt="PlateBook">
@@ -1335,17 +1339,8 @@
                               x-text="($store.ui.sys.ram.used_mb / 1024).toFixed(1) + ($store.ui.sys.ram.total_mb ? '/' + ($store.ui.sys.ram.total_mb / 1024).toFixed(1) + ' GB' : ' GB')"></span>
                     </div>
                 </div>
-                <div style="position: relative;">
-                    <div id="eventsCard">
+                <div id="eventsCard">
 {% include "_events_card.html" %}
-                    </div>
-                    <div class="list-skel-overlay" x-cloak x-show="$store.ui.refreshingEvents">
-                        <div class="skel-row" style="animation-delay: 0s"></div>
-                        <div class="skel-row" style="animation-delay: .15s"></div>
-                        <div class="skel-row" style="animation-delay: .3s"></div>
-                        <div class="skel-row" style="animation-delay: .45s"></div>
-                        <div class="skel-row" style="animation-delay: .6s"></div>
-                    </div>
                 </div>
 
                         <div x-data="{

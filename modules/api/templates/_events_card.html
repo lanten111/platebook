@@ -16,7 +16,7 @@
              :class="($store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.event_id === '{{ row['event_id'] }}') ? 'row-selected' : ''"
              @click="$store.ui.select('event', JSON.parse($el.dataset.row))">
             <div class="event-item-title">
-                <b class="mono" x-text="'{{ row['event_id'] }}'"></b>
+                <b class="mono">{{ row['event_id'] }}</b>
                 {% if row['event_processing'] == 1 %}<span class="row-spinner" title="Processing"></span>{% endif %}
                 <button class="event-delete" title="Delete event"
                         @click.stop="$store.ui.select('event', JSON.parse($el.closest('.event-item').dataset.row)); $store.ui.deleteEvent()">

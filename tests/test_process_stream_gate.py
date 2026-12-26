@@ -4,9 +4,18 @@ import tempfile
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pytest
 
 from modules.configuration.settings import Config
 from modules.detection.pipeline import process_stream
+
+
+@pytest.fixture(autouse=True)
+def _no_post_roll(monkeypatch):
+    """Existing tests assert exact main-loop frame counts — the 5s post-roll
+    would consume capture frames after the episode. Disabled here; exercised
+    explicitly in test_post_roll_records_silent_frames_after_the_episode."""
+    monkeypatch.setattr("modules.detection.pipeline.POST_ROLL_SEC", 0)
 
 
 class FakeCapture:
@@ -500,6 +509,61 @@ def test_episode_ends_early_when_vehicle_disappears():
     # the episode finished properly (event finalized) well before the 300-frame window
     assert mock_update.called
     assert capture.i < 300
+
+
+def test_post_roll_records_silent_frames_after_the_episode(monkeypatch):
+    """The replay keeps rolling ~5s after the episode ends — silent (no ALPR):
+    the clip shows the exit without burning prediction budget on an empty frame."""
+    def run(post_roll):
+        monkeypatch.setattr("modules.detection.pipeline.POST_ROLL_SEC", post_roll)
+        config = Mock()
+        config.clips_path = tempfile.mkdtemp()
+        config.frame_skip = 5
+        config.detection_timeout_in_sec = 100
+        config.detection_resize_factor = 1.0
+        config.fuzzy_match = 0.9
+        config.executor = Mock()
+        config.alpr = Mock()
+        predict_calls = []
+        config.alpr.predict.side_effect = lambda frame: predict_calls.append(1) or []
+        camera = Mock()
+        camera.rtsp_url = None
+        camera.video_file_name = "clip.mp4"
+        ev = Mock()
+        ev.vehicle_in_detection_zone = 1
+
+        class StopController:
+            passes = 0
+
+            def observe(self, frame):
+                pass
+
+            def should_continue(self):
+                StopController.passes += 1
+                return StopController.passes < 3
+
+        StopController.passes = 0
+        capture = FakeCapture(1000, 20)
+        stats = {}
+        with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+             patch("modules.detection.pipeline.get_event", return_value=ev), \
+             patch("modules.detection.pipeline._load_plate_event_groups"), \
+             patch("modules.detection.pipeline.get_plates", return_value=[]), \
+             patch("modules.detection.pipeline.process_results", return_value=False), \
+             patch("modules.detection.pipeline.update_event"), \
+             patch("modules.detection.pipeline.plate_event_groups", {}):
+            process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                           capture=capture, episode_controller=StopController(),
+                           stats=stats)
+        return stats, len(predict_calls)
+
+    stats_with, predicts_with = run(0.15)
+    stats_without, predicts_without = run(0)
+
+    # the clip kept rolling after the episode ended
+    assert stats_with["frames"] > stats_without["frames"]
+    # ... silently: no extra ALPR passes for the post-roll frames
+    assert predicts_with == predicts_without
 
 
 def test_prime_frames_are_alprd_and_recorded_before_live_loop():

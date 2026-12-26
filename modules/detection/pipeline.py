@@ -6,6 +6,9 @@ import time
 from datetime import datetime
 
 import cv2
+
+POST_ROLL_SEC = 5.0  # recorded after EVERY episode end (silent, no ALPR)
+
 from platebook.video.helpers import (
     frame_dimensions,
     initialize_video,
@@ -198,6 +201,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     current_car_boxes = []
     car_gate = vehicle_gate
     CAR_MISS_LIMIT = 6  # consecutive vehicle-detection passes without a car → episode ends early
+    # recorded after EVERY episode end (silent, no ALPR) so the replay shows
+    # what happens after the car leaves; the post-identify tail already
+    # provides this footage for identified episodes
+    post_roll_sec = POST_ROLL_SEC
     if car_gate is None and (debug_mode == "car" or car_detections is not None):
         from modules.continuous.gates import VehicleGate
         car_gate = VehicleGate(
@@ -488,6 +495,26 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                             stats["identified"] = 1
                         logger.info(f"[{event_id}] Registered plate identified — detection stays on for a {tail_limit}-frame tail")
                 append_timings("process_results", time.time() - results_process_start)
+
+        # 5s post-roll: keep the recorder rolling after the episode ends
+        # (silent — no ALPR, the event is decided) so the replay shows the
+        # exit. Identified episodes already got this via the post-identify
+        # tail, so they skip the silent roll.
+        if not (identified_flag and tail_on_identify):
+            post_end = time.time() + post_roll_sec
+            post_frames = 0
+            while time.time() < post_end:
+                ret, post_frame = capture.read()
+                if not ret:
+                    break
+                frame_count += 1
+                if recording:
+                    if (width, height) != rec_res:
+                        post_frame = cv2.resize(post_frame, rec_res, interpolation=cv2.INTER_AREA)
+                    recorder.write(post_frame)
+                    post_frames += 1
+            if post_frames:
+                logger.info(f"[{event_id}] post-roll: {post_frames} frames recorded after the episode")
     except Exception as e:
         logger.error(f"Something went wrong processing stream: {e}")
         raise RuntimeError(e)
