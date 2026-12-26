@@ -440,3 +440,121 @@ def test_alpr_timing_logs_per_call_not_cumulative():
     assert len(values) == 4  # frames 5, 10, 15, 20
     # A cumulative total would grow by ~20ms per call; a per-call delta stays flat.
     assert max(values) - min(values) < 0.03
+
+
+def test_episode_ends_early_when_vehicle_disappears():
+    """The Event Window is the CAP: a continuous episode also ends when the
+    vehicle model stops seeing the car (6 consecutive empty detection passes)
+    instead of burning the rest of the window."""
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    class WideOpenController:
+        """The Event Window would allow 100+ frames — the early end must
+        finish the episode before that."""
+        def __init__(self):
+            self.frames_seen = 0
+
+        def observe(self, frame):
+            self.frames_seen += 1
+
+        def should_continue(self):
+            return self.frames_seen < 300
+
+    capture = FakeCapture(300, 20)
+    detect_calls = []
+
+    from types import SimpleNamespace as _NS
+    car = _NS(label="car", confidence=0.9,
+              bounding_box=_NS(x1=1, y1=1, x2=3, y2=3))
+    gate = Mock()
+    gate.detect.side_effect = lambda frame: (
+        detect_calls.append(frame) or
+        ([car] if len(detect_calls) <= 3 else []))  # car for 3 passes, then gone
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event") as mock_update, \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=capture, episode_controller=WideOpenController(),
+                       vehicle_gate=gate)
+
+    # the model saw the car on 3 passes, then 6 empty passes ended the episode
+    assert len(detect_calls) == 9
+    # the episode finished properly (event finalized) well before the 300-frame window
+    assert mock_update.called
+    assert capture.i < 300
+
+
+def test_prime_frames_are_alprd_and_recorded_before_live_loop():
+    """The watcher's pre-trigger frames (the approach) are ALPR'd and recorded
+    FIRST — plates visible during the approach are read even when the car
+    parks fast."""
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    class SlowController:
+        def observe(self, frame):
+            pass
+
+        def should_continue(self):
+            return SlowController.passes < 6
+
+    SlowController.passes = 0
+    capture = FakeCapture(50, 20)
+
+    alpr_frames = []
+
+    def fake_predict(frame):
+        alpr_frames.append(frame.tobytes())  # identify frames by content
+        return []
+
+    from types import SimpleNamespace as _NS
+    primes = [np.full((4, 4, 3), v, np.uint8) for v in (10, 20, 30, 40, 50, 60)]
+
+    stats = {}
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        config.alpr.predict.side_effect = fake_predict
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=capture, episode_controller=SlowController(),
+                       stats=stats, prime_frames=primes)
+
+    # the primes are processed first; the ALPR skip lands on the 5th frame —
+    # a prime frame (6 primes given) — so the approach gets its ALPR passes
+    assert alpr_frames[0] == primes[4].tobytes()
+    # the primes are the clip's start: the recorder's first frame is prime 1
+    assert stats.get("rec_first_frame") == 1
+    # the primes were processed as part of the episode's frame budget
+    assert stats.get("frames", 0) >= 6

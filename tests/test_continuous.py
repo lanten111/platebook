@@ -1,5 +1,8 @@
 import json
+import os
+import tempfile
 import time
+import cv2
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -366,6 +369,100 @@ def test_motion_crop_confirm_and_coordinate_remap():
     assert abs(x1 - 0.5) < 0.02 and abs(y1 - 0.25) < 0.02
     assert abs(x2 - 0.86) < 0.03 and abs(y2 - 0.75) < 0.03
     assert "car 0.90" in message["trigger"]
+
+
+def test_replay_rate_uses_measured_clip_rate():
+    """The replay writer uses the MEASURED clip rate (clip frames over the
+    event's wall time), not the source's fps metadata — so the replay plays
+    in real time instead of drifting slow-motion."""
+    import cv2
+    import numpy as np
+    from modules.replay.overlay import burn_track_on_clip
+    from platebook.logger import setup_logger
+
+    config = type("C", (), {})()
+    config.clips_path = tempfile.mkdtemp()
+    config.objects = None
+    config.motion = None
+    config.ui = None
+    config.cameras = {}
+
+    clip_path = os.path.join(config.clips_path, "ev-1.mp4")
+    writer = cv2.VideoWriter(clip_path, cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 48))
+    for _ in range(10):
+        writer.write(np.zeros((48, 64, 3), np.uint8))
+    writer.release()
+
+    overlay_track = {1: []}
+    burn_track_on_clip(config, "ev-1", overlay_track, (64, 48), clip_path,
+                       app_fps=4.0, same_clip=True, frame_offset=0)
+
+    out_dir = os.path.join(config.clips_path, "overlays")
+    webm = os.path.join(out_dir, "ev-1.webm")
+    if not os.path.exists(webm):
+        webm = os.path.join(out_dir, "ev-1.mp4")
+    cap = cv2.VideoCapture(webm)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.release()
+    # the writer used the measured 4 fps (not the source's 30) → the replay
+    # plays 10 frames over ~2.5s ≈ the event's real span
+    assert frames == 10, frames
+    assert abs(fps - 4.0) < 0.5, fps
+    assert frames / fps < 5.0, frames / fps  # close to the 2.5s real span, not 0.3s
+
+
+def test_same_vehicle_dedup_blocks_new_episode_for_parked_car():
+    """A car parked in view (the same box as the last episode) does not chain
+    new events; when a detection pass sees the spot empty, a new car starts
+    a fresh episode."""
+    config = _config()
+    watcher_holder = {}
+
+    class StopCapture(FakeCapture):
+        def read(self):
+            result = super().read()
+            if self.reads >= 30:
+                watcher_holder["watcher"]._stop.set()
+            return result
+
+    from types import SimpleNamespace as _NS
+    car = _NS(label="car", confidence=0.9,
+              bounding_box=_NS(x1=100, y1=50, x2=200, y2=120))
+
+    # scripted detections: car×2 (episode 1) → car×4 (parked: deduped) →
+    # empty×3 (the spot clears) → car×2 (episode 2)
+    script = [car, car, car, car, car, car,
+              [], [], [],
+              car, car]
+
+    calls = []
+
+    def fake_stream(cfg, event_id, camera, camera_name, detected_at, start, mqtt, **kwargs):
+        calls.append(event_id)
+        if len(calls) >= 2:
+            watcher_holder["watcher"]._stop.set()
+
+    with patch("modules.continuous.watcher.initialize_video",
+               return_value=(StopCapture(), 320, 240, (320, 240))), \
+         patch("modules.continuous.watcher.MotionGate", FakeGate), \
+         patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
+         patch("modules.continuous.watcher.process_stream", side_effect=fake_stream), \
+         patch("modules.continuous.watcher.create_event") as mock_create, \
+         patch("modules.continuous.watcher.update_event"), \
+         patch("modules.continuous.watcher.claim_event"):
+        from types import SimpleNamespace as _NS
+        vehicle_cls.return_value.detect.side_effect = lambda frame: (
+            script.pop(0) if script else [])
+        watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0  # instant cadence for tests
+        watcher_holder["watcher"] = watcher
+        watcher._watch_camera(config.cameras[0])
+
+    # one episode for the car's visit; the parked duplicate was deduped;
+    # after the spot cleared, the returning car started a second episode
+    assert mock_create.call_count == 2
+    assert calls[0] != calls[1]  # fresh event ids
 
 
 def test_hard_stop_finalizes_event_and_blocks_retrigger():
