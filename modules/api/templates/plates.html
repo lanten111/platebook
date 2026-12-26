@@ -568,7 +568,12 @@
                 startStatusPolling() {
                     this.refreshDetectionStatus();
                     setInterval(() => this.refreshDetectionStatus(), 15000);
+                    // live event statuses: poll only while something is unfinished
+                    setInterval(() => {
+                        if (this.tab === 'events' && this.hasProcessingEvents) this.refreshEvents();
+                    }, 10000);
                 },
+                hasProcessingEvents: false,
                 sys: { cpu_pct: null, ram: null },
                 startStatsPolling() {
                     const poll = async () => {
@@ -588,6 +593,8 @@
                     this.refreshingEvents = true;
                     try {
                         const prevFilter = document.getElementById('eventFilter')?.value;
+                        const listEl = document.querySelector('#eventsCard .event-list');
+                        const scrollTop = listEl ? listEl.scrollTop : 0;
                         // the partial is a bare <div class="card">; innerHTML keeps the wrapper alive for repeated refreshes
                         await htmx.ajax('GET', '/partials/events', { target: '#eventsCard', swap: 'innerHTML' });
                         await this.refreshDetectionStatus();
@@ -596,10 +603,18 @@
                         if (select) { select.value = prevFilter || 'all'; }
                         applyEventFilter();
                         applyEventVisibility();
+                        const listElAfter = document.querySelector('#eventsCard .event-list');
+                        if (listElAfter && scrollTop) listElAfter.scrollTop = scrollTop;
                         // keep the previously selected event selected if still present;
                         // otherwise land on the newest event in the list
                         const sel = this.selected;
                         const rows = Array.from(document.querySelectorAll('.event-item[data-row]'));
+                        // rows without finished_at are still being recorded —
+                        // while any exists, the list polls itself so statuses
+                        // (Processing → Done) change without a manual reload
+                        this.hasProcessingEvents = rows.some(r => {
+                            try { return !JSON.parse(r.dataset.row).finished_at; } catch (e) { return false; }
+                        });
                         let chosen = null;
                         if (sel && this.selectedType === 'event') {
                             const match = rows.find(r => {
@@ -616,6 +631,12 @@
                 },
                 evFinished(s) {
                     return !!(s && s.finished_at);
+                },
+                get mediaBusy() {
+                    // clip/snapshot loading, unavailable, or a refresh in flight
+                    return this.mediaLoading === true || this.mediaError === true
+                        || this.refreshingEvents === true
+                        || (this.media === 'video' && (!this.selected || !this.evFinished(this.selected)));
                 },
                 eventFieldEntries() {
                     const dateKeys = ['created_at', 'finished_at', 'updated_at', 'detected_at', 'identified_at'];
@@ -1358,11 +1379,6 @@
                                       || this.$store.ui.platesLoading === true
                                       || !this.$store.ui.evFinished(this.$store.ui.selected);
                               },
-                              get statusVal() {
-                                  const s = this.$store.ui.selected;
-                                  if (!s) return null;
-                                  return this.$store.ui.evFinished(s) ? 'Closed' : 'Processing';
-                              },
                               get headroomVal() {
                                   return this.m.headroom != null ? this.m.headroom + 'x realtime' : null;
                               },
@@ -1379,8 +1395,6 @@
                             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
                                 <h2 class="card-title" style="font-size:14px; margin:0;">Event Details</h2>
                                 <div style="display:flex; gap:6px; align-items:center;">
-                                    <span class="badge" :class="skcls(statusVal) || ($store.ui.selected ? ($store.ui.evFinished($store.ui.selected) ? 'badge-green' : 'badge-amber') : '')"
-                                          x-text="skval(statusVal)"></span>
                                     <span class="badge" :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
                                           x-text="skval(headroomVal)"></span>
                                     <span class="badge badge-green" :class="skcls(duration)" x-text="skval(duration)"></span>
@@ -1466,7 +1480,7 @@
                         </div>
 
                 <div class="card panel events-replay">
-                    <div class="media-tabs">
+                    <div class="media-tabs" :style="$store.ui.mediaBusy ? 'visibility: hidden' : ''">
                         <a x-show="$store.ui.selected" x-cloak target="_blank" class="btn btn-ghost btn-sm"
                            :href="$store.ui.selectedType === 'plate' ? $store.ui.snapshotUrl : $store.ui.videoUrl"
                            x-text="$store.ui.selectedType === 'plate' ? 'Snapshot ↗' : 'Video ↗'"></a>
