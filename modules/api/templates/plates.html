@@ -1513,7 +1513,9 @@
                             </div>
                         </template>
                     </div>
-                    <div x-effect="if ($store.ui.selectedPlateId) { $store.ui.snapLoading = true; $store.ui.snapError = false; }">
+                    <div x-effect="
+                            if ($store.ui.refreshingEvents || $store.ui.platesLoading) { $store.ui.snapLoading = true; $store.ui.snapError = false; }
+                            else if (!$store.ui.selectedPlateId) { $store.ui.snapLoading = false; $store.ui.snapError = false; }">
                         <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate ? (($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId)).detected_plate + ' - Snapshot' : 'Snapshot'"></h2></div>
                         <div class="media-box media-16x9 plate-snapshot-box">
                             <img x-show="$store.ui.selectedPlateId && !$store.ui.snapError && !$store.ui.refreshingEvents" :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate"
@@ -1522,7 +1524,7 @@
                             <template x-if="!$store.ui.selectedPlateId || $store.ui.snapLoading || $store.ui.snapError || $store.ui.refreshingEvents">
                                 <div class="media-skel">
                                     <div class="ed-skel" style="width: 120px;"></div>
-                                    <span class="muted" x-text="$store.ui.snapError ? 'Snapshot unavailable' : (!$store.ui.selectedPlateId ? 'Select a plate' : 'Loading…')"></span>
+                                    <span class="muted" x-text="$store.ui.snapError ? 'Snapshot unavailable' : (!$store.ui.selected ? 'Select a plate' : ($store.ui.refreshingEvents || $store.ui.platesLoading || $store.ui.snapLoading ? 'Loading…' : (!$store.ui.selectedPlateId ? 'Snapshot unavailable' : 'Loading…')))"></span>
                                 </div>
                             </template>
                         </div>
@@ -1533,7 +1535,7 @@
                             <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
                         </div>
                         <div class="vehicle-details">
-                            <template x-if="$store.ui.selectedPlate?.identified === 1 && !$store.ui.refreshingEvents">
+                            <template x-if="$store.ui.selectedPlate?.identified === 1 && !$store.ui.refreshingEvents && !$store.ui.platesLoading">
                                 <div class="detail-grid">
                                     <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
                                     <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
@@ -1543,10 +1545,10 @@
                                     <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
                                 </div>
                             </template>
-                            <template x-if="$store.ui.selectedPlate && $store.ui.selectedPlate?.identified !== 1 && !$store.ui.refreshingEvents">
+                            <template x-if="$store.ui.selectedPlate && $store.ui.selectedPlate?.identified !== 1 && !$store.ui.refreshingEvents && !$store.ui.platesLoading">
                                 <div class="empty">No registered vehicle match for this plate.</div>
                             </template>
-                            <template x-if="!$store.ui.selectedPlate || $store.ui.refreshingEvents">
+                            <template x-if="!$store.ui.selectedPlate || $store.ui.refreshingEvents || $store.ui.platesLoading">
                                 <div class="detail-grid">
                                     <div class="skel-row" style="animation-delay: 0s"></div>
                                     <div class="skel-row" style="animation-delay: .15s"></div>
