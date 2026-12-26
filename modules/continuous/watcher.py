@@ -45,6 +45,8 @@ CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
 PREROLL_FRAMES = 15      # pre-trigger frames primed into the episode (approach ALPR + clip)
 DETECT_INTERVAL_SEC = 1.0  # Frigate-style cadence: one vehicle-model pass per second during motion
+CONFIRM_INTERVAL_SEC = 0.3  # second-pass spacing while a candidate is pending — the hunt cadence
+                            # would cost a fast car its confirmation (it can leave the zone in ~1s)
 
 
 def _confirmation_frame(frame):
@@ -475,8 +477,14 @@ class ContinuousWatcher:
                 logger.info(f"[{camera.name}] motion gate re-armed — detection ready")
 
             # Frigate-style: the vehicle model exists only while motion is
-            # fresh, at a fixed cadence — zero detector time on a quiet scene
-            if not in_motion or now - last_detect < self.detect_interval:
+            # fresh, at a fixed cadence — zero detector time on a quiet scene.
+            # A PENDING candidate gets its second pass on the fast confirm
+            # interval instead of the hunt cadence: the 2-hit rule still holds
+            # for cars that cross the zone in under a second. min() keeps a
+            # test instant-cadence (detect_interval 0) instant.
+            pending = consec_hits > 0
+            interval = min(CONFIRM_INTERVAL_SEC, self.detect_interval) if pending else self.detect_interval
+            if not in_motion or now - last_detect < interval:
                 continue
             last_detect = now
             attempt_start = time.perf_counter()

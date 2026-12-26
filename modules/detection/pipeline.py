@@ -320,7 +320,12 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     # vehicle, the episode ends early (the Event Window is
                     # the maximum, not the target). A passing car that leaves
                     # the frame shouldn't cost the full window of ALPR.
-                    if current_car_boxes:
+                    # Primed frames are PRE-trigger approach footage: the car
+                    # being far away or absent there is expected, so misses on
+                    # those frames must never start the miss streak — they
+                    # would otherwise end the episode during or right after
+                    # priming, before the live loop ever saw the car.
+                    if priming or current_car_boxes:
                         car_miss_streak = 0
                     else:
                         car_miss_streak += 1

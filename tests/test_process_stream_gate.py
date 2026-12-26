@@ -558,3 +558,61 @@ def test_prime_frames_are_alprd_and_recorded_before_live_loop():
     assert stats.get("rec_first_frame") == 1
     # the primes were processed as part of the episode's frame budget
     assert stats.get("frames", 0) >= 6
+
+
+def test_priming_misses_do_not_end_the_episode():
+    """The preroll shows the approach BEFORE the trigger — the car being far
+    away or absent in those frames is expected. Empty detection passes on
+    primed frames must not accrue toward the 6-miss early end, or the
+    episode dies during priming and the trigger moment is never recorded."""
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    class WideOpenController:
+        def __init__(self):
+            self.frames_seen = 0
+
+        def observe(self, frame):
+            self.frames_seen += 1
+
+        def should_continue(self):
+            return self.frames_seen < 300
+
+    capture = FakeCapture(300, 20)  # CAP_PROP_FPS 20 → car_interval 10
+    primes = [np.full((4, 4, 3), v, np.uint8) for v in range(20)]
+
+    detect_calls = []
+    gate = Mock()
+    gate.detect.side_effect = lambda frame: (detect_calls.append(frame) or [])
+    # the model never sees a car — priming misses (frames 10, 20) must not
+    # count, so the episode ends only after 6 LIVE misses (frames 30..80)
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event") as mock_update, \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=capture, episode_controller=WideOpenController(),
+                       vehicle_gate=gate, prime_frames=primes)
+
+    # 2 detection ticks happened during priming (frames 10, 20) + 6 live
+    # misses (frames 30..80) — the streak only started counting live
+    assert len(detect_calls) == 8
+    # the episode survived priming (ended well after the 20 primed frames)
+    assert capture.i > 20
+    assert mock_update.called

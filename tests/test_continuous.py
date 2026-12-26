@@ -317,6 +317,70 @@ def test_supervisor_spawns_threads_for_cameras_added_later():
     assert "c2" in w._watched
 
 
+def test_pending_candidate_confirms_on_fast_interval():
+    """While a candidate is pending, the second detector pass runs on the fast
+    confirm interval (~0.3s) instead of the 1s hunt cadence — a car that
+    crosses the zone in under a second still gets its 2-hit confirmation.
+    Once confirmed (or lost), the hunt cadence resumes."""
+    import time as real_time
+
+    config = _config()
+    clock = {"t": 100.0}
+
+    class FakeTime:
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+        def monotonic(self):
+            return clock["t"]
+
+    class ClockCapture(FakeCapture):
+        def read(self):
+            clock["t"] += 0.1  # one frame per 100ms
+            if self.reads >= 30:
+                holder["watcher"]._stop.set()
+            return super().read()
+
+    detect_times = []
+
+    def fake_detect(frame):
+        from types import SimpleNamespace as _NS
+        detect_times.append((clock["t"], frame.shape[0]))
+        h, w = frame.shape[:2]
+        return [_NS(label="car", confidence=0.9,
+                    bounding_box=_NS(x1=1, y1=2, x2=3, y2=4))]
+
+    holder = {}
+    with patch("modules.continuous.watcher.time", FakeTime()), \
+         patch("modules.continuous.watcher.initialize_video",
+               return_value=(ClockCapture(), 320, 240, (320, 240))), \
+         patch("modules.continuous.watcher.MotionGate", FakeGate), \
+         patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
+         patch("modules.continuous.watcher.process_stream"), \
+         patch("modules.continuous.watcher.create_event"), \
+         patch("modules.continuous.watcher.update_event"), \
+         patch("modules.continuous.watcher.claim_event"):
+        vehicle_cls.return_value.detect.side_effect = fake_detect
+        vehicle_cls.return_value._failed = False
+        watcher = ContinuousWatcher(config)
+        holder["watcher"] = watcher
+        watcher._watch_camera(config.cameras[0])
+
+    # drop the startup warmup call (720px zero frame) and collapse the
+    # same-instant episode-spawn call; what remains is the loop's cadence
+    loop_calls = []
+    for t, h in detect_times:
+        if h != 240:  # warmup runs on a 720px zero frame
+            continue
+        if not loop_calls or t > loop_calls[-1]:
+            loop_calls.append(t)
+    deltas = [round(b - a, 2) for a, b in zip(loop_calls, loop_calls[1:])]
+    # candidate pass -> confirm pass runs on the FAST interval (~0.3s; 0.4s
+    # with the 100ms frame grid), then the 1s hunt cadence resumes
+    assert deltas[0] <= 0.5, f"confirm must follow the candidate fast, got {deltas}"
+    assert deltas[1] >= 0.9, f"after confirm the hunt cadence must resume, got {deltas}"
+
+
 def test_motion_crop_confirm_and_coordinate_remap():
     """With a motion bbox from the gate, the detector runs on a CROP and the
     confirmed box is remapped back to full-frame normalized coordinates."""
