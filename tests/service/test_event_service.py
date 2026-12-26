@@ -224,3 +224,47 @@ def test_update_event_calls_update(mock_append, mock_update):
     assert params[-1] == event_id
     assert "cam1" in params
     assert True in params
+
+
+def _record(message):
+    from platebook.queries.queries import Record
+    return Record({"event_id": "e1", "message": message})
+
+
+@patch("modules.services.event_service.requests.get")
+@patch("modules.services.event_service.abort")
+@patch("modules.services.event_service.get_event")
+@patch("modules.services.event_service.os.path.exists")
+def test_continuous_event_clip_404s_without_frigate_call(mock_exists, mock_get_event, mock_abort, mock_requests):
+    """Continuous events are recorded by PlateBook itself — the clip route must
+    404 immediately instead of waiting on a Frigate upstream that will never
+    have the clip (the source of the 10s video-panel delay)."""
+    config = type("Config", (), {"clips_path": "/tmp/clips", "frigate_url": "http://192.168.1.2:5000"})()
+    mock_exists.return_value = False
+    mock_get_event.return_value = _record('{"type": "continuous", "camera": "cam1"}')
+    mock_abort.side_effect = Exception("404")
+
+    with pytest.raises(Exception):
+        event_service.get_event_clip(config, "e1")
+
+    mock_abort.assert_called_once_with(404)
+    mock_requests.assert_not_called()
+
+
+@patch("modules.services.event_service.requests.get")
+@patch("modules.services.event_service.abort")
+@patch("modules.services.event_service.get_event")
+@patch("modules.services.event_service.os.path.exists")
+def test_frigate_event_clip_still_falls_back_to_frigate(mock_exists, mock_get_event, mock_abort, mock_requests):
+    """Frigate-mode events without a local clip still try the Frigate upstream."""
+    config = type("Config", (), {"clips_path": "/tmp/clips", "frigate_url": "http://192.168.1.2:5000"})()
+    mock_exists.return_value = False
+    mock_get_event.return_value = _record('{"type": "frigate", "camera": "cam1"}')
+    mock_requests.return_value.ok = False  # upstream has no clip either
+    mock_abort.side_effect = Exception("404")
+
+    with pytest.raises(Exception):
+        event_service.get_event_clip(config, "e1")
+
+    mock_requests.assert_called_once_with(
+        "http://192.168.1.2:5000/api/events/e1/clip", stream=True, timeout=10)

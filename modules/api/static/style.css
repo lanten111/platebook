@@ -722,3 +722,32 @@ textarea.input { resize: vertical; }
   display: flex; justify-content: space-between; align-items: center;
   font-size: 12px; font-family: var(--mono, monospace); padding: 2px 0;
 }
+
+/* Event Details (1.9.x): B layout — two fixed columns of stacked rows,
+   collapsing to one column only when the container is very narrow */
+.ed-scroll { max-height: calc(100vh - 210px); overflow-y: auto; container-type: inline-size; padding-right: 6px; }
+.ed-cols { display: flex; gap: 24px; }
+.ed-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+@container (max-width: 279px) {
+  .ed-cols { flex-direction: column; gap: 10px; }
+}
+/* sections inside the Event Details: small caps header + thin underline */
+.ed-section { margin-top: 16px; }
+.ed-sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); border-bottom: 1px solid var(--border-2); padding-bottom: 5px; margin: 0 0 10px; }
+.ed-row .muted { font-size: 11px; display: block; margin-bottom: 2px; }
+.ed-row b { font-size: 12.5px; font-weight: 600; }
+.ed-group { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); margin: 12px 0 6px; }
+/* grey placeholder shown while a value is still loading */
+.ed-skel { display: inline-block; min-width: 72px; height: 11px; border-radius: 6px; background: rgba(255,255,255,.14); animation: ed-pulse 1.3s ease-in-out infinite; }
+.badge.ed-skel { min-width: 54px; height: 15px; background: rgba(255,255,255,.14); }
+@keyframes ed-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+/* media + list placeholders keep the container size while content loads */
+.media-skel { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; }
+.media-skel .ed-skel { width: 40%; height: 12px; min-width: 90px; }
+.list-skel-overlay { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; gap: 8px; padding: 6px; background: var(--panel-bg); border-radius: inherit; overflow: hidden; }
+.skel-row { flex: 1; min-height: 36px; max-height: 64px; border-radius: 8px; background: rgba(255,255,255,.07); animation: ed-pulse 1.3s ease-in-out infinite; }
+
+/* top bar system usage (CPU / RAM) — right-aligned next to the detection status */
+.sys-stats { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--muted); }
+.sys-stat b { font-size: 12px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sys-stat .faint, .sys-stat.faint { font-size: 10.5px; }

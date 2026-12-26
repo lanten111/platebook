@@ -226,6 +226,136 @@ def metrics_list_api():
     })
 
 
+_SYS_CPU_LAST = {"usage_us": None, "wall_us": None}
+
+
+def _cgroup_cores(root="/sys/fs/cgroup"):
+    """Effective CPU cores: the cgroup quota when one is set, else all host cores."""
+    try:
+        with open(os.path.join(root, "cpu.max")) as fh:
+            quota, period = fh.read().split()[:2]
+        if quota != "max":
+            return max(1, round(int(quota) / int(period)))
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        quota = int(open(os.path.join(root, "cpu", "cpu.cfs_quota_us")).read())
+        period = int(open(os.path.join(root, "cpu", "cpu.cfs_period_us")).read())
+        if quota > 0:
+            return max(1, round(quota / period))
+    except (OSError, ValueError):
+        pass
+    return os.cpu_count() or 1
+
+
+def _read_cgroup_cpu(root="/sys/fs/cgroup"):
+    """Cumulative CPU consumption in µs from the container's cgroup, or None
+    when this process is not containerized."""
+    try:
+        with open(os.path.join(root, "cpu.stat")) as fh:
+            for line in fh:
+                if line.startswith("usage_usec"):
+                    return int(line.split()[1]), _cgroup_cores(root)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:  # cgroup v1
+        with open(os.path.join(root, "cpu", "cpuacct.usage")) as fh:
+            return int(fh.read()) // 1000, _cgroup_cores(root)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _read_cgroup_mem(root="/sys/fs/cgroup"):
+    """(used_bytes, limit_bytes_or_None) from the container's cgroup, or None."""
+    try:  # cgroup v2
+        used = int(open(os.path.join(root, "memory.current")).read())
+        limit = open(os.path.join(root, "memory.max")).read().strip()
+        return used, (None if limit == "max" else int(limit))
+    except (OSError, ValueError):
+        pass
+    try:  # cgroup v1
+        used = int(open(os.path.join(root, "memory", "memory.usage_in_bytes")).read())
+        limit = int(open(os.path.join(root, "memory", "memory.limit_in_bytes")).read())
+        return used, (limit if limit < (1 << 50) else None)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _read_cpu_times():
+    """Host jiffy counters from /proc/stat: (total, idle)."""
+    with open("/proc/stat") as fh:
+        parts = fh.readline().split()[1:]
+    vals = [int(p) for p in parts]
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    return sum(vals), idle
+
+
+def _read_mem_kb():
+    """Host (total_kb, available_kb) from /proc/meminfo."""
+    mem = {}
+    with open("/proc/meminfo") as fh:
+        for line in fh:
+            key, _, rest = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                mem[key] = int(rest.strip().split()[0])
+                if len(mem) == 2:
+                    break
+    return mem.get("MemTotal"), mem.get("MemAvailable")
+
+
+@app.route("/api/system/stats", methods=["GET"])
+def system_stats_api():
+    """Container CPU + RAM (cgroups) for the status bar; falls back to host
+    /proc when not containerized. CPU% is the delta since the previous call —
+    the UI polls, so the first response carries no value yet."""
+    try:
+        scope = "host"
+        cpu_pct = None
+        cpu = _read_cgroup_cpu()
+        wall_us = time.monotonic() * 1e6
+        if cpu is not None:
+            usage_us, cores = cpu
+            last = _SYS_CPU_LAST
+            if last["usage_us"] is not None and usage_us > last["usage_us"] and wall_us > last["wall_us"]:
+                cpu_pct = round(100.0 * (usage_us - last["usage_us"]) / ((wall_us - last["wall_us"]) * cores))
+            last.update(usage_us=usage_us, wall_us=wall_us)
+            scope = "container"
+        else:  # not containerized: host CPU via jiffy delta
+            total, idle = _read_cpu_times()
+            prev = _SYS_CPU_LAST.get("host")
+            if prev and total > prev[0]:
+                cpu_pct = round(100.0 * (1.0 - (idle - prev[1]) / (total - prev[0])))
+            _SYS_CPU_LAST["host"] = (total, idle)
+
+        ram = None
+        mem = _read_cgroup_mem()
+        if mem is not None:
+            used, total = mem
+            scope = "container"
+            if total is None:  # unlimited container: measure against host RAM
+                host_total, _ = _read_mem_kb()
+                if host_total:
+                    total = host_total * 1024
+        else:
+            mem_total, mem_avail = _read_mem_kb()
+            if mem_total and mem_avail is not None:
+                used, total = (mem_total - mem_avail) * 1024, mem_total * 1024
+            else:
+                used, total = None, None
+        if used is not None:
+            ram = {
+                "pct": round(100.0 * used / total) if total else None,
+                "used_mb": used // (1024 * 1024),
+                "total_mb": (total // (1024 * 1024)) if total else None,
+            }
+        return jsonify({"scope": scope, "cpu_pct": cpu_pct, "ram": ram})
+    except Exception as exc:
+        logger.warning("system stats unavailable: %s", exc)
+        return jsonify({"scope": "host", "cpu_pct": None, "ram": None})
+
+
 @app.route("/api/metrics/<event_id>", methods=["GET"])
 def metrics_detail_api(event_id):
     data = get_metrics_for_events(config, [event_id]).get(event_id)

@@ -538,6 +538,11 @@
                 refreshingEvents: false,
                 openEventIds: new Set(),
                 eventPlates: [],
+                platesLoading: false,
+                mediaLoading: false,
+                mediaError: false,
+                snapLoading: false,
+                snapError: false,
                 selectedPlateId: null,
                 sidebarCollapsed: localStorage.getItem('platebook.sidebarCollapsed') === '1',
                 toggleSidebar() {
@@ -563,6 +568,20 @@
                 startStatusPolling() {
                     this.refreshDetectionStatus();
                     setInterval(() => this.refreshDetectionStatus(), 15000);
+                },
+                sys: { cpu_pct: null, ram: null },
+                startStatsPolling() {
+                    const poll = async () => {
+                        try {
+                            const r = await fetch('/api/system/stats');
+                            const j = await r.json();
+                            this.sys = j;
+                        } catch (e) { /* keep last values */ }
+                    };
+                    poll();
+                    // second quick call so the CPU% delta is available right away
+                    setTimeout(poll, 1200);
+                    setInterval(poll, 5000);
                 },
                 async refreshEvents() {
                     if (this.refreshingEvents) return;
@@ -594,6 +613,9 @@
                         }
                     } catch (e) { /* keep the current view on transient errors */ }
                     finally { this.refreshingEvents = false; }
+                },
+                evFinished(s) {
+                    return !!(s && s.finished_at);
                 },
                 eventFieldEntries() {
                     const dateKeys = ['created_at', 'finished_at', 'updated_at', 'detected_at', 'identified_at'];
@@ -628,10 +650,13 @@
                     this.selectedType = type;
                     this.selected = data;
                     this.media = type === 'plate' ? 'snapshot' : 'video';
+                    this.mediaLoading = true;
+                    this.mediaError = false;
                     if (type === 'event' && data && data.event_id) this.loadEventPlates(data.event_id);
                     else this.eventPlates = [];
                 },
                 async loadEventPlates(eventId) {
+                    this.platesLoading = true;
                     this.eventPlates = [];
                     try {
                         const resp = await fetch('/plate-events/' + encodeURIComponent(eventId));
@@ -644,6 +669,7 @@
                             this.selectedPlateId = best ? best.plate_event_id : null;
                         }
                     } catch (e) { this.eventPlates = []; this.selectedPlateId = null; }
+                    finally { this.platesLoading = false; }
                 },
                 async resetRunSettings() {
                     // the Run Debug toolbar always reverts to the saved settings
@@ -1165,6 +1191,25 @@
             return value ?? 'N/A';
         }
 
+        window.parseTrigger = function (s) {
+            const out = { by: '—', hits: null, vehicle: null, confidence: null, crop: null, after: null };
+            if (!s) return out;
+            if (/(\d+) consecutive/.test(s)) { out.by = 'Vehicle detector'; out.hits = +RegExp.$1; }
+            else if (/saw nothing/i.test(s)) out.by = 'Motion only';
+            else if (/plate/i.test(s)) out.by = 'Plate read';
+            const lm = s.match(/(?:^|, )([a-z]+) ([0-9.]+)(?:,|$)/i);
+            if (lm && lm[1].length <= 12) {
+                out.vehicle = lm[1];
+                out.confidence = Math.round(parseFloat(lm[2]) * 100) + '%';
+            }
+            const cm = s.match(/crop ([0-9]+x[0-9]+)/i);
+            if (cm) out.crop = cm[1];
+            const am = s.match(/([0-9.]+)s after/i);
+            if (am) out.after = am[1] + 's';
+            return out;
+        };
+        window.edShortTime = function (v) { return (v || '—').slice(0, 19); };
+
         let eventFilter = { mode: 'all', plate: '' };
 
         function eventMatches(rowData) {
@@ -1211,7 +1256,7 @@
             });
             const visible = all.filter(g => g.style.display !== 'none').length;
             const countEl = document.getElementById('eventCount');
-            if (countEl) countEl.textContent = visible + ' of ' + all.length + ' events';
+            if (countEl) countEl.textContent = '(' + visible + ')';
             const pag = document.getElementById('pagination');
             if (pag) pag.innerHTML = '';
         }
@@ -1229,7 +1274,7 @@
         });
     </script>
 </head>
-<body x-data x-init="$store.ui.startStatusPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
+<body x-data x-init="$store.ui.startStatusPolling(); $store.ui.startStatsPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
     <header class="topbar">
         <div class="brand">
             <img class="brand-logo" src="/static/icon.png" alt="PlateBook">
@@ -1282,76 +1327,146 @@
                     <span id="detectionStatusBadge" class="badge"
                           :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
                           x-text="$store.ui.detectionStatusLabel"></span>
+                    <div class="sys-stats" x-cloak x-show="$store.ui.sys.ram !== null || $store.ui.sys.cpu_pct !== null"
+                         :title="($store.ui.sys.scope === 'container' ? 'Container usage' : 'Host usage') + ' (updates every 5s)'">
+                        <span class="sys-stat">CPU <b x-text="$store.ui.sys.cpu_pct == null ? '—' : $store.ui.sys.cpu_pct + '%'"></b></span>
+                        <span class="sys-stat">RAM <b x-text="$store.ui.sys.ram ? $store.ui.sys.ram.pct + '%' : '—'"></b></span>
+                        <span class="sys-stat faint" x-show="$store.ui.sys.ram"
+                              x-text="($store.ui.sys.ram.used_mb / 1024).toFixed(1) + ($store.ui.sys.ram.total_mb ? '/' + ($store.ui.sys.ram.total_mb / 1024).toFixed(1) + ' GB' : ' GB')"></span>
+                    </div>
                 </div>
-                <div id="eventsCard">
+                <div style="position: relative;">
+                    <div id="eventsCard">
 {% include "_events_card.html" %}
+                    </div>
+                    <div class="list-skel-overlay" x-cloak x-show="$store.ui.refreshingEvents">
+                        <div class="skel-row" style="animation-delay: 0s"></div>
+                        <div class="skel-row" style="animation-delay: .15s"></div>
+                        <div class="skel-row" style="animation-delay: .3s"></div>
+                        <div class="skel-row" style="animation-delay: .45s"></div>
+                        <div class="skel-row" style="animation-delay: .6s"></div>
+                    </div>
                 </div>
 
-                <template x-if="$store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.metrics">
-                        <div x-data="{ get m() { return ($store.ui.selected?.metrics || {}).timings || {} }, get mods() { return ($store.ui.selected?.metrics || {}).models || {} }, get cfg() { return ($store.ui.selected?.metrics || {}).settings || {} } }" class="bench-card">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                                <h2 class="card-title" style="font-size:14px;">Event Details</h2>
-                                <span class="badge"
-                                      :class="m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')"
-                                      x-text="m.headroom ? m.headroom + 'x realtime' : '—'"></span>
-                            </div>
-                            <div class="bench-stats">
-                                <div><span class="muted">Source</span><b x-text="(m.source_resolution || '—') + ' @ ' + (m.source_fps || '—') + 'fps'"></b></div>
-                                <div><span class="muted">Frames</span><b x-text="m.frames_total + ' total · ' + m.frames_processed + ' predicted (every ' + m.processed_every + ')'"></b></div>
-                                <div><span class="muted">Video time</span><b x-text="(m.duration_s || '—') + 's'"></b></div>
-                                <div><span class="muted">Processing time</span><b x-text="m.total_s + 's'"></b></div>
-                                <div><span class="muted">Processing at</span><b class="mono" x-text="m.processing_resolution"></b></div>
-                                <div><span class="muted">Budget / measured</span><b x-text="(m.realtime_budget_ms || '—') + 'ms / ' + m.per_frame_ms + 'ms'"></b></div>
-                            </div>
-                            <div class="section">
-                                <h3 class="section-title">Models</h3>
-                                <div class="bench-stats">
-                                    <div><span class="muted">Plate detector</span><b class="mono" x-text="mods.plate_detector_model || '—'"></b></div>
-                                    <div><span class="muted">OCR model</span><b class="mono" x-text="mods.ocr_model || '—'"></b></div>
-                                    <div x-show="(cfg.detection_mode || '') !== 'frigate'"><span class="muted">Vehicle model</span><b class="mono" x-text="mods.vehicle_model || '—'"></b></div>
+                        <div x-data="{
+                              get m() { return ($store.ui.selected?.metrics || {}).timings || {} },
+                              get mods() { return ($store.ui.selected?.metrics || {}).models || {} },
+                              get cfg() { return ($store.ui.selected?.metrics || {}).settings || {} },
+                              get ev() { return $store.ui.selected || {} },
+                              get trig() { return window.parseTrigger(this.ev.trigger || '') },
+                              get plates() { return $store.ui.eventPlates || [] },
+                              get pending() {
+                                  // nothing selected yet, plates fetching, or the event still processing
+                                  return !this.$store.ui.selected
+                                      || this.$store.ui.platesLoading === true
+                                      || !this.$store.ui.evFinished(this.$store.ui.selected);
+                              },
+                              get statusVal() {
+                                  const s = this.$store.ui.selected;
+                                  if (!s) return null;
+                                  return this.$store.ui.evFinished(s) ? 'Closed' : 'Processing';
+                              },
+                              get headroomVal() {
+                                  return this.m.headroom != null ? this.m.headroom + 'x realtime' : null;
+                              },
+                              get duration() {
+                                  const s = this.ev;
+                                  if (!s.created_at || !s.finished_at) return null;
+                                  const ms = new Date(String(s.finished_at).slice(0, 19).replace(' ', 'T'))
+                                           - new Date(String(s.created_at).slice(0, 19).replace(' ', 'T'));
+                                  return ms > 0 ? Math.round(ms / 1000) + 's' : null;
+                              },
+                              skval(v) { return (v === null || v === undefined || v === '') ? (this.pending ? '' : '—') : v; },
+                              skcls(v) { return (v === null || v === undefined || v === '') && this.pending ? 'ed-skel' : ''; },
+                              }" class="bench-card">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                                <h2 class="card-title" style="font-size:14px; margin:0;">Event Details</h2>
+                                <div style="display:flex; gap:6px; align-items:center;">
+                                    <span class="badge" :class="skcls(statusVal) || ($store.ui.selected ? ($store.ui.evFinished($store.ui.selected) ? 'badge-green' : 'badge-amber') : '')"
+                                          x-text="skval(statusVal)"></span>
+                                    <span class="badge" :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
+                                          x-text="skval(headroomVal)"></span>
+                                    <span class="badge badge-green" :class="skcls(duration)" x-text="skval(duration)"></span>
                                 </div>
                             </div>
-                            <div class="section">
-                                <h3 class="section-title">Settings Snapshot</h3>
-                                <div class="bench-stats">
-                                    <div><span class="muted">Frame skip</span><b x-text="cfg.frame_skip ?? '—'"></b></div>
-                                    <div><span class="muted">Resize factor</span><b x-text="cfg.resize_factor ?? '—'"></b></div>
-                                    <div><span class="muted">Fuzzy match</span><b x-text="cfg.fuzzy_match ?? '—'"></b></div>
-                                    <div><span class="muted">Timeout</span><b x-text="cfg.detection_timeout_in_sec ?? '—'"></b></div>
-                                    <div><span class="muted">Mode</span><b x-text="cfg.detection_mode ?? '—'"></b></div>
-                                    <div><span class="muted">Event window</span><b x-text="cfg.continuous_event_window_sec ?? '—'"></b></div>
+
+                            <div class="ed-scroll">
+                                <div class="detail-plates">
+                                    <h2 class="ed-sec-title">Detected Plates</h2>
+                                    <div class="event-list plate-list-scroll">
+                                        <template x-if="pending && !$store.ui.eventPlates.length">
+                                            <div>
+                                                <div class="skel-row" style="animation-delay: 0s"></div>
+                                                <div class="skel-row" style="animation-delay: .15s"></div>
+                                                <div class="skel-row" style="animation-delay: .3s"></div>
+                                            </div>
+                                        </template>
+                                        <template x-for="pl in $store.ui.eventPlates" :key="pl.plate_event_id">
+                                            <div class="event-item plate-row" :class="$store.ui.selectedPlateId === pl.plate_event_id ? 'plate-selected' : ''"
+                                                 @click="$store.ui.selectedPlateId = pl.plate_event_id">
+                                                <b x-text="pl.detected_plate || '—'"></b>
+                                                <span class="badge" :class="$store.ui.confidenceBelowFuzzy(pl.confidence) ? 'badge-amber' : 'badge-green'" x-text="pl.confidence || ''"></span>
+                                                <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
+                                            </div>
+                                        </template>
+                                        <p x-show="!pending && !$store.ui.eventPlates.length" class="muted">No plates found in this event</p>
+                                    </div>
                                 </div>
-                            </div>
-                            <div class="section">
-                                <h3 class="section-title">Event Details</h3>
-                                <div class="bench-stats">
-                                    <template x-for="[key, value] in $store.ui.eventFieldEntries()" :key="key">
-                                        <div><span class="muted" x-text="key"></span><b x-text="formatDetailValue(key, value)"></b></div>
-                                    </template>
+                                <div class="ed-section">
+                                    <h2 class="ed-sec-title">Detection</h2>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Vehicle</span><b class="mono" :class="skcls(trig.vehicle ? trig.vehicle + ' · ' + trig.confidence : null)" x-text="skval(trig.vehicle ? trig.vehicle + ' · ' + trig.confidence : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Started</span><b :class="skcls(ev.created_at)" x-text="skval(ev.created_at ? window.edShortTime(ev.created_at) : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Ended</span><b :class="skcls(ev.finished_at)" x-text="skval(ev.finished_at ? window.edShortTime(ev.finished_at) : null)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Camera</span><b :class="skcls(ev.camera_name)" x-text="skval(ev.camera_name)"></b></div>
+                                            <div class="ed-row"><span class="muted">Source</span><b class="mono" :class="skcls(m.source_resolution)" x-text="skval(m.source_resolution != null ? (m.source_resolution || '—') + ' @ ' + (m.source_fps || '—') + 'fps' : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Direction</span><b :class="skcls(((plates || []).find(p => p.direction) || {}).direction)" x-text="skval(((plates || []).find(p => p.direction) || {}).direction)"></b></div>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="bench-stats" x-show="$store.ui.eventPlates?.some(p => p.direction)">
-                                    <div>
-                                        <span class="muted">Direction</span>
-                                        <b x-text="(($store.ui.eventPlates || []).find(p => p.direction) || {}).direction || '—'"></b>
+                                <div class="ed-section">
+                                    <h2 class="ed-sec-title">Event</h2>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Event ID</span><b class="mono" :class="skcls(ev.event_id)" x-text="skval(ev.event_id)"></b></div>
+                                            <div class="ed-row"><span class="muted">Type</span><b :class="skcls(ev.event_type)" x-text="skval(ev.event_type)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Processing at</span><b class="mono" :class="skcls(m.processing_resolution)" x-text="skval(m.processing_resolution)"></b></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="ed-section" x-show="cfg && Object.keys(cfg).length || mods.plate_detector_model || mods.ocr_model || mods.vehicle_model || pending">
+                                    <h2 class="ed-sec-title">Settings</h2>
+                                    <div class="ed-group">Models</div>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Plate detector</span><b class="mono" :class="skcls(mods.plate_detector_model)" x-text="skval(mods.plate_detector_model)"></b></div>
+                                            <div class="ed-row"><span class="muted">OCR</span><b class="mono" :class="skcls(mods.ocr_model)" x-text="skval(mods.ocr_model)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row" x-show="mods.vehicle_model || pending"><span class="muted">Vehicle detector</span><b class="mono" :class="skcls(mods.vehicle_model)" x-text="skval(mods.vehicle_model)"></b></div>
+                                        </div>
+                                    </div>
+                                    <div class="ed-group">Detection</div>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Event window</span><b :class="skcls(cfg.continuous_event_window_sec)" x-text="skval(cfg.continuous_event_window_sec ? cfg.continuous_event_window_sec + 's' : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Frame skip</span><b :class="skcls(cfg.frame_skip)" x-text="skval(cfg.frame_skip)"></b></div>
+                                            <div class="ed-row"><span class="muted">Fuzzy match</span><b :class="skcls(cfg.fuzzy_match)" x-text="skval(cfg.fuzzy_match)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Resize factor</span><b :class="skcls(cfg.resize_factor)" x-text="skval(cfg.resize_factor)"></b></div>
+                                            <div class="ed-row"><span class="muted">Timeout</span><b :class="skcls(cfg.detection_timeout_in_sec)" x-text="skval(cfg.detection_timeout_in_sec != null ? cfg.detection_timeout_in_sec + 's' : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Mode</span><b :class="skcls(cfg.detection_mode)" x-text="skval(cfg.detection_mode)"></b></div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
-                            <div class="section detail-plates">
-                                <h2 class="card-title" style="font-size:13px; margin-bottom:8px;">Detected Plates</h2>
-                                <div class="event-list plate-list-scroll">
-                                    <template x-for="pl in $store.ui.eventPlates" :key="pl.plate_event_id">
-                                        <div class="event-item plate-row" :class="$store.ui.selectedPlateId === pl.plate_event_id ? 'plate-selected' : ''"
-                                             @click="$store.ui.selectedPlateId = pl.plate_event_id">
-                                            <b x-text="pl.detected_plate || '—'"></b>
-                                            <span class="badge" :class="$store.ui.confidenceBelowFuzzy(pl.confidence) ? 'badge-amber' : 'badge-green'" x-text="pl.confidence || ''"></span>
-                                            <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
-                                        </div>
-                                    </template>
-                                    <p x-show="!$store.ui.eventPlates.length" class="muted">No plates found in this event</p>
-                                </div>
-                            </div>
                         </div>
-                </template>
 
                 <div class="card panel events-replay">
                     <div class="media-tabs">
@@ -1367,46 +1482,68 @@
                     </div>
                     <div class="media-box media-16x9" x-ref="mediaBox">
                         <template x-if="$store.ui.media === 'snapshot' && $store.ui.snapshotUrl">
-                            <img :src="$store.ui.snapshotUrl" alt="Snapshot">
+                            <img :src="$store.ui.snapshotUrl" alt="Snapshot" x-show="!$store.ui.mediaError"
+                                 @load="$store.ui.mediaLoading = false; $store.ui.mediaError = false"
+                                 @error="$store.ui.mediaLoading = false; $store.ui.mediaError = true">
                         </template>
-                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl">
-                            <video :src="$store.ui.videoUrl" controls></video>
+                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl && $store.ui.evFinished($store.ui.selected)">
+                            <video :src="$store.ui.videoUrl" controls x-show="!$store.ui.mediaError"
+                                   @loadstart="$store.ui.mediaLoading = true; $store.ui.mediaError = false"
+                                   @canplay="$store.ui.mediaLoading = false"
+                                   @error="$store.ui.mediaLoading = false; $store.ui.mediaError = true"></video>
                         </template>
                         <template x-if="!$store.ui.selected">
                             <p class="media-placeholder">👆 Select an event or plate to see details</p>
                         </template>
+                        <template x-if="$store.ui.selected && ($store.ui.mediaLoading || $store.ui.mediaError || ($store.ui.media === 'video' && (!$store.ui.videoUrl || !$store.ui.evFinished($store.ui.selected))))">
+                            <div class="media-skel">
+                                <div class="ed-skel" style="width: 120px;"></div>
+                                <span class="muted" x-text="$store.ui.mediaError || ($store.ui.media === 'video' && !$store.ui.videoUrl) ? 'Not available' : (!$store.ui.evFinished($store.ui.selected) ? 'Recording…' : 'Loading…')"></span>
+                            </div>
+                        </template>
                     </div>
-                    <template x-if="$store.ui.selectedType === 'event' && $store.ui.selectedPlateId">
-                        <div>
-                            <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate + ' - Snapshot'"></h2></div>
-                            <div class="media-box media-16x9 plate-snapshot-box">
-                                <img :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate">
-                            </div>
+                    <div x-effect="if ($store.ui.selectedPlateId) { $store.ui.snapLoading = true; $store.ui.snapError = false; }">
+                        <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate ? (($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId)).detected_plate + ' - Snapshot' : 'Snapshot'"></h2></div>
+                        <div class="media-box media-16x9 plate-snapshot-box">
+                            <img x-show="$store.ui.selectedPlateId && !$store.ui.snapError" :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate"
+                                 @load="$store.ui.snapLoading = false; $store.ui.snapError = false"
+                                 @error="$store.ui.snapLoading = false; $store.ui.snapError = true">
+                            <template x-if="!$store.ui.selectedPlateId || $store.ui.snapLoading || $store.ui.snapError">
+                                <div class="media-skel">
+                                    <div class="ed-skel" style="width: 120px;"></div>
+                                    <span class="muted" x-text="$store.ui.snapError ? 'Snapshot unavailable' : (!$store.ui.selectedPlateId ? 'Select a plate' : 'Loading…')"></span>
+                                </div>
+                            </template>
                         </div>
-                    </template>
-                    <template x-if="$store.ui.selectedType === 'event' && $store.ui.selectedPlateId">
-                        <div class="vehicle-details-wrap">
-                            <div class="panel-header">
-                                <h2 class="card-title">Vehicle Details</h2>
-                                <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
-                            </div>
-                            <div class="vehicle-details">
-                                <template x-if="$store.ui.selectedPlate?.identified === 1">
-                                    <div class="detail-grid">
-                                        <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Model</span><b x-text="$store.ui.selectedPlate.vehicle_model || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Owner</span><b x-text="$store.ui.selectedPlate.vehicle_owner || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Confidence</span><b x-text="$store.ui.selectedPlate.confidence || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
-                                    </div>
-                                </template>
-                                <template x-if="$store.ui.selectedPlate?.identified !== 1">
-                                    <div class="empty">No registered vehicle match for this plate.</div>
-                                </template>
-                            </div>
+                    </div>
+                    <div class="vehicle-details-wrap">
+                        <div class="panel-header">
+                            <h2 class="card-title">Vehicle Details</h2>
+                            <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
                         </div>
-                    </template>
+                        <div class="vehicle-details">
+                            <template x-if="$store.ui.selectedPlate?.identified === 1">
+                                <div class="detail-grid">
+                                    <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Model</span><b x-text="$store.ui.selectedPlate.vehicle_model || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Owner</span><b x-text="$store.ui.selectedPlate.vehicle_owner || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Confidence</span><b x-text="$store.ui.selectedPlate.confidence || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
+                                </div>
+                            </template>
+                            <template x-if="$store.ui.selectedPlate && $store.ui.selectedPlate?.identified !== 1">
+                                <div class="empty">No registered vehicle match for this plate.</div>
+                            </template>
+                            <template x-if="!$store.ui.selectedPlate">
+                                <div class="detail-grid">
+                                    <div class="skel-row" style="animation-delay: 0s"></div>
+                                    <div class="skel-row" style="animation-delay: .15s"></div>
+                                    <div class="skel-row" style="animation-delay: .3s"></div>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
