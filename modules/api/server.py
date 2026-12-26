@@ -226,7 +226,16 @@ def metrics_list_api():
     })
 
 
-_SYS_CPU_LAST = {"usage_us": None, "wall_us": None}
+_system_cpu_last = {"usage_us": None, "wall_us": None}
+
+
+@app.after_request
+def _no_cache_html(response):
+    """HTML must always revalidate: after a deploy the browser must pick up
+    the new markup instead of serving a stale page from cache."""
+    if response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
 
 
 def _cgroup_cores(root="/sys/fs/cgroup"):

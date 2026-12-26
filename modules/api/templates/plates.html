@@ -1356,8 +1356,10 @@
                               get trig() { return window.parseTrigger(this.ev.trigger || '') },
                               get plates() { return $store.ui.eventPlates || [] },
                               get pending() {
-                                  // nothing selected yet, plates fetching, or the event still processing
+                                  // nothing selected yet, a refresh is in flight,
+                                  // plates fetching, or the event still processing
                                   return !this.$store.ui.selected
+                                      || this.$store.ui.refreshingEvents === true
                                       || this.$store.ui.platesLoading === true
                                       || !this.$store.ui.evFinished(this.$store.ui.selected);
                               },
@@ -1486,7 +1488,7 @@
                                  @load="$store.ui.mediaLoading = false; $store.ui.mediaError = false"
                                  @error="$store.ui.mediaLoading = false; $store.ui.mediaError = true">
                         </template>
-                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl && $store.ui.evFinished($store.ui.selected)">
+                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl && $store.ui.evFinished($store.ui.selected) && !$store.ui.refreshingEvents">
                             <video :src="$store.ui.videoUrl" controls x-show="!$store.ui.mediaError"
                                    @loadstart="$store.ui.mediaLoading = true; $store.ui.mediaError = false"
                                    @canplay="$store.ui.mediaLoading = false"
@@ -1495,7 +1497,7 @@
                         <template x-if="!$store.ui.selected">
                             <p class="media-placeholder">👆 Select an event or plate to see details</p>
                         </template>
-                        <template x-if="$store.ui.selected && ($store.ui.mediaLoading || $store.ui.mediaError || ($store.ui.media === 'video' && (!$store.ui.videoUrl || !$store.ui.evFinished($store.ui.selected))))">
+                        <template x-if="$store.ui.selected && ($store.ui.mediaLoading || $store.ui.mediaError || $store.ui.refreshingEvents || ($store.ui.media === 'video' && (!$store.ui.videoUrl || !$store.ui.evFinished($store.ui.selected))))">
                             <div class="media-skel">
                                 <div class="ed-skel" style="width: 120px;"></div>
                                 <span class="muted" x-text="$store.ui.mediaError || ($store.ui.media === 'video' && !$store.ui.videoUrl) ? 'Not available' : (!$store.ui.evFinished($store.ui.selected) ? 'Recording…' : 'Loading…')"></span>
@@ -1505,10 +1507,10 @@
                     <div x-effect="if ($store.ui.selectedPlateId) { $store.ui.snapLoading = true; $store.ui.snapError = false; }">
                         <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate ? (($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId)).detected_plate + ' - Snapshot' : 'Snapshot'"></h2></div>
                         <div class="media-box media-16x9 plate-snapshot-box">
-                            <img x-show="$store.ui.selectedPlateId && !$store.ui.snapError" :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate"
+                            <img x-show="$store.ui.selectedPlateId && !$store.ui.snapError && !$store.ui.refreshingEvents" :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate"
                                  @load="$store.ui.snapLoading = false; $store.ui.snapError = false"
                                  @error="$store.ui.snapLoading = false; $store.ui.snapError = true">
-                            <template x-if="!$store.ui.selectedPlateId || $store.ui.snapLoading || $store.ui.snapError">
+                            <template x-if="!$store.ui.selectedPlateId || $store.ui.snapLoading || $store.ui.snapError || $store.ui.refreshingEvents">
                                 <div class="media-skel">
                                     <div class="ed-skel" style="width: 120px;"></div>
                                     <span class="muted" x-text="$store.ui.snapError ? 'Snapshot unavailable' : (!$store.ui.selectedPlateId ? 'Select a plate' : 'Loading…')"></span>
@@ -1522,7 +1524,7 @@
                             <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
                         </div>
                         <div class="vehicle-details">
-                            <template x-if="$store.ui.selectedPlate?.identified === 1">
+                            <template x-if="$store.ui.selectedPlate?.identified === 1 && !$store.ui.refreshingEvents">
                                 <div class="detail-grid">
                                     <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
                                     <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
@@ -1532,10 +1534,10 @@
                                     <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
                                 </div>
                             </template>
-                            <template x-if="$store.ui.selectedPlate && $store.ui.selectedPlate?.identified !== 1">
+                            <template x-if="$store.ui.selectedPlate && $store.ui.selectedPlate?.identified !== 1 && !$store.ui.refreshingEvents">
                                 <div class="empty">No registered vehicle match for this plate.</div>
                             </template>
-                            <template x-if="!$store.ui.selectedPlate">
+                            <template x-if="!$store.ui.selectedPlate || $store.ui.refreshingEvents">
                                 <div class="detail-grid">
                                     <div class="skel-row" style="animation-delay: 0s"></div>
                                     <div class="skel-row" style="animation-delay: .15s"></div>
