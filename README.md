@@ -215,7 +215,7 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `continuous_motion_threshold` | `150` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
-| `continuous_event_window_sec` | `30` | Hard stop: an episode runs at most this long from its start, even if the car is still in view. The next trigger starts a new event. |
+| `continuous_event_window_sec` | `30` | MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame). The next trigger starts a new event. |
 | `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). The same car parked in the same spot stays filtered afterwards. |
 
 ### Frigate and MQTT

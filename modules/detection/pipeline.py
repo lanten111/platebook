@@ -197,15 +197,15 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
     current_car_boxes = []
     car_gate = vehicle_gate
-    car_interval = frame_skip
+    CAR_MISS_LIMIT = 6  # consecutive vehicle-detection passes without a car → episode ends early
     if car_gate is None and (debug_mode == "car" or car_detections is not None):
         from modules.continuous.gates import VehicleGate
         car_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
         )
-        if debug_mode == "car":
-            car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
+    if car_gate is not None and (episode_controller is not None or debug_mode == "car"):
+        car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
     collect_reads = isinstance(stats, dict)
     stats = stats if collect_reads else {}
     raw_reads = []  # per-read tracking for the benchmark (only when stats requested)
@@ -215,6 +215,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     t_first_record = None  # wall time when the clip recorder started writing
     rec_first_frame = None  # pipeline frame number of the first recorded frame
     rec_skip_deadline = 1.5  # never skip more than this many seconds of footage
+    car_miss_streak = 0  # consecutive car-detection passes with no vehicle (continuous episodes)
 
     def _detection_frame(source):
         """Downscale to the detection resolution, but only for frames that need it."""
@@ -312,6 +313,22 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 detected = car_gate.detect(detect_frame)
                 current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
                 car_overlay_track[frame_count] = current_car_boxes
+                if episode_controller is not None:
+                    # continuous episodes: the car-overlay loop doubles as
+                    # presence detection — when the model stops seeing the
+                    # vehicle, the episode ends early (the Event Window is
+                    # the maximum, not the target). A passing car that leaves
+                    # the frame shouldn't cost the full window of ALPR.
+                    if current_car_boxes:
+                        car_miss_streak = 0
+                    else:
+                        car_miss_streak += 1
+                        if car_miss_streak >= CAR_MISS_LIMIT:
+                            logger.info(
+                                f"[{event_id}] vehicle no longer detected for "
+                                f"{CAR_MISS_LIMIT} passes — ending episode early "
+                                f"(window cap not reached)")
+                            break
                 if collect_reads:
                     stats.setdefault("car_reads", []).extend([
                         {

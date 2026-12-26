@@ -348,7 +348,7 @@
                             <label class="label">Vehicle confidence <span class="req-restart" title="Requires restart" x-show="changed('continuous_vehicle_confidence')">*</span></label>
                             <input type="number" step="0.05" min="0.05" max="1" x-model.number="cfg.continuous_vehicle_confidence" class="input">
                         </div>
-                        <div title="Hard stop: an episode runs at most this long from its start, even if the car is still in view. The next trigger starts a new event.">
+                        <div title="MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame) — the window only caps it. The next trigger starts a new event.">
                             <label class="label">Event Window (sec) <span class="req-restart" title="Requires restart" x-show="changed('continuous_event_window_sec')">*</span></label>
                             <input type="number" x-model.number="cfg.continuous_event_window_sec" class="input">
                         </div>
