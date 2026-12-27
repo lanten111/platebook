@@ -202,7 +202,7 @@ class ContinuousWatcher:
             # time-bounded) — map the overlay track onto where the clip starts
             rec_first = stats.get("rec_first_frame")
             kwargs = {"frame_offset": (rec_first - 1) if rec_first else REC_SKIP,
-                      "car_track": car_track}
+                      "car_track": car_track, "camera_name": camera_name}
             executor = getattr(self.config, "replay_executor", None) or getattr(self.config, "executor", None)
             if executor is not None:
                 executor.submit(burn_overlay_replay_local, *args, **kwargs)

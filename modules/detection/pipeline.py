@@ -625,13 +625,14 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     burn_overlay_replay_local(
                         config, event_id, overlay_track, real_fps, processing_resolution,
                         frame_offset=burn_offset, car_track=car_overlay_track,
+                        camera_name=camera_name,
                     )
                 else:
                     pool = getattr(config, "replay_executor", None) or config.executor
                     pool.submit(
                         burn_overlay_replay_local, config, event_id, overlay_track,
                         real_fps, processing_resolution, frame_offset=burn_offset,
-                        car_track=car_overlay_track,
+                        car_track=car_overlay_track, camera_name=camera_name,
                     )
             elif recording:
                 from modules.replay.overlay import convert_clip_to_webm

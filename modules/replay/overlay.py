@@ -14,10 +14,63 @@ import os
 import tempfile
 
 import cv2
+import numpy as np
+
 from platebook.video.helpers import draw_annotations
+from platebook.zones import zone_functions
 from platebook.logger import setup_logger
 
 logger = setup_logger(__name__)
+
+_ZONE_COLORS = {  # BGR, by wired role — include wins, then last, then first
+    "include": (0, 255, 0),
+    "last": (0, 0, 255),
+    "first": (0, 165, 255),
+}
+_ZONE_DEFAULT_COLOR = (255, 255, 255)
+
+
+def _camera_zones(config, camera_name):
+    """The camera object whose replay this is (None when unknown)."""
+    if not camera_name:
+        return None
+    for camera in (getattr(config, "cameras", None) or []):
+        if str(getattr(camera, "name", "") or "") == camera_name:
+            return camera
+    return None
+
+
+def _zone_color(name, camera):
+    roles = zone_functions(camera).get(str(name).strip().lower(), set())
+    for role in ("include", "last", "first"):
+        if role in roles:
+            return _ZONE_COLORS[role]
+    return _ZONE_DEFAULT_COLOR
+
+
+def _draw_zones(frame, camera, res, font):
+    """Draw the camera's saved polygons onto a replay frame. Zones are
+    static, so this runs on every frame; normalized points scale directly
+    to whatever resolution the clip is encoded at."""
+    if camera is None:
+        return
+    height, width = res[1], res[0]
+    for zone in (getattr(camera, "polygons", None) or []):
+        points = zone.get("points") or []
+        if len(points) < 3:
+            continue
+        name = str(zone.get("name") or "").strip()
+        color = _zone_color(name, camera)
+        pts = np.array([[int(float(x) * width), int(float(y) * height)]
+                        for x, y in points], dtype=np.int32)
+        cv2.polylines(frame, [pts], isClosed=True, color=color, thickness=2)
+        if name:
+            px, py = int(pts[:, 0].min()), int(pts[:, 1].min())
+            py = max(int(font * 16) + 4, py)
+            cv2.putText(frame, name, (px, py), cv2.FONT_HERSHEY_SIMPLEX,
+                        font * 0.8, (0, 0, 0), max(1, int(font * 2.4)), cv2.LINE_AA)
+            cv2.putText(frame, name, (px, py), cv2.FONT_HERSHEY_SIMPLEX,
+                        font * 0.8, color, 1, cv2.LINE_AA)
 
 
 def _overlays_dir(config):
@@ -40,7 +93,8 @@ def save_overlay_track(config, event_id, overlay_track, app_fps, proc_res, car_t
 
 
 def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
-                       app_fps=None, same_clip=True, frame_offset=0, out_fps=None, car_track=None):
+                       app_fps=None, same_clip=True, frame_offset=0, out_fps=None, car_track=None,
+                       camera_name=None):
     """Burn the overlay track onto a clip, writing overlays/{event_id}.webm.
 
     same_clip=True maps track frames 1:1 onto the clip frames (debug runs,
@@ -77,6 +131,7 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
                 capture.release()
                 return
         clip_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        zone_camera = _camera_zones(config, camera_name)
 
         app_frames = sorted(int(k) for k in overlay_track.keys())
         car_frames = sorted(int(k) for k in (car_track or {}).keys())
@@ -109,6 +164,7 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
                     draw_annotations(frame, top, right, bottom, left, label,
                                      proc_res, encode_res, font_scale=font, draw_background=True,
                                      color=(0, 255, 255))
+                _draw_zones(frame, zone_camera, encode_res, font)
                 writer.write(frame)
         finally:
             capture.release()
@@ -144,7 +200,7 @@ def burn_overlay_replay(config, event_id, overlay_track, app_fps, proc_res, car_
         logger.error(f"[{event_id}] overlay replay failed: {e}")
 
 
-def burn_overlay_replay_local(config, event_id, overlay_track, app_fps, proc_res, frame_offset=0, out_fps=None, car_track=None):
+def burn_overlay_replay_local(config, event_id, overlay_track, app_fps, proc_res, frame_offset=0, out_fps=None, car_track=None, camera_name=None):
     """Burn the overlay track onto the locally stored clip for this event
     (debug/test uploads keep their original in clips_path / test_stream_dir)."""
     candidates = [
@@ -157,7 +213,7 @@ def burn_overlay_replay_local(config, event_id, overlay_track, app_fps, proc_res
         if candidate and os.path.isfile(candidate):
             burn_track_on_clip(config, event_id, overlay_track, proc_res, candidate,
                                app_fps=app_fps, same_clip=True, frame_offset=frame_offset,
-                               out_fps=out_fps, car_track=car_track)
+                               out_fps=out_fps, car_track=car_track, camera_name=camera_name)
             return
     logger.warning(f"[{event_id}] no local clip found for overlay replay")
 
