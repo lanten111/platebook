@@ -158,7 +158,8 @@ body {
 .settings-workspace .input { width: 100%; min-width: 0; box-sizing: border-box; }
 .settings-workspace .form-grid > div { min-width: 0; }
 .settings-workspace .span-2 { grid-column: 1 / -1; min-width: 0; }
-.settings-workspace .help { white-space: normal; overflow: visible; }
+.settings-workspace .triple-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; }
+@media (max-width: 720px) { .settings-workspace .triple-row { grid-template-columns: 1fr; } }.settings-workspace .help { white-space: normal; overflow: visible; }
 .settings-workspace .cameras-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .settings-workspace .cam-card { margin: 0; }
 @media (max-width: 760px) { .settings-workspace .cameras-grid { grid-template-columns: 1fr; } }
