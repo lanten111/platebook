@@ -642,7 +642,10 @@ def test_car_position_feeds_zone_sequence_and_resolves_direction(caplog):
         name="c1", rtsp_url=None, video_file_name="clip.mp4",
         polygons=[{"name": "Zone 1",
                    "points": [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]]}],
-        zones=["Zone 1"], first_zone="Zone 1", last_zone="Exit",
+        zones=["Zone 1"],
+        # zones run from the house outwards: the car sits in the street-side
+        # marker (last_zone) -> seen only there = entering
+        first_zone="Gate", last_zone="Zone 1",
     )
     ev = Mock()
     ev.vehicle_in_detection_zone = 1

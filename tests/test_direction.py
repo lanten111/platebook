@@ -18,10 +18,12 @@ def test_resolve_direction_returns_none_without_zones():
 
 
 def test_resolve_direction_from_entered_zones():
-    cam = _camera("driveway", "garage")
-    assert sp._resolve_direction(cam, ["Driveway"]) == "entering"
-    assert sp._resolve_direction(cam, ["garage"]) == "exiting"
-    assert sp._resolve_direction(cam, ["street"]) == "unknown"
+    """Zones run from the house outwards: first = gate side, last = street
+    side. An entering car crosses the street marker, an exiting one the gate."""
+    cam = _camera("driveway", "street")
+    assert sp._resolve_direction(cam, ["Street"]) == "entering"
+    assert sp._resolve_direction(cam, ["Driveway"]) == "exiting"
+    assert sp._resolve_direction(cam, ["garage"]) == "unknown"
 
 
 def test_process_results_persists_and_publishes_direction():
@@ -87,8 +89,10 @@ def test_frigate_caller_forwards_entered_zones_to_process_stream():
 
 def test_continuous_mode_resolves_direction_from_polygon_crossings():
     """No Frigate zones here: direction comes from the order of polygon
-    crossings -- the plate-box anchor enters the First zone polygon, then the
-    Last zone polygon, so process_results must receive direction="entering"."""
+    crossings. Zones run from the house outwards (First zone = gate side,
+    Last zone = street side) — the plate-box anchor enters the street strip
+    first, then the gate strip, so process_results must receive
+    direction="entering"."""
     import numpy as np
 
     camera = SimpleNamespace(
@@ -112,10 +116,10 @@ def test_continuous_mode_resolves_direction_from_polygon_crossings():
     config.alpr = Mock()
 
     class MovingBox:
-        """Plate box hops from the left strip to the right strip."""
+        """Plate box hops from the street strip to the gate strip."""
         boxes = iter([
-            (0, 1, 2, 3),     # anchor (0.25, 0.75) -> inside First zone
-            (3.2, 1, 4, 3),   # anchor (0.90, 0.75) -> inside Last zone
+            (3.2, 1, 4, 3),   # anchor (0.90, 0.75) -> inside Last zone (street)
+            (0, 1, 2, 3),     # anchor (0.25, 0.75) -> inside First zone (gate)
         ])
         def predict(self, frame):
             box = next(self.boxes, (3.2, 1, 4, 3))

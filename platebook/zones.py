@@ -197,10 +197,12 @@ def resolve_direction_from_sequence(sequence, first_zone, last_zone):
     """Infer travel direction from the order of polygon crossings.
 
     Called on every plate read, so direction is available as soon as the car
-    is seen. With BOTH markers present the crossing order decides (first ->
-    last is entering, last -> first is exiting). With only one marker seen,
-    the marker's role decides: crossing the path's first marker means the
-    car is entering; being seen only at the last marker means exiting."""
+    is seen. Zones run from the house outwards: the first zone sits at the
+    gate, the last zone at the street. A car ENTERING travels street → gate,
+    so last_zone crossed before first_zone is entering; the reverse is
+    exiting. With only one marker seen, the marker's role decides: being
+    seen at the street marker means the car is on the way in; being seen
+    only at the gate marker means it is heading back out."""
     first_zone = str(first_zone or "").strip().lower()
     last_zone = str(last_zone or "").strip().lower()
     if not first_zone or not last_zone:
@@ -213,9 +215,9 @@ def resolve_direction_from_sequence(sequence, first_zone, last_zone):
     if first_idx is not None and last_idx is not None:
         if first_idx == last_idx:
             return None
-        return "entering" if first_idx < last_idx else "exiting"
-    if first_idx is not None:
-        return "entering"   # the path's first marker — the car is on the way in
+        return "entering" if last_idx < first_idx else "exiting"
     if last_idx is not None:
-        return "exiting"    # only the end marker — the car is on the way out
+        return "entering"   # the street marker — the car is on the way in
+    if first_idx is not None:
+        return "exiting"    # only the gate marker — the car is heading out
     return None

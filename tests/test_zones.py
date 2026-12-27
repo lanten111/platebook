@@ -100,24 +100,26 @@ def test_filter_plate_results_uses_detection_box():
 
 def test_zone_sequence_and_direction_order():
     zones = [
-        _zone("entrance", [[0.0, 0.0], [0.3, 0.0], [0.3, 1.0], [0.0, 1.0]]),
-        _zone("exit", [[0.7, 0.0], [1.0, 0.0], [1.0, 1.0], [0.7, 1.0]]),
+        _zone("gate", [[0.0, 0.0], [0.3, 0.0], [0.3, 1.0], [0.0, 1.0]]),
+        _zone("street", [[0.7, 0.0], [1.0, 0.0], [1.0, 1.0], [0.7, 1.0]]),
     ]
-    sequence = update_zone_sequence([], 0.1, 0.5, zones)
-    assert sequence == ["entrance"]
+    # zones run from the house outwards: first marker = gate, last = street;
+    # a car ENTERING travels street -> gate
+    sequence = update_zone_sequence([], 0.9, 0.5, zones)
+    assert sequence == ["street"]
     # the direction function is called on every plate read — one marker is
-    # enough to decide (first marker seen = entering, per the fallback)
-    assert resolve_direction_from_sequence(sequence, "entrance", "exit") == "entering"
-    sequence = update_zone_sequence(sequence, 0.9, 0.5, zones)
-    assert sequence == ["entrance", "exit"]
-    assert resolve_direction_from_sequence(sequence, "entrance", "exit") == "entering"
+    # enough to decide (street marker seen = entering, per the fallback)
+    assert resolve_direction_from_sequence(sequence, "gate", "street") == "entering"
     sequence = update_zone_sequence(sequence, 0.1, 0.5, zones)
-    assert resolve_direction_from_sequence(sequence, "entrance", "exit") == "exiting"
-    assert resolve_direction_from_sequence(sequence, None, "exit") is None
-    # only the LAST marker seen -> exiting (a car first readable at the end
-    # of the path, the test_stream1 case mirrored)
-    assert resolve_direction_from_sequence(["exit"], "entrance", "exit") == "exiting"
-    assert resolve_direction_from_sequence([], "entrance", "exit") is None
+    assert sequence == ["street", "gate"]
+    assert resolve_direction_from_sequence(sequence, "gate", "street") == "entering"
+    sequence = update_zone_sequence(sequence, 0.9, 0.5, zones)
+    assert resolve_direction_from_sequence(sequence, "gate", "street") == "exiting"
+    assert resolve_direction_from_sequence(sequence, None, "street") is None
+    # only the GATE marker seen -> exiting (a car readable only at the house
+    # end of the path is heading back out)
+    assert resolve_direction_from_sequence(["gate"], "gate", "street") == "exiting"
+    assert resolve_direction_from_sequence([], "gate", "street") is None
 
 
 def test_direction_names_come_from_camera_fields():

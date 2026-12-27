@@ -685,9 +685,11 @@ def _resolve_direction(current_camera, entered_zones):
     if not first_zone and not last_zone:
         return None
     entered = [z.lower() for z in entered_zones if z]
-    if first_zone and str(first_zone).lower() in entered:
-        return "entering"
+    # zones run from the house outwards (first = gate, last = street): an
+    # entering car crosses the street marker, an exiting one the gate marker
     if last_zone and str(last_zone).lower() in entered:
+        return "entering"
+    if first_zone and str(first_zone).lower() in entered:
         return "exiting"
     return "unknown"
 

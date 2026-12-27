@@ -260,7 +260,7 @@ Each camera entry supports:
 | `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
 | `enabled` | Enable or disable the camera. |
 | `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
-| `first_zone` / `last_zone` | Entry/exit zones used for travel direction. |
+| `first_zone` / `last_zone` | Travel-direction markers. Zones run from the house outwards: `first_zone` is the zone at the gate, `last_zone` the one at the street. |
 
 ### Polygon zones (continuous mode)
 
@@ -271,8 +271,8 @@ field references its name:
 | Referenced in | Zone function |
 | --- | --- |
 | `zones` | Detection area — vehicles and plate reads whose box anchor falls outside these polygons are ignored. |
-| `first_zone` | Entry marker for travel direction. |
-| `last_zone` | Exit marker for travel direction. |
+| `first_zone` | Gate-side marker (house end) for travel direction. |
+| `last_zone` | Street-side marker for travel direction. |
 
 A zone referenced by no field is inert.
 
@@ -291,17 +291,19 @@ Behaviour:
 
 ### Direction detection
 
-Direction is derived from Frigate's `entered_zones` against the camera's first/last zones:
+Zones run **from the house outwards** — the first zone is at the gate, the last
+zone at the street. Direction is derived from the camera's first/last zones:
 
 | Field | Description |
 | --- | --- |
-| `first_zone` | Zone a vehicle enters first (for example `street` when coming from the road). |
-| `last_zone` | Zone a vehicle ends up in (for example `garage`). |
+| `first_zone` | Zone at the gate — where an arriving vehicle ends up (house end). |
+| `last_zone` | Zone at the street — where an arriving vehicle comes from. |
 
 How it resolves:
 
-- `first_zone` seen in the event's entered zones → `entering`
-- `last_zone` seen → `exiting`
+- Continuous mode: the crossing **order** decides — street (`last_zone`) crossed before gate (`first_zone`) → `entering`; the reverse → `exiting`.
+- Frigate mode: the street zone (`last_zone`) in the event's entered zones → `entering`; the gate zone (`first_zone`) → `exiting`.
+- Only the street zone seen → `entering`; only the gate zone seen → `exiting`.
 - both zones configured but neither entered → `unknown`
 - neither zone configured → no direction is stored or published
 
