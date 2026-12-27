@@ -194,14 +194,28 @@ def direction_names(camera):
 
 
 def resolve_direction_from_sequence(sequence, first_zone, last_zone):
-    """Infer travel direction from the order of polygon crossings."""
+    """Infer travel direction from the order of polygon crossings.
+
+    Called on every plate read, so direction is available as soon as the car
+    is seen. With BOTH markers present the crossing order decides (first ->
+    last is entering, last -> first is exiting). With only one marker seen,
+    the marker's role decides: crossing the path's first marker means the
+    car is entering; being seen only at the last marker means exiting."""
     first_zone = str(first_zone or "").strip().lower()
     last_zone = str(last_zone or "").strip().lower()
     if not first_zone or not last_zone:
         return None
     names = [str(name).strip().lower() for name in (sequence or [])]
+    if not names:
+        return None
     first_idx = max((i for i, name in enumerate(names) if name == first_zone), default=None)
     last_idx = max((i for i, name in enumerate(names) if name == last_zone), default=None)
-    if first_idx is None or last_idx is None or first_idx == last_idx:
-        return None
-    return "entering" if first_idx < last_idx else "exiting"
+    if first_idx is not None and last_idx is not None:
+        if first_idx == last_idx:
+            return None
+        return "entering" if first_idx < last_idx else "exiting"
+    if first_idx is not None:
+        return "entering"   # the path's first marker — the car is on the way in
+    if last_idx is not None:
+        return "exiting"    # only the end marker — the car is on the way out
+    return None

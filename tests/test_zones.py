@@ -105,13 +105,19 @@ def test_zone_sequence_and_direction_order():
     ]
     sequence = update_zone_sequence([], 0.1, 0.5, zones)
     assert sequence == ["entrance"]
-    assert resolve_direction_from_sequence(sequence, "entrance", "exit") is None
+    # the direction function is called on every plate read — one marker is
+    # enough to decide (first marker seen = entering, per the fallback)
+    assert resolve_direction_from_sequence(sequence, "entrance", "exit") == "entering"
     sequence = update_zone_sequence(sequence, 0.9, 0.5, zones)
     assert sequence == ["entrance", "exit"]
     assert resolve_direction_from_sequence(sequence, "entrance", "exit") == "entering"
     sequence = update_zone_sequence(sequence, 0.1, 0.5, zones)
     assert resolve_direction_from_sequence(sequence, "entrance", "exit") == "exiting"
     assert resolve_direction_from_sequence(sequence, None, "exit") is None
+    # only the LAST marker seen -> exiting (a car first readable at the end
+    # of the path, the test_stream1 case mirrored)
+    assert resolve_direction_from_sequence(["exit"], "entrance", "exit") == "exiting"
+    assert resolve_direction_from_sequence([], "entrance", "exit") is None
 
 
 def test_direction_names_come_from_camera_fields():

@@ -314,6 +314,28 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 detected = car_gate.detect(detect_frame)
                 current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
                 car_overlay_track[frame_count] = current_car_boxes
+                if episode_controller is not None and camera_polygons and current_car_boxes:
+                    # the CAR's own position feeds the zone sequence — direction
+                    # resolves as soon as the car is seen, regardless of whether
+                    # the plate is readable yet (plates only become readable
+                    # late in an approach; the car detector sees it early)
+                    top, right, bottom, left, _ = current_car_boxes[0]
+                    anchor = (
+                        ((left + right) / 2.0) / processing_resolution[0],
+                        bottom / processing_resolution[1],
+                    )
+                    zone_sequence = update_zone_sequence(
+                        polygon_zone_sequence.setdefault(event_id, []),
+                        anchor[0], anchor[1], camera_polygons,
+                    )
+                    polygon_zone_sequence[event_id] = zone_sequence
+                    car_direction = resolve_direction_from_sequence(
+                        zone_sequence, first_zone, last_zone)
+                    if car_direction and car_direction != polygon_direction:
+                        polygon_direction = car_direction
+                        logger.info(
+                            f"[{event_id}] frame {frame_count}: travel direction "
+                            f"resolved to {polygon_direction} from the car position")
                 if episode_controller is not None:
                     # continuous episodes: the car-overlay loop doubles as
                     # presence detection — when the model stops seeing the
