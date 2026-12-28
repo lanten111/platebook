@@ -15,6 +15,8 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 
 > **Warning:** Continuous mode keeps decoding your cameras and runs the vehicle detector, which uses a noticeable amount of CPU — especially with more than one camera. It is best used with **one camera** on a **low-resolution stream** (for example a substream at 720p or lower). If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
 
+> **Frigate mode timing:** Frigate mode only starts processing once Frigate reports an event over MQTT. If Frigate is slow to emit the `new` event (for example because its own detection pipeline is busy or the camera stream delivers frames late), PlateBook can miss the early part of an approach — the car may already be at or past the gate before processing begins, so plate reads can be missed entirely. This is a Frigate-side delay, not a PlateBook processing delay.
+
 ## Features
 
 ### Current
