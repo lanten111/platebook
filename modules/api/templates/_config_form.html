@@ -406,26 +406,6 @@
                                             x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
                             </div>
-                            <div>
-                                <label class="label">First Zone</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.first_zone" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'first_zone', cam.first_zone ? 'edit' : 'add')"
-                                            x-text="cam.first_zone ? 'Edit zone' : 'Add zone'"></button>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="label">Last Zone</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.last_zone" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'last_zone', cam.last_zone ? 'edit' : 'add')"
-                                            x-text="cam.last_zone ? 'Edit zone' : 'Add zone'"></button>
-                                </div>
-                            </div>
                             <div title="For a camera at the street instead of the gate: approaching cars get SMALLER, so the box-size direction is flipped (growing = exiting, shrinking = entering)."
                                  x-show="cfg.detection_mode === 'continuous'">
                                 <label class="label">Invert direction</label>

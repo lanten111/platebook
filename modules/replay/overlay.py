@@ -22,10 +22,8 @@ from platebook.logger import setup_logger
 
 logger = setup_logger(__name__)
 
-_ZONE_COLORS = {  # BGR, by wired role — include wins, then last, then first
+_ZONE_COLORS = {  # BGR, by wired role — include is green, unwired polygons default white
     "include": (0, 255, 0),
-    "last": (0, 0, 255),
-    "first": (0, 165, 255),
 }
 _ZONE_DEFAULT_COLOR = (255, 255, 255)
 
@@ -42,9 +40,8 @@ def _camera_zones(config, camera_name):
 
 def _zone_color(name, camera):
     roles = zone_functions(camera).get(str(name).strip().lower(), set())
-    for role in ("include", "last", "first"):
-        if role in roles:
-            return _ZONE_COLORS[role]
+    if "include" in roles:
+        return _ZONE_COLORS["include"]
     return _ZONE_DEFAULT_COLOR
 
 

@@ -23,7 +23,7 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - [x] Continuous mode — watch RTSP cameras directly without Frigate, gated by motion and vehicle detection
 - [x] Registered plates — manage owners, brands and models from the web UI
 - [x] Guest plates — temporary registrations that disable or delete themselves when they expire
-- [x] Polygon zones (continuous mode) — draw detection, trigger and entry/exit zones on a still frame
+- [x] Polygon zones (continuous mode) — draw detection zones on a still frame
 - [x] Detection destination — publish to MQTT or POST to a webhook
 - [x] Replay with plate overlays burned onto saved clips
 - [x] Benchmark screen — per-run timing graphs, models and settings snapshots
@@ -260,7 +260,6 @@ Each camera entry supports:
 | `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
 | `enabled` | Enable or disable the camera. |
 | `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
-| `first_zone` / `last_zone` | Travel-direction markers. Zones run from the house outwards: `first_zone` is the zone at the gate, `last_zone` the one at the street. |
 
 ### Polygon zones (continuous mode)
 
@@ -271,52 +270,31 @@ field references its name:
 | Referenced in | Zone function |
 | --- | --- |
 | `zones` | Detection area — vehicles and plate reads whose box anchor falls outside these polygons are ignored. |
-| `first_zone` | Gate-side marker (house end) for travel direction. |
-| `last_zone` | Street-side marker for travel direction. |
 
 A zone referenced by no field is inert.
 
 Drawing a zone:
 
 1. Set the **Detection mode** to *Continuous*.
-2. In **Settings → Cameras**, press **Add zone** next to the field you want to wire. The editor opens on a still frame — click to add points, drag to move them, right-click to remove (3+ points needed).
-3. The name is fixed when adding (`Zone 1`, `Trigger zone`, `First zone`, `Last zone`) and written into the field for you. Press **Edit zone** later to retype the name — renaming updates the field automatically, and **Delete** removes the polygon and clears the field.
+2. In **Settings → Cameras**, press **Add zone** next to **Zones**. The editor opens on a still frame — click to add points, drag to move them, right-click to remove (3+ points needed).
+3. The name is fixed when adding (`Zone 1`, `Trigger zone`) and written into the field for you. Press **Edit zone** later to retype the name — renaming updates the field automatically, and **Delete** removes the polygon and clears the field.
 4. Save the configuration. Polygons are stored per camera and survive restarts.
 
 Behaviour:
 
 - Vehicle detections and plate reads are filtered by the box **anchor** (bottom-centre of the bounding box) sitting inside the include zones.
-- Every crossing of a named polygon is recorded per event in a zone sequence.
-- Travel direction in continuous mode comes from the order of the `first_zone`/`last_zone` crossings in that sequence — see [Direction detection](#direction-detection).
 
 ### Direction detection
 
-Zones run **from the house outwards** — the first zone is at the gate, the last
-zone at the street. Direction is derived from the camera's first/last zones:
+Direction is derived from the **car-box size trend** — how the vehicle's bounding box grows as it approaches the camera and shrinks as it recedes. It works in both Frigate and continuous mode, with **no zones required**:
 
-| Field | Description |
-| --- | --- |
-| `first_zone` | Zone at the gate — where an arriving vehicle ends up (house end). |
-| `last_zone` | Zone at the street — where an arriving vehicle comes from. |
+- Growing box → `entering` (car is approaching the camera)
+- Shrinking box → `exiting` (car is moving away)
+- ~Constant box → no direction verdict
 
-How it resolves:
+Direction uses 5 vehicle-detection ticks (~2.5s): the mean of the oldest two box areas vs the newest two, compared against the `continuous_direction_growth` percentage (default 15%). Per-camera `direction_invert` flips entering/exiting for street-side cameras where an approaching car gets smaller.
 
-- Continuous mode: the crossing **order** decides — street (`last_zone`) crossed before gate (`first_zone`) → `entering`; the reverse → `exiting`.
-- Frigate mode: the street zone (`last_zone`) in the event's entered zones → `entering`; the gate zone (`first_zone`) → `exiting`.
-- Only the street zone seen → `entering`; only the gate zone seen → `exiting`.
-- both zones configured but neither entered → `unknown`
-- neither zone configured → no direction is stored or published
-
-Setup:
-
-1. In Frigate, create the zones you want to use for direction.
-2. In **Settings → Cameras**, set `first_zone` and `last_zone` to those exact zone names (case-sensitive).
-3. The resolved direction is stored on the plate event, shown in **Event Details → Direction**, and published to Home Assistant as a sensor.
-
-Direction source per mode:
-
-- **Frigate mode** — direction comes from Frigate's `entered_zones` compared against `first_zone`/`last_zone`.
-- **Continuous mode** — Frigate zone metadata does not exist, so direction comes from the order of polygon crossings: the camera's `first_zone`/`last_zone` polygons (see [Polygon zones](#polygon-zones-continuous-mode)) are matched against the sequence of zones a vehicle was seen in.
+The resolved direction is stored on each plate event, shown in **Event Details → Direction**, and published to Home Assistant as part of the detection payload.
 
 ### Retention, logging and server
 

@@ -3,12 +3,9 @@ from types import SimpleNamespace
 from modules.notifications import notification_allowed
 from platebook.zones import (
     anchor_from_box,
-    direction_names,
     filter_plate_results,
     filter_vehicle_detections,
     point_in_polygon,
-    resolve_direction_from_sequence,
-    update_zone_sequence,
     vehicle_anchor,
     zone_flags,
     zone_functions,
@@ -23,10 +20,9 @@ def _zone(name, points):
     return {"name": name, "points": points}
 
 
-def _camera(zones=(), first_zone="", last_zone=""):
+def _camera(zones=()):
     return SimpleNamespace(
         zones=list(zones),
-        first_zone=first_zone, last_zone=last_zone,
     )
 
 
@@ -38,25 +34,21 @@ def test_point_in_polygon():
 
 
 def test_zone_functions_come_from_camera_fields():
-    camera = _camera(zones=["driveway"], first_zone="entry", last_zone="exit")
+    camera = _camera(zones=["driveway"])
     assert zone_functions(camera) == {
         "driveway": {"include"},
-        "entry": {"first"},
-        "exit": {"last"},
     }
 
 
 def test_zone_flags_classify_by_field_membership():
     zones = [
         _zone("driveway", SQUARE),
-        _zone("entry", [[0.0, 0.0], [0.1, 0.0], [0.1, 1.0], [0.0, 1.0]]),
         _zone("unwired", SQUARE),  # drawn but referenced by no field
     ]
-    camera = _camera(zones=["driveway"], first_zone="entry", last_zone="exit")
+    camera = _camera(zones=["driveway"])
     flags = zone_flags(0.5, 0.5, zones, camera)
     assert flags["included"] is True          # driveway includes the point
     assert flags["has_include"] is True
-    assert flags["first"] == [] and flags["last"] == []
     # a zone referenced by no field is inert
     assert zone_flags(0.5, 0.5, [_zone("unwired", SQUARE)], camera)["included"] is False
     assert zone_flags(0.5, 0.5, [_zone("unwired", SQUARE)], camera)["has_include"] is False
@@ -96,38 +88,6 @@ def test_filter_plate_results_uses_detection_box():
     result = SimpleNamespace(detection=SimpleNamespace(bounding_box=(45, 45, 55, 55)))
     filtered = SimpleNamespace(detection=SimpleNamespace(bounding_box=(90, 90, 99, 99)))
     assert filter_plate_results([result, filtered], zones, 100, 100, camera) == [result]
-
-
-def test_zone_sequence_and_direction_order():
-    zones = [
-        _zone("gate", [[0.0, 0.0], [0.3, 0.0], [0.3, 1.0], [0.0, 1.0]]),
-        _zone("street", [[0.7, 0.0], [1.0, 0.0], [1.0, 1.0], [0.7, 1.0]]),
-    ]
-    # zones run from the house outwards: first marker = gate, last = street;
-    # a car ENTERING travels street -> gate
-    sequence = update_zone_sequence([], 0.9, 0.5, zones)
-    assert sequence == ["street"]
-    # the direction function is called on every plate read — one marker is
-    # enough to decide (street marker seen = entering, per the fallback)
-    assert resolve_direction_from_sequence(sequence, "gate", "street") == "entering"
-    sequence = update_zone_sequence(sequence, 0.1, 0.5, zones)
-    assert sequence == ["street", "gate"]
-    assert resolve_direction_from_sequence(sequence, "gate", "street") == "entering"
-    sequence = update_zone_sequence(sequence, 0.9, 0.5, zones)
-    assert resolve_direction_from_sequence(sequence, "gate", "street") == "exiting"
-    assert resolve_direction_from_sequence(sequence, None, "street") is None
-    # only the GATE marker seen -> exiting (a car readable only at the house
-    # end of the path is heading back out)
-    assert resolve_direction_from_sequence(["gate"], "gate", "street") == "exiting"
-    assert resolve_direction_from_sequence([], "gate", "street") is None
-
-
-def test_direction_names_come_from_camera_fields():
-    camera = SimpleNamespace(first_zone="First zone", last_zone="Last zone",
-                             polygons=[_zone("ignored", SQUARE)])
-    assert direction_names(camera) == ("first zone", "last zone")
-    assert direction_names(SimpleNamespace(first_zone="A", last_zone="B",
-                                           polygons=[])) == ("a", "b")
 
 
 def test_notification_zone_filter():

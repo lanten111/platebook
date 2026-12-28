@@ -25,10 +25,7 @@ from platebook.timing_logger import append_timings
 from modules.configuration.settings import Config
 from modules.notifications import send_detection_notification, notification_allowed
 from platebook.zones import (
-    direction_names,
     filter_plate_results,
-    resolve_direction_from_sequence,
-    update_zone_sequence,
     vehicle_anchor,
     zones_at,
 )
@@ -84,7 +81,6 @@ last_log_time = 0
 plate_identified_store = {}
 plate_found = 0
 plate_event_groups = {}  # event_id -> [{"anchor_id","text","score","identified","identified_at","plate_id","fuzzy_score"}]
-polygon_zone_sequence = {}  # event_id -> ordered list of polygon zone names crossed
 
 
 def _load_plate_event_groups(config, event_id):
@@ -172,14 +168,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     prime_frames = list(prime_frames or [])
     append_timings("event_setup", time.time() - detection_start_time)
 
-    direction = _resolve_direction(current_camera, entered_zones)
-    if direction:
-        logger.info(f"[{event_id}] travel direction resolved to {direction} from entered zones {entered_zones}")
-
     camera_polygons = getattr(current_camera, "polygons", None) or []
-    first_zone, last_zone = direction_names(current_camera)
-    zone_sequence = polygon_zone_sequence.setdefault(event_id, [])
-    polygon_direction = None
 
     global plate_found
 
@@ -371,28 +360,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                             f"[{event_id}] frame {frame_count}: car box "
                             f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
                             f"{' (inverted)' if direction_invert else ''}")
-                if episode_controller is not None and camera_polygons and current_car_boxes:
-                    # the CAR's own position feeds the zone sequence — direction
-                    # resolves as soon as the car is seen, regardless of whether
-                    # the plate is readable yet (plates only become readable
-                    # late in an approach; the car detector sees it early)
-                    top, right, bottom, left, _ = current_car_boxes[0]
-                    anchor = (
-                        ((left + right) / 2.0) / processing_resolution[0],
-                        bottom / processing_resolution[1],
-                    )
-                    zone_sequence = update_zone_sequence(
-                        polygon_zone_sequence.setdefault(event_id, []),
-                        anchor[0], anchor[1], camera_polygons,
-                    )
-                    polygon_zone_sequence[event_id] = zone_sequence
-                    car_direction = resolve_direction_from_sequence(
-                        zone_sequence, first_zone, last_zone)
-                    if car_direction and car_direction != polygon_direction:
-                        polygon_direction = car_direction
-                        logger.info(
-                            f"[{event_id}] frame {frame_count}: travel direction "
-                            f"resolved to {polygon_direction} from the car position")
                 if episode_controller is not None:
                     # continuous episodes: the car-overlay loop doubles as
                     # presence detection — when the model stops seeing the
@@ -514,23 +481,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         processing_resolution[0], processing_resolution[1],
                     )
                     if anchor:
-                        before = len(zone_sequence)
-                        zone_sequence = update_zone_sequence(
-                            zone_sequence, anchor[0], anchor[1], camera_polygons
-                        )
-                        polygon_zone_sequence[event_id] = zone_sequence
-                        if len(zone_sequence) > before:
-                            logger.info(
-                                f"[{event_id}] frame {frame_count}: plate anchor entered zone "
-                                f"{' > '.join(zone_sequence)}"
-                            )
-                        polygon_direction = resolve_direction_from_sequence(
-                            zone_sequence, first_zone, last_zone
-                        )
-                        if polygon_direction:
-                            logger.info(
-                                f"[{event_id}] frame {frame_count}: travel direction resolved to {polygon_direction}"
-                            )
                         entered_zones = list(dict.fromkeys(
                             list(entered_zones or [])
                             + zones_at(anchor[0], anchor[1], camera_polygons)
@@ -564,7 +514,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
                                                  event,  processing_resolution, processing_resolution, detected_at,
-                                                 direction=direction or size_direction or polygon_direction, entered_zones=entered_zones)
+                                                 direction=size_direction, entered_zones=entered_zones)
                     if identified and tail_on_identify:
                         # detection stays on so the replay overlay keeps
                         # tracking the plate during the tail
@@ -689,9 +639,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         if recorder is not None:
             recorder.release()
         if finalize_event:
-            polygon_zone_sequence.pop(event_id, None)
-
-        if finalize_event:
             # offline job — never in the live path. With read/car overlays: burn
             # the saved coordinates onto the LOCAL clip (frame-exact).
             if overlay_track or car_overlay_track:
@@ -726,29 +673,6 @@ def process_stream(*args, **kwargs):
     """Bounded entry point: only a few episodes may hold frame buffers at once."""
     with _stream_slots:
         return _process_stream(*args, **kwargs)
-
-
-def _resolve_direction(current_camera, entered_zones):
-    """Derive travel direction from first/last zone against Frigate entered zones.
-
-    Returns ``"entering"``/``"exiting"`` when a matching zone is seen,
-    ``"unknown"`` when first/last zones are configured but none was entered,
-    and ``None`` when direction zones are not configured.
-    """
-    if current_camera is None or not entered_zones:
-        return None
-    first_zone = getattr(current_camera, "first_zone", None)
-    last_zone = getattr(current_camera, "last_zone", None)
-    if not first_zone and not last_zone:
-        return None
-    entered = [z.lower() for z in entered_zones if z]
-    # zones run from the house outwards (first = gate, last = street): an
-    # entering car crosses the street marker, an exiting one the gate marker
-    if last_zone and str(last_zone).lower() in entered:
-        return "entering"
-    if first_zone and str(first_zone).lower() in entered:
-        return "exiting"
-    return "unknown"
 
 
 def process_results(config: Config, event_id, results, plates, frame, mqtt_client, camera_name, event,

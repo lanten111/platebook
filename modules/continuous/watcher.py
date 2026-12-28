@@ -27,7 +27,6 @@ from modules.services.event_service import claim_event, create_event, update_eve
 from modules.detection.pipeline import (
     plate_event_groups,
     plate_identified_store,
-    polygon_zone_sequence,
     process_stream,
 )
 from platebook.zones import filter_vehicle_detections, iou
@@ -169,7 +168,6 @@ class ContinuousWatcher:
         update_event(self.config, event_id, event_processing=2,
                      finished_at=datetime.now(), plate_found=session.get("plate_found", 0))
         plate_event_groups.pop(event_id, None)
-        polygon_zone_sequence.pop(event_id, None)
         for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
             plate_identified_store.pop(store_key, None)
 

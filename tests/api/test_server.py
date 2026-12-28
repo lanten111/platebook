@@ -499,8 +499,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
                 video_file_name="car_port-1.mp4",
                 enabled=True,
                 zones=["driveway", "gate"],
-                first_zone="driveway_first",
-                last_zone="driveway_last",
             )
         ],
     )
@@ -548,8 +546,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
     assert cam["video_file_name"] == "car_port-1.mp4"
     assert cam["enabled"] is True
     assert cam["zones"] == ["driveway", "gate"]
-    assert cam["first_zone"] == "driveway_first"
-    assert cam["last_zone"] == "driveway_last"
 
 
 @patch("modules.api.server.save_yaml_config")
@@ -600,8 +596,6 @@ def test_apply_config_updates_round_trip_all_fields(mock_save):
                     "video_file_name": "video2.mp4",
                     "enabled": False,
                     "zones": ["zone-a", "zone-b"],
-                    "first_zone": "zone-first",
-                    "last_zone": "zone-last",
                 }
             ],
         }
@@ -677,8 +671,6 @@ def test_put_config_api_updates_all_fields(mock_save):
                     "video_file_name": "api_video.mp4",
                     "enabled": True,
                     "zones": ["api-zone"],
-                    "first_zone": "api-first",
-                    "last_zone": "api-last",
                 }
             ],
         }

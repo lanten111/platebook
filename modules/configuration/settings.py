@@ -13,8 +13,6 @@ class Camera:
     video_file_name: str = None
     enabled: bool = None
     zones: List[str] = field(default_factory=list)
-    first_zone: Optional[str] = None
-    last_zone: Optional[str] = None
     polygons: List[Dict[str, Any]] = field(default_factory=list)
     direction_invert: bool = False  # street-side camera: approaching cars get smaller
 
@@ -173,9 +171,8 @@ def _as_bool(value, default=True) -> bool:
 def _normalize_polygons(raw) -> list:
     """Validate camera polygons: unique names with >=3 normalized points.
 
-    A zone's function is decided by which camera field references its name
-    (``zones``/``first_zone``/``last_zone``), so only the
-    geometry is stored here.
+    A zone's function is decided by whether the camera's ``zones`` field
+    references its name, so only the geometry is stored here.
     """
     if not isinstance(raw, list):
         return []
@@ -293,8 +290,6 @@ def get_yaml_config() -> dict[Any, Any] | Config:
                 rtsp_url=camera.get("rtsp_url", None),
                 video_file_name=camera.get("video_file_name", None),
                 enabled=camera.get("enabled", False),
-                first_zone=camera.get("first_zone", None),
-                last_zone=camera.get("last_zone", None),
                 zones=camera.get("zones", []),
                 polygons=_normalize_polygons(camera.get("polygons")),
                 direction_invert=bool(camera.get("direction_invert", False)),
@@ -513,8 +508,6 @@ def config_to_dict(config: Config) -> dict:
                     "video_file_name": cam.video_file_name,
                     "enabled": cam.enabled,
                     "zones": cam.zones,
-                    "first_zone": cam.first_zone,
-                    "last_zone": cam.last_zone,
                     "polygons": cam.polygons or [],
                     "direction_invert": bool(getattr(cam, "direction_invert", False)),
                 }
@@ -654,8 +647,6 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
                         video_file_name=cam_data.get("video_file_name"),
                         enabled=cam_data.get("enabled"),
                         zones=cam_data.get("zones", []),
-                        first_zone=cam_data.get("first_zone"),
-                        last_zone=cam_data.get("last_zone"),
                         polygons=_normalize_polygons(cam_data.get("polygons")),
                         direction_invert=bool(cam_data.get("direction_invert", False)),
                     )
