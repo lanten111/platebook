@@ -35,6 +35,34 @@ from platebook.zones import (
 from modules.services.event_service import get_event, update_event
 
 CAR_BOX_GROWTH_RATIO = 0.15  # box area must change ±15% across the tick window before the direction verdict is trusted
+CAR_BOX_TREND_TICKS = 5      # ~2.5s of car-box areas — more data, more confidence
+
+
+def car_box_direction(areas, growth_ratio=CAR_BOX_GROWTH_RATIO, invert=False):
+    """Direction verdict from a window of car box areas (model output only).
+
+    Compares the mean of the oldest two against the newest two to ride out
+    single-tick jitter. Returns (verdict, ratio); verdict is 'entering' /
+    'exiting' / None (None = not enough data or ambiguous — keep the last
+    confident verdict). Set invert=True for street-side cameras where an
+    approaching car gets smaller.
+    """
+    if len(areas) < CAR_BOX_TREND_TICKS:
+        return None, None
+    samples = list(areas)[-CAR_BOX_TREND_TICKS:]
+    older = (samples[0] + samples[1]) / 2.0
+    newer = (samples[-2] + samples[-1]) / 2.0
+    if older <= 0:
+        return None, None
+    ratio = newer / older
+    verdict = None
+    if ratio >= 1 + growth_ratio:
+        verdict = "entering"
+    elif ratio <= 1 - growth_ratio:
+        verdict = "exiting"
+    if verdict and invert:
+        verdict = "exiting" if verdict == "entering" else "entering"
+    return verdict, ratio
 from modules.services.plate_event_service import (
     create_plate_event,
     get_plate_event,
@@ -200,15 +228,16 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     overlay_track = replay_track if replay_track is not None else {}  # frame -> plate boxes
     car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
     current_car_boxes = []
+    frigate_mode = str(getattr(config, "detection_mode", "") or "").strip().lower() == "frigate"
     car_gate = vehicle_gate
     CAR_MISS_LIMIT = 6  # consecutive vehicle-detection passes without a car → episode ends early
-    if car_gate is None and (debug_mode == "car" or car_detections is not None):
+    if car_gate is None and (frigate_mode or debug_mode == "car" or car_detections is not None):
         from modules.continuous.gates import VehicleGate
         car_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
         )
-    if car_gate is not None and (episode_controller is not None or debug_mode == "car"):
+    if car_gate is not None and (episode_controller is not None or debug_mode == "car" or frigate_mode):
         car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
     collect_reads = isinstance(stats, dict)
     stats = stats if collect_reads else {}
@@ -220,8 +249,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     rec_first_frame = None  # pipeline frame number of the first recorded frame
     rec_skip_deadline = 1.5  # never skip more than this many seconds of footage
     car_miss_streak = 0  # consecutive car-detection passes with no vehicle (continuous episodes)
-    size_direction = None    # "entering"/"exiting" from the car-box size trend — first verdict wins
-    car_area_history = deque(maxlen=3)  # car box area per detection tick
+    size_direction = None    # "entering"/"exiting" from the car-box size trend — keeps updating
+    car_area_history = deque(maxlen=CAR_BOX_TREND_TICKS)  # ~2.5s of car box areas
     try:
         growth_ratio = float(getattr(config, "continuous_direction_growth", 15.0) or 15.0) / 100.0
     except (TypeError, ValueError):
@@ -324,26 +353,24 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 detected = car_gate.detect(detect_frame)
                 current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
                 car_overlay_track[frame_count] = current_car_boxes
-                if episode_controller is not None and current_car_boxes:
+                if current_car_boxes:
                     # Direction from the box-size trend — works with no zones
-                    # at all: the box must hold its change across the whole
-                    # tick window before the verdict is trusted, and the first
-                    # verdict wins (what matters is which trend came first).
+                    # and no plate reads, in BOTH continuous and Frigate mode. Five detection ticks (~2.5s) give
+                    # enough data to trust the trend; the mean of the oldest
+                    # two vs newest two areas rides out single-tick jitter.
+                    # Unlike the zone crossings (where which came first
+                    # mattered), this keeps updating as the car comes closer
+                    # or recedes — a plate sent later carries the latest
+                    # confident direction.
                     top, right, bottom, left, _ = current_car_boxes[0]
                     car_area_history.append(max(1, (right - left) * (bottom - top)))
-                    if size_direction is None and len(car_area_history) == 3:
-                        ratio = car_area_history[-1] / car_area_history[0]
-                        if ratio >= 1 + growth_ratio:
-                            size_direction = "entering"
-                        elif ratio <= 1 - growth_ratio:
-                            size_direction = "exiting"
-                        if size_direction:
-                            if direction_invert:
-                                size_direction = "exiting" if size_direction == "entering" else "entering"
-                            logger.info(
-                                f"[{event_id}] frame {frame_count}: car box "
-                                f"{ratio:.0%} over 2 ticks — direction: {size_direction}"
-                                f"{' (inverted)' if direction_invert else ''}")
+                    verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
+                    if verdict and verdict != size_direction:
+                        size_direction = verdict
+                        logger.info(
+                            f"[{event_id}] frame {frame_count}: car box "
+                            f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
+                            f"{' (inverted)' if direction_invert else ''}")
                 if episode_controller is not None and camera_polygons and current_car_boxes:
                     # the CAR's own position feeds the zone sequence — direction
                     # resolves as soon as the car is seen, regardless of whether

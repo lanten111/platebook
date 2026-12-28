@@ -822,3 +822,64 @@ def test_direction_growth_knob_and_invert():
     assert any("direction: exiting" in t and "(inverted)" in t for t in inverted), inverted
     # shrinking, inverted -> entering
     assert any("direction: entering" in t and "(inverted)" in t for t in run([4, 2, 1], invert=True))
+
+
+def test_direction_updates_continuously_as_car_approaches_then_recedes():
+    """Unlike zone crossings (first mattered), the box-size trend needs ~5
+    ticks for confidence and keeps updating: a car that approaches and then
+    backs away updates entering -> exiting, with no schema change."""
+    from types import SimpleNamespace as NS
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.snapshots_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.continuous_direction_growth = 15.0
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = NS(name="c1", rtsp_url=None, video_file_name="clip.mp4",
+                polygons=[], zones=[], first_zone="", last_zone="",
+                direction_invert=False)
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    class WideOpenController:
+        def __init__(self):
+            self.frames_seen = 0
+
+        def observe(self, frame):
+            self.frames_seen += 1
+
+        def should_continue(self):
+            return self.frames_seen < 90
+
+    sizes = [1, 2, 3, 4, 5, 4, 3, 2, 1]  # grow then shrink
+    calls = {"n": 0}
+
+    def detect(frame):
+        size = sizes[min(calls["n"], len(sizes) - 1)]
+        calls["n"] += 1
+        return [NS(label="car", confidence=0.9,
+                   bounding_box=NS(x1=0, y1=0, x2=size, y2=size))]
+    gate = Mock()
+    gate.detect.side_effect = detect
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}), \
+         patch("modules.detection.pipeline.logger") as logger:
+        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                       capture=FakeCapture(90, 20), episode_controller=WideOpenController(),
+                       vehicle_gate=gate, finalize_event=False)
+
+    verdicts = [str(c.args[0]) for c in logger.info.call_args_list if "direction:" in str(c.args[0])]
+    assert verdicts and "direction: entering" in verdicts[0], verdicts
+    assert any("direction: exiting" in t for t in verdicts[1:]), verdicts
