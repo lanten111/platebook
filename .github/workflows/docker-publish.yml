@@ -57,6 +57,8 @@ jobs:
           file: .docker/Dockerfile
           push: true
           platforms: linux/amd64
+          build-args: |
+            IMAGE_TAG=${{ steps.version.outputs.version }}
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}
             ${{ steps.image.outputs.name }}:latest

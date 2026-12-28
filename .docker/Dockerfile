@@ -10,6 +10,11 @@ ENV LOCAL=false \
     SKIP_CONFIG=true \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# Baked in by the CI workflows so the app reports the exact image tag it was
+# published under. Local runs leave it unset and fall back to version.py.
+ARG IMAGE_TAG
+ENV IMAGE_TAG=${IMAGE_TAG}
+
 ARG PIP_INDEX_URL
 ARG PIP_EXTRA_INDEX_URL
 ARG PIP_TRUSTED_HOST

@@ -191,10 +191,10 @@ def get_events_partial():
 def get_events_api():
     events = _prepare_events()
     fast_alpr = getattr(config, "fast_alpr", None)
-    from modules.version import __version__
+    from modules.version import APP_VERSION
     return render_template(
         "plates.html",
-        version=__version__,
+        version=APP_VERSION,
         rows=events,
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
