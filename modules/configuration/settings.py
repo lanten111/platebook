@@ -16,6 +16,7 @@ class Camera:
     first_zone: Optional[str] = None
     last_zone: Optional[str] = None
     polygons: List[Dict[str, Any]] = field(default_factory=list)
+    direction_invert: bool = False  # street-side camera: approaching cars get smaller
 
 
 @dataclass
@@ -82,6 +83,7 @@ class Config:
     continuous_vehicle_model: str = "rf-detr-nano-384-coco"
     continuous_vehicle_confidence: float = 0.5
     continuous_retrigger_sec: int = 60
+    continuous_direction_growth: float = 15.0  # % box-area change needed for a direction verdict
     events_table_name: str = None
     plate_events_table_name: str = None
     plates_table_name: Optional[str] = None
@@ -132,6 +134,7 @@ DEFAULT_CONFIG = {
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
         "continuous_retrigger_sec": 60,
         "continuous_vehicle_confidence": 0.5,
+        "continuous_direction_growth": 15.0,
         "db_path": "platebook.db",
         "log_file_path": "plate_recogniser.log",
         "log_max_mb": 10,
@@ -294,6 +297,7 @@ def get_yaml_config() -> dict[Any, Any] | Config:
                 last_zone=camera.get("last_zone", None),
                 zones=camera.get("zones", []),
                 polygons=_normalize_polygons(camera.get("polygons")),
+                direction_invert=bool(camera.get("direction_invert", False)),
                 name=camera.get("name", []),
             )
         )
@@ -378,6 +382,7 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
         continuous_retrigger_sec=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_retrigger_sec", 60) or 0))),
         continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
+        continuous_direction_growth=float(data.get("plate_recogniser", {}).get("continuous_direction_growth", 15.0) or 15.0),
         date_format=date_format,
         default_objects=default_objects,
         table=table,
@@ -488,6 +493,7 @@ def config_to_dict(config: Config) -> dict:
             "continuous_vehicle_model": config.continuous_vehicle_model,
             "continuous_retrigger_sec": config.continuous_retrigger_sec,
             "continuous_vehicle_confidence": config.continuous_vehicle_confidence,
+            "continuous_direction_growth": config.continuous_direction_growth,
             "events_table_name": config.events_table_name,
             "plate_events_table_name": config.plate_events_table_name,
             "plates_table_name": config.plates_table_name,
@@ -510,6 +516,7 @@ def config_to_dict(config: Config) -> dict:
                     "first_zone": cam.first_zone,
                     "last_zone": cam.last_zone,
                     "polygons": cam.polygons or [],
+                    "direction_invert": bool(getattr(cam, "direction_invert", False)),
                 }
                 for cam in (config.cameras or [])
             ],
@@ -551,6 +558,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "continuous_event_window_sec", "continuous_vehicle_model",
         "continuous_vehicle_confidence",
         "continuous_retrigger_sec",
+        "continuous_direction_growth",
         "frame_skip", "events_table_name", "plate_events_table_name",
         "plates_table_name", "guest_plate_expiry_hours",
         "guest_plate_expiry_action", "log_timings", "logger_level",
@@ -591,6 +599,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "continuous_event_window_sec", "continuous_vehicle_model",
             "continuous_vehicle_confidence",
             "continuous_retrigger_sec",
+            "continuous_direction_growth",
             "frame_skip",
             "events_table_name", "plate_events_table_name",
             "plates_table_name", "guest_plate_expiry_hours",
@@ -648,6 +657,7 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
                         first_zone=cam_data.get("first_zone"),
                         last_zone=cam_data.get("last_zone"),
                         polygons=_normalize_polygons(cam_data.get("polygons")),
+                        direction_invert=bool(cam_data.get("direction_invert", False)),
                     )
                 )
 

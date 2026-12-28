@@ -683,3 +683,142 @@ def test_car_position_feeds_zone_sequence_and_resolves_direction(caplog):
     assert any("travel direction resolved to entering from the car position" in t
                for t in info_texts), info_texts
     polygon_zone_sequence.clear()
+
+
+def test_box_size_trend_resolves_direction_without_zones():
+    """Direction from the car box area across detection ticks — no zones, no
+    polygons needed. Growing box = entering (approaching this camera),
+    shrinking = exiting, ~constant = no verdict. First verdict wins."""
+    from types import SimpleNamespace as NS
+
+    from modules.detection.pipeline import CAR_BOX_GROWTH_RATIO, polygon_zone_sequence
+    assert CAR_BOX_GROWTH_RATIO == 0.15
+    polygon_zone_sequence.clear()
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.snapshots_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.continuous_direction_growth = 15.0
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = NS(name="c1", rtsp_url=None, video_file_name="clip.mp4",
+                polygons=[], zones=[], first_zone="", last_zone="")
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    class WideOpenController:
+        def __init__(self):
+            self.frames_seen = 0
+
+        def observe(self, frame):
+            self.frames_seen += 1
+
+        def should_continue(self):
+            return self.frames_seen < 60
+
+    capture = FakeCapture(60, 20)  # car_interval = 10 -> ticks at 10, 20, 30, ...
+
+    def run(areas):
+        """areas: per-tick box sizes (full-frame px, square boxes)."""
+        calls = {"n": 0}
+
+        def detect(frame):
+            size = areas[min(calls["n"], len(areas) - 1)]
+            calls["n"] += 1
+            return [NS(label="car", confidence=0.9,
+                       bounding_box=NS(x1=0, y1=0, x2=size, y2=size))]
+        gate = Mock()
+        gate.detect.side_effect = detect
+        log_mock = Mock()
+        with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+             patch("modules.detection.pipeline.get_event", return_value=ev), \
+             patch("modules.detection.pipeline._load_plate_event_groups"), \
+             patch("modules.detection.pipeline.get_plates", return_value=[]), \
+             patch("modules.detection.pipeline.process_results", return_value=False), \
+             patch("modules.detection.pipeline.update_event"), \
+             patch("modules.detection.pipeline.plate_event_groups", {}), \
+             patch("modules.detection.pipeline.logger") as logger:
+            process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                           capture=FakeCapture(60, 20), episode_controller=WideOpenController(),
+                           vehicle_gate=gate, finalize_event=False)
+        return [str(c.args[0]) for c in logger.info.call_args_list]
+
+    growing = run([1, 2, 4])      # 1 -> 4 px box: +300%
+    assert any("direction: entering" in t for t in growing), growing
+
+    shrinking = run([4, 2, 1])    # 4 -> 1 px: -75%
+    assert any("direction: exiting" in t for t in shrinking), shrinking
+
+    steady = run([2, 2, 2])       # ~0% growth: under the 15% floor
+    assert not any("direction:" in t for t in steady), steady
+    polygon_zone_sequence.clear()
+
+
+def test_direction_growth_knob_and_invert():
+    """continuous_direction_growth (%) sets the box-size threshold;
+    camera.direction_invert flips the verdict for street-side cameras."""
+    from types import SimpleNamespace as NS
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.snapshots_path = tempfile.mkdtemp()
+    config.frame_skip = 5
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    config.continuous_direction_growth = 60  # need ±60% box-area change
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+
+    class WideOpenController:
+        def __init__(self):
+            self.frames_seen = 0
+
+        def observe(self, frame):
+            self.frames_seen += 1
+
+        def should_continue(self):
+            return self.frames_seen < 60
+
+    def run(areas, invert):
+        camera = NS(name="c1", rtsp_url=None, video_file_name="clip.mp4",
+                    polygons=[], zones=[], first_zone="", last_zone="",
+                    direction_invert=invert)
+        calls = {"n": 0}
+
+        def detect(frame):
+            size = areas[min(calls["n"], len(areas) - 1)]
+            calls["n"] += 1
+            return [NS(label="car", confidence=0.9,
+                       bounding_box=NS(x1=0, y1=0, x2=size, y2=size))]
+        gate = Mock()
+        gate.detect.side_effect = detect
+        with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+             patch("modules.detection.pipeline.get_event", return_value=ev), \
+             patch("modules.detection.pipeline._load_plate_event_groups"), \
+             patch("modules.detection.pipeline.get_plates", return_value=[]), \
+             patch("modules.detection.pipeline.process_results", return_value=False), \
+             patch("modules.detection.pipeline.update_event"), \
+             patch("modules.detection.pipeline.plate_event_groups", {}), \
+             patch("modules.detection.pipeline.logger") as logger:
+            process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
+                           capture=FakeCapture(60, 20), episode_controller=WideOpenController(),
+                           vehicle_gate=gate, finalize_event=False)
+        return [str(c.args[0]) for c in logger.info.call_args_list]
+
+    # +56% box area: under the 60% knob -> no verdict
+    assert not any("direction:" in t for t in run([4, 4, 5], invert=False))
+    # +300% growth: normal -> entering, inverted -> exiting
+    assert any("direction: entering" in t for t in run([1, 2, 4], invert=False))
+    inverted = run([1, 2, 4], invert=True)
+    assert any("direction: exiting" in t and "(inverted)" in t for t in inverted), inverted
+    # shrinking, inverted -> entering
+    assert any("direction: entering" in t and "(inverted)" in t for t in run([4, 2, 1], invert=True))

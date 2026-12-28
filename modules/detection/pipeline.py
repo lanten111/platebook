@@ -3,6 +3,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections import deque
 from datetime import datetime
 
 import cv2
@@ -32,6 +33,8 @@ from platebook.zones import (
     zones_at,
 )
 from modules.services.event_service import get_event, update_event
+
+CAR_BOX_GROWTH_RATIO = 0.15  # box area must change ±15% across the tick window before the direction verdict is trusted
 from modules.services.plate_event_service import (
     create_plate_event,
     get_plate_event,
@@ -217,6 +220,13 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     rec_first_frame = None  # pipeline frame number of the first recorded frame
     rec_skip_deadline = 1.5  # never skip more than this many seconds of footage
     car_miss_streak = 0  # consecutive car-detection passes with no vehicle (continuous episodes)
+    size_direction = None    # "entering"/"exiting" from the car-box size trend — first verdict wins
+    car_area_history = deque(maxlen=3)  # car box area per detection tick
+    try:
+        growth_ratio = float(getattr(config, "continuous_direction_growth", 15.0) or 15.0) / 100.0
+    except (TypeError, ValueError):
+        growth_ratio = CAR_BOX_GROWTH_RATIO
+    direction_invert = bool(getattr(current_camera, "direction_invert", False))
 
     def _detection_frame(source):
         """Downscale to the detection resolution, but only for frames that need it."""
@@ -314,6 +324,26 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 detected = car_gate.detect(detect_frame)
                 current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
                 car_overlay_track[frame_count] = current_car_boxes
+                if episode_controller is not None and current_car_boxes:
+                    # Direction from the box-size trend — works with no zones
+                    # at all: the box must hold its change across the whole
+                    # tick window before the verdict is trusted, and the first
+                    # verdict wins (what matters is which trend came first).
+                    top, right, bottom, left, _ = current_car_boxes[0]
+                    car_area_history.append(max(1, (right - left) * (bottom - top)))
+                    if size_direction is None and len(car_area_history) == 3:
+                        ratio = car_area_history[-1] / car_area_history[0]
+                        if ratio >= 1 + growth_ratio:
+                            size_direction = "entering"
+                        elif ratio <= 1 - growth_ratio:
+                            size_direction = "exiting"
+                        if size_direction:
+                            if direction_invert:
+                                size_direction = "exiting" if size_direction == "entering" else "entering"
+                            logger.info(
+                                f"[{event_id}] frame {frame_count}: car box "
+                                f"{ratio:.0%} over 2 ticks — direction: {size_direction}"
+                                f"{' (inverted)' if direction_invert else ''}")
                 if episode_controller is not None and camera_polygons and current_car_boxes:
                     # the CAR's own position feeds the zone sequence — direction
                     # resolves as soon as the car is seen, regardless of whether
@@ -507,7 +537,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
                                                  event,  processing_resolution, processing_resolution, detected_at,
-                                                 direction=direction or polygon_direction, entered_zones=entered_zones)
+                                                 direction=direction or size_direction or polygon_direction, entered_zones=entered_zones)
                     if identified and tail_on_identify:
                         # detection stays on so the replay overlay keeps
                         # tracking the plate during the tail

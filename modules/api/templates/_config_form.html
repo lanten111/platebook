@@ -357,6 +357,10 @@
                             <input type="number" min="0" x-model.number="cfg.continuous_retrigger_sec" class="input">
                         </div>
                         </div>
+                        <div title="Car box must grow or shrink by at least this percentage across two vehicle-detection ticks before direction is decided. Works with no zones drawn.">
+                            <label class="label">Direction size change (%)</label>
+                            <input type="number" step="5" min="1" max="100" x-model.number="cfg.continuous_direction_growth" class="input">
+                        </div>
                     </div>
                 </div>
             </div>
@@ -421,6 +425,15 @@
                                             @click="openPolygonEditor(i, 'last_zone', cam.last_zone ? 'edit' : 'add')"
                                             x-text="cam.last_zone ? 'Edit zone' : 'Add zone'"></button>
                                 </div>
+                            </div>
+                            <div title="For a camera at the street instead of the gate: approaching cars get SMALLER, so the box-size direction is flipped (growing = exiting, shrinking = entering)."
+                                 x-show="cfg.detection_mode === 'continuous'">
+                                <label class="label">Invert direction</label>
+                                <label class="toggle" @click.stop>
+                                    <input type="checkbox" x-model="cam.direction_invert">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="toggle-state" x-text="cam.direction_invert ? 'Inverted (street)' : 'Normal (gate)'"></span>
                             </div>
                             <div class="span-2" style="display:flex; justify-content:flex-end;">
                                 <button type="button" class="btn btn-danger btn-sm" @click="removeCamera(i)">Remove Camera</button>
