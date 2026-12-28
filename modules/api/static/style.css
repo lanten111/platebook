@@ -97,7 +97,7 @@ body {
 .sidebar-collapsed .sidebar-footer span:not(.version-badge) { display: none; }
 .sidebar-collapsed .sidebar-toggle .nav-ico { transform: rotate(180deg); }
 .sidebar-collapsed .sidebar-footer { flex-direction: column; gap: 4px; justify-content: center; padding: 10px 0; }
-.sidebar-collapsed .version-badge { margin-left: 0; font-size: 9px; padding: 1px 4px; }
+.sidebar-collapsed .version-badge { margin-left: 0; font-size: 7px; padding: 1px 4px; }
 @media (max-width: 900px) {
   .sidebar-collapsed .topbar { left: 0; }
   .sidebar-collapsed .main { margin-left: 0; }
