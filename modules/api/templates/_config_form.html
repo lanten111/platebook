@@ -12,7 +12,7 @@
             <div class="card-header"><h2 class="card-title">Connections</h2></div>
             <div class="card-body">
                 <div class="form-grid">
-                    <div title="Frigate server the app subscribes to for detection events." class="span-2" x-show="cfg.detection_mode === 'frigate'">
+                    <div title="Frigate server the app subscribes to for detection events." x-show="cfg.detection_mode === 'frigate'">
                         <div class="host-port-row">
                             <div style="flex:1;">
                                 <label class="label">Host</label>
@@ -24,7 +24,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="toggle-row" style="grid-column: 1 / -1;" x-show="cfg.detection_mode === 'frigate'">
+                    <div class="toggle-row" x-show="cfg.detection_mode === 'frigate'">
                         <label class="toggle">
                             <input type="checkbox" x-model="cfg.frigate_auth_enabled">
                             <span class="toggle-slider"></span>
@@ -45,7 +45,7 @@
                             </div>
                         </div>
                     </template>
-                    <div title="MQTT broker used for Frigate events (and for published results when 'Same MQTT as Frigate' is enabled)." class="span-2">
+                    <div title="MQTT broker used for Frigate events (and for published results when 'Same MQTT as Frigate' is enabled).">
                         <div class="host-port-row">
                             <div style="flex:1;">
                                 <label class="label">Frigate MQTT Host</label>
@@ -57,7 +57,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="toggle-row" style="grid-column: 1 / -1;">
+                    <div class="toggle-row">
                         <label class="toggle">
                             <input type="checkbox" x-model="cfg.mqtt_auth_enabled">
                             <span class="toggle-slider"></span>
@@ -94,7 +94,7 @@
                             <option value="webhook">Webhook</option>
                         </select>
                     </div>
-                    <div class="span-2" title="Comma-separated zone names. Leave empty to notify for every zone.">
+                    <div title="Comma-separated zone names. Leave empty to notify for every zone.">
                         <label class="label">Notify only from zones</label>
                         <input type="text" x-model="cfg.notification_zones" class="input" placeholder="driveway, gate">
                         <div class="help">Leave empty to notify for all zones. Zone names come from camera polygons.</div>
@@ -102,7 +102,7 @@
                 </div>
                 <template x-if="cfg.destination_type === 'webhook'">
                     <div class="form-grid" style="margin-top:12px;">
-                        <div class="span-2" title="URL that receives a JSON POST for each matched enabled plate.">
+                        <div title="URL that receives a JSON POST for each matched enabled plate.">
                             <label class="label">Webhook URL</label>
                             <input type="url" x-model="cfg.webhook_url" class="input mono" placeholder="https://example.com/webhook">
                         </div>
@@ -110,7 +110,7 @@
                 </template>
                 <template x-if="cfg.destination_type === 'mqtt'">
                     <div class="form-grid" style="margin-top:12px;">
-                        <div class="toggle-row" style="grid-column: 1 / -1;">
+                        <div class="toggle-row" >
                             <label class="toggle">
                                 <input type="checkbox" x-model="cfg.mqtt_use_frigate">
                                 <span class="toggle-slider"></span>
@@ -390,7 +390,7 @@
                                 <label class="label">Name</label>
                                 <input type="text" x-model="cam.name" class="input">
                             </div>
-                            <div title="Stream used by this camera in live mode." class="span-2">
+                            <div title="Stream used by this camera in live mode." >
                                 <label class="label">RTSP URL</label>
                                 <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
                             </div>
@@ -412,7 +412,7 @@
                                     <span class="toggle-slider"></span>
                                 </label>
                             </div>
-                            <div class="span-2" style="display:flex; justify-content:flex-end;">
+                            <div style="display:flex; justify-content:flex-end;">
                                 <button type="button" class="btn btn-danger btn-sm" @click="removeCamera(i)">Remove Camera</button>
                             </div>
                         </div>
