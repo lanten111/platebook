@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.0.0**
+Version: **1.12.5**
 
 ## Why I built it
 
@@ -13,7 +13,9 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
 - **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings. If you run Frigate, prefer Frigate mode.
 
-> **Warning:** Continuous mode keeps decoding your cameras and runs the vehicle detector, which uses a noticeable amount of CPU — especially with more than one camera. It is best used with **one camera** on a **low-resolution stream** (for example a substream at 720p or lower). If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+> **Warning:** Continuous mode watches RTSP cameras directly — a MotionGate spots movement, and the vehicle detector runs at about one pass per second while motion is fresh (not on every frame); ALPR runs only after a vehicle is confirmed, exactly like Frigate-driven events but without Frigate. It keeps decoding your cameras, which uses noticeable CPU, especially with more than one camera. Use **one camera** on a **low-resolution stream** (e.g. a 720p substream). Direction comes from the car-box size trend (growing box = entering, shrinking = exiting) using the `continuous_direction_growth` percentage (default 15%); flip it per camera with `direction_invert` if the camera is on the street side where approaching cars get smaller. If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+
+> **Frigate mode timing:** Frigate mode only starts processing once Frigate reports an event over MQTT. If Frigate is slow to emit the `new` event (for example because its own detection pipeline is busy or the camera stream delivers frames late), PlateBook can miss the early part of an approach — the car may already be at or past the gate before processing begins, so plate reads can be missed entirely. This is a Frigate-side delay, not a PlateBook processing delay.
 
 ## Features
 
@@ -217,6 +219,8 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
 | `continuous_event_window_sec` | `30` | MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame). The next trigger starts a new event. |
 | `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). The same car parked in the same spot stays filtered afterwards. |
+| `continuous_direction_growth` | `15` | Percent the car box must grow or shrink across two vehicle-detection ticks before direction is decided (`entering`/``exiting``). |
+| `direction_invert` | `false` | Per camera. For a street-side camera where approaching cars get smaller, flips the direction verdict (growing = exiting, shrinking = entering). |
 
 ### Frigate and MQTT
 
