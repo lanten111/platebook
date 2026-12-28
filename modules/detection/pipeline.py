@@ -399,13 +399,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 if debug_mode == "car" and current_car_boxes:
                     snapshot = os.path.join(config.snapshots_path, f"{event_id}-car-{frame_count}.jpg")
                     cv2.imwrite(snapshot, detect_frame)
-            if current_car_boxes:
-                if detect_frame is None:
-                    detect_frame = _detection_frame(frame)
-                for top, right, bottom, left, label in current_car_boxes:
-                    draw_annotations(detect_frame, top, right, bottom, left, label,
-                                     processing_resolution, processing_resolution,
-                                     color=(0, 255, 255), draw_background=True)
 
             rec_go = (
                 frame_count > rec_skip

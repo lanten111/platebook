@@ -704,7 +704,7 @@
                         set('runDetector', (cfg.fast_alpr || {}).plate_detector_model);
                         set('runOcr', (cfg.fast_alpr || {}).ocr_model);
                         set('runVehicle', cfg.continuous_vehicle_model);
-                        this.testUploadMode = 'alpr';
+                        this.testUploadMode = 'car';
                     } catch (e) { /* keep current values on transient errors */ }
                 },
                 switchTab(t) {
@@ -861,7 +861,7 @@
                 debugPageSize: 20,
                 debugSelectedId: null,
                 debugSelectedPlateId: null,
-                testUploadMode: 'alpr',
+                testUploadMode: 'car',
                 processing: false,
                 testLogs: [],
                 progressPct: null,
@@ -980,7 +980,7 @@
                             settings: metrics.settings || {},
                             assessment: metrics.assessment || {},
                             plates: plates || [],
-                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'alpr',
+                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'car',
                             reads: {
                                 prediction_frames: (metrics.timings || {}).frames_processed || 0,
                                 frames_with_read: (plates || []).length,
