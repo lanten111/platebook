@@ -570,6 +570,10 @@
                     this.showSetup = false;
                     localStorage.setItem('platebook.setupHidden', '1');
                 },
+                reopenSetup() {
+                    this.showSetup = true;
+                    localStorage.removeItem('platebook.setupHidden');
+                },
                 openSetupStep(step) {
                     if (step.settingsTab) this.settingsTab = step.settingsTab;
                     this.switchTab(step.tab || 'settings');
@@ -1413,9 +1417,14 @@
             </template>
             <div class="card debug-outer events-outer workspace" x-show="!$store.ui.setupNeeded">
                 <div class="workspace-top">
-                    <span id="detectionStatusBadge" class="badge"
-                          :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
-                          x-text="$store.ui.detectionStatusLabel"></span>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span id="detectionStatusBadge" class="badge"
+                              :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
+                              x-text="$store.ui.detectionStatusLabel"></span>
+                        <button type="button" class="btn btn-ghost btn-sm"
+                                x-show="$store.ui.showSetup && $store.ui.setupSteps.some(s => !s.done)"
+                                @click="$store.ui.reopenSetup()">Setup</button>
+                    </div>
                     <div class="sys-stats" x-cloak x-show="$store.ui.sys.ram !== null || $store.ui.sys.cpu_pct !== null"
                          :title="($store.ui.sys.scope === 'container' ? 'Container usage' : 'Host usage') + ' (updates every 5s)'">
                         <span class="sys-stat">CPU <b x-text="$store.ui.sys.cpu_pct == null ? '—' : $store.ui.sys.cpu_pct + '%'"></b></span>
