@@ -304,6 +304,9 @@ body {
 .btn-danger:hover { background: var(--red); }
 .btn-ghost { background: transparent; border-color: var(--border-2); }
 .btn-sm { padding: 5px 11px; font-size: 12px; border-radius: 7px; }
+/* Shared header CTA for "Register New Plate" and "Add Camera" */
+.btn-add { background: #15803d; color: #fff; border-color: transparent; padding: 7px 14px; font-size: 12px; border-radius: 7px; }
+.btn-add:hover { background: var(--green); }
 .btn-block { width: 100%; }
 
 /* ---------- Tables ---------- */

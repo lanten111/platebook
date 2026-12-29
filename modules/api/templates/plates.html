@@ -1570,7 +1570,7 @@
             <div class="card panel">
                 <div class="card-header">
                     <h2 class="card-title">Registered Plates</h2>
-                    <button class="btn btn-primary btn-sm" @click="$store.ui.openModal('add')">Register New Plate</button>
+                    <button class="btn btn-add" @click="$store.ui.openModal('add')">Add new plates</button>
                 </div>
                 <div class="card-body">
                     <div id="platesGrid" hx-get="/partials/plates" hx-trigger="load" hx-swap="innerHTML"></div>

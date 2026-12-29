@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.12.5**
+Version: **1.12.12**
 
 ## Why I built it
 
@@ -11,11 +11,22 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 ## Modes
 
 - **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
-- **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings. If you run Frigate, prefer Frigate mode.
+- **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings.
 
-> **Warning:** Continuous mode watches RTSP cameras directly — a MotionGate spots movement, and the vehicle detector runs at about one pass per second while motion is fresh (not on every frame); ALPR runs only after a vehicle is confirmed, exactly like Frigate-driven events but without Frigate. It keeps decoding your cameras, which uses noticeable CPU, especially with more than one camera. Use **one camera** on a **low-resolution stream** (e.g. a 720p substream). Direction comes from the car-box size trend (growing box = entering, shrinking = exiting) using the `continuous_direction_growth` percentage (default 15%); flip it per camera with `direction_invert` if the camera is on the street side where approaching cars get smaller. If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+| Category | Frigate mode | Continuous mode |
+|----------|-------------|-----------------|
+| **CPU usage** | Low — processing only runs while Frigate reports an active event | ~50% of a single core — camera decode + vehicle detector runs at ~1 pass/sec while motion is fresh |
+| **RAM usage** | Minimal — no persistent stream decode | ~1 GB with a 1080p stream |
+| **Event source** | Frigate MQTT events (`entered_zones`, `current_zones`) | RTSP motion → vehicle detector confirmation |
+| **Early approach** | May be missed if Frigate is slow to emit the `new` event | Captured from motion — sees the car as soon as it moves |
+| **Best for** | Setups that already run Frigate | Standalone setups without Frigate |
 
-> **Frigate mode timing:** Frigate mode only starts processing once Frigate reports an event over MQTT. If Frigate is slow to emit the `new` event (for example because its own detection pipeline is busy or the camera stream delivers frames late), PlateBook can miss the early part of an approach — the car may already be at or past the gate before processing begins, so plate reads can be missed entirely. This is a Frigate-side delay, not a PlateBook processing delay.
+Continuous mode can also be used **alongside Frigate** — it is the recommended way to run PlateBook because it detects cars much earlier and reads the full-resolution stream. Frigate typically detects at ~5 fps on a lower-resolution stream, which isn't enough detail for reliable license plate recognition; by the time Frigate emits an MQTT `new` message, the car may already be at or past the gate. Continuous mode watches the RTSP stream directly at full resolution and starts as soon as motion and the vehicle detector confirm a car, giving plate reads the full approach. CPU/RAM cost is the trade-off — this is why PlateBook exists.
+
+### Camera stream and resolution
+
+- **Resolution:** Use at least **1080p** — lower resolutions make plates too small for the detector and OCR to read reliably.
+- **RTSP stream:** The RTSP stream is recommended to come from **go2rtc** (the relay Frigate recommends), since it supports multiple consumers from a single camera connection and won't affect other NVRs reading the same stream.
 
 ## Features
 
@@ -49,7 +60,9 @@ Plate recognition on its own can be spoofed. These are known risks and what the 
 
 ### Plate held by a person
 
-A person can physically hold a plate in front of the camera without a vehicle nearby, and PlateBook will happily read it. There is currently **no check** that a detected plate overlaps a real vehicle.
+A person can physically hold a plate in front of the camera while a car is nearby, and PlateBook will read and publish it. There is currently **no check** that a detected plate box overlaps a real vehicle box.
+
+The only protection is that an event must first be triggered by a vehicle-label detection: in continuous mode, 2 consecutive vehicle detections (car, motorcycle, bus, etc. from `objects`) are required before ALPR starts; in Frigate mode, Frigate's event `label` must be in `objects`. Once the event is running, any readable plate in frame is accepted — so holding a plate up during a car event still works. (If the vehicle detector model fails to load, continuous mode falls back to motion-only gating and even that label check is skipped.)
 
 **Mitigation options:**
 - Only trigger automations for **registered plates** — unregistered reads are still logged but never published.
@@ -58,11 +71,10 @@ A person can physically hold a plate in front of the camera without a vehicle ne
 
 ### Fake / spoofed plate
 
-A plate can be copied, printed or displayed on a screen. Current validation is based on OCR confidence and fuzzy matching only, so a convincing fake plate text can still pass.
+A plate can be copied, printed or displayed on a screen **and attached to a real car** (or a car-looking object). In that case the vehicle-label trigger and OCR match both succeed, so a convincing fake plate text will pass. Current validation is based on OCR confidence and fuzzy matching against registered plates only — there is no check that the plate belongs to the vehicle.
 
 **Mitigation options:**
 - Tune `fuzzy_match` higher to demand stronger matches.
-- Treat published MQTT events as advisory, not authoritative — confirm physically before opening gates or doors.
 - Review replay footage for each critical event.
 
 Both risks are tracked under **Features → Next up** as planned checks.
@@ -158,7 +170,7 @@ Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events ke
 
 - Shows every registered plate with owner, brand, model and last-seen time.
 - Use **Register New Plate** to add one, **Edit** to change it, or **Delete** to remove it.
-- The toggle enables or disables a plate — only enabled plates are published to MQTT.
+- The toggle enables or disables a plate — see [MQTT integration](#mqtt-integration) for what is published.
 - Fuzzy matching is used when a detection is compared against this list, so small OCR differences can still match a registered plate.
 
 ### Guest plates
@@ -249,7 +261,6 @@ Matched plates are dispatched to exactly one destination:
 Notes:
 
 - The MQTT message and the webhook JSON body carry the same fields: detected/matched plate, confidence, fuzzy score, direction, zones, timestamps and the Home Assistant device context.
-- Only matched, **enabled** plates are dispatched — unknown plates never trigger a notification.
 - The webhook POST times out after 5 seconds and failures are logged, never retried.
 
 ### Cameras
@@ -261,7 +272,7 @@ Each camera entry supports:
 | Field | Description |
 | --- | --- |
 | `name` | Camera name; must match Frigate in Frigate mode. |
-| `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
+| `rtsp_url` | Stream used by this camera in continuous mode. Use a go2rtc relay URL (see [Camera stream and resolution](#camera-stream-and-resolution)). |
 | `enabled` | Enable or disable the camera. |
 | `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
 
@@ -338,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.0.0
+    image: ghcr.io/lanten111/platebook:1.12.12
     container_name: platebook
     ports:
       - "5556:5556"
@@ -362,10 +373,6 @@ sudo chown -R "$USER:$USER" /docker/platebook/config
 PlateBook creates `config.yml` inside it on first start. You do not need to copy or hand-edit the file — open the web UI and use **Settings** to configure Frigate/MQTT, cameras, zones, detection mode and retention.
 
 > **Warning (Frigate mode):** Camera names and zones must exist in Frigate and match exactly, including casing. If PlateBook is not already matching them, events will be ignored. The `rtsp_url` must also point to the same camera you configured in Frigate, otherwise the processed stream will not correspond to Frigate's event.
->
-> **Recommended:** Avoid pointing PlateBook at a direct camera RTSP stream, especially in Frigate mode. Cameras limit simultaneous connections, and a second consumer can interfere with Frigate or stall your stream. Use an RTSP relay such as Frigate's built-in **go2rtc** and give PlateBook its own relay URL.
-
-Zones are names that must match Frigate zone names in Frigate mode. If no zones are configured, the whole frame is processed.
 
 ### 3. Start the container
 
