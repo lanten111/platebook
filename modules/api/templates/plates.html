@@ -140,7 +140,7 @@
                         }
                         return false;
                     },
-                    async save() {
+                    async save(forceRestart) {
                         this.saving = true;
                         Alpine.store('ui').savingConfig = true;
                         const out = JSON.parse(JSON.stringify(this.cfg));
@@ -160,7 +160,7 @@
                                 body: JSON.stringify({ plate_recogniser: out }),
                             });
                             if (resp.ok) {
-                                const restart = this.needsRestart(out);
+                                const restart = forceRestart === true || this.needsRestart(out);
                                 this.savedCfg = JSON.parse(JSON.stringify(out));
                                 this.saving = false;
                                 Alpine.store('ui').savingConfig = false;
@@ -279,7 +279,7 @@
                 }
             };
 
-            window.polygonEditor = function (camera, close, targetField, mode) {                // single-zone editor: one polygon per zone setting; what the
+            window.polygonEditor = function (camera, close, targetField, mode, saveOnFinish) {                // single-zone editor: one polygon per zone setting; what the
                 // zone *does* comes from which camera field references its
                 // name. Adding fixes the name; only editing may retype it.
                 const DEFAULT_NAMES = {
@@ -309,6 +309,7 @@
                     ctx: null,
                     observer: null,
                     close,
+                    saveOnFinish,
                     fieldLabel() { return FIELD_LABELS[this.field] || 'Zone'; },
                     fieldNames(field) {
                         return String(this.camera[field] || '')
@@ -446,7 +447,7 @@
                         this.destroy();
                         this.close();
                     },
-                    finish() {
+                    async finish() {
                         const valid = this.zone && (this.zone.points || []).length >= 3;
                         if (valid) {
                             // keep the polygon; sync the name into the fields
@@ -461,6 +462,7 @@
                         }
                         this.destroy();
                         this.close();
+                        if (this.saveOnFinish) await this.saveOnFinish();
                     },
                     cancel() {
                         this.camera.polygons = this.originalPolygons;
@@ -1894,7 +1896,6 @@
                     <input type="text" x-model="$store.ui.addCameraModal.rtsp_url" required class="input mono"
                            placeholder="rtsp://192.168.1.2:8554/my_camera">
                 </div>
-                <p class="muted" style="margin-bottom:16px;">The camera is added on top and detection starts within a few seconds — no restart needed.</p>
                 <div class="modal-actions">
                     <button type="button" class="btn" @click="$store.ui.closeAddCamera()">Cancel</button>
                     <button type="submit" class="btn btn-success">Add camera</button>

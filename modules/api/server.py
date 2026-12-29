@@ -810,7 +810,9 @@ def restart_app_api():
                 http_server.server_close()
             except Exception:
                 pass
-        os.execv(sys.executable, [sys.executable, "main.py"])
+        # Re-exec the original entry point (main.py in production, the preview
+        # launcher locally) so startup env/stubs and port stay intact.
+        os.execv(sys.executable, [sys.executable] + list(sys.argv))
 
     threading.Timer(0.3, _exec).start()
     return jsonify({"status": "restarting"})

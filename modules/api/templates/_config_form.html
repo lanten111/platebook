@@ -384,36 +384,45 @@
                                 </label>
                                 <span class="toggle-state" x-text="cam.enabled ? 'Enabled' : 'Disabled'"></span>
                             </div>
+                            <button type="button" class="cam-remove" title="Remove camera" aria-label="Remove camera" @click="removeCamera(i)">
+                                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14zM10 11v6M14 11v6"/>
+                                </svg>
+                            </button>
                         </div>
-                        <div class="form-grid" style="margin-top:14px;">
-                            <div title="Must match the camera name in Frigate.">
-                                <label class="label">Name</label>
-                                <input type="text" x-model="cam.name" class="input">
-                            </div>
-                            <div title="Stream used by this camera in live mode." >
-                                <label class="label">RTSP URL</label>
-                                <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
-                            </div>
-                            <div title="Zones defining this camera&#x27;s detection area. Drawn zones filter what continuous mode detects.">
-                                <label class="label">Zones</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.zones" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'zones', cam.zones ? 'edit' : 'add')"
-                                            x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
+                        <div class="cam-fields">
+                            <div class="cam-row cam-row-identity">
+                                <div title="Must match the camera name in Frigate.">
+                                    <label class="label">Name</label>
+                                    <input type="text" x-model="cam.name" class="input">
+                                </div>
+                                <div title="Stream used by this camera in live mode.">
+                                    <label class="label">RTSP URL</label>
+                                    <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
                                 </div>
                             </div>
-                            <div title="For a camera at the street instead of the gate: approaching cars get SMALLER, so the box-size direction is flipped (growing = exiting, shrinking = entering)."
-                                 x-show="cfg.detection_mode === 'continuous'">
-                                <label class="label">Invert direction</label>
-                                <label class="toggle" @click.stop>
-                                    <input type="checkbox" x-model="cam.direction_invert">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                            </div>
-                            <div style="display:flex; justify-content:flex-end;">
-                                <button type="button" class="btn btn-danger btn-sm" @click="removeCamera(i)">Remove Camera</button>
+                            <div class="cam-row cam-row-zones">
+                                <div title="Zones defining this camera&#x27;s detection area. Drawn zones filter what continuous mode detects.">
+                                    <label class="label">Zones</label>
+                                    <div class="cam-zones-row">
+                                        <input type="text" x-model="cam.zones" class="input">
+                                        <button type="button" class="btn btn-ghost btn-sm"
+                                                x-show="cfg.detection_mode === 'continuous'"
+                                                @click="openPolygonEditor(i, 'zones', cam.zones ? 'edit' : 'add')"
+                                                x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
+                                    </div>
+                                </div>
+                                <div class="cam-invert" title="Street-side camera: approaching cars shrink, so direction flips."
+                                     x-show="cfg.detection_mode === 'continuous'">
+                                    <span class="label">Invert direction</span>
+                                    <div class="toggle-row">
+                                        <label class="toggle" @click.stop>
+                                            <input type="checkbox" x-model="cam.direction_invert">
+                                            <span class="toggle-slider"></span>
+                                        </label>
+                                        <span class="toggle-state" x-text="cam.direction_invert ? 'On' : 'Off'"></span>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -427,7 +436,7 @@
         <template x-if="polygonCameraIndex !== null">
             <div class="modal-overlay" @keydown.escape.window="closePolygonEditor()" @click.self="closePolygonEditor()">
                 <div class="modal polygon-modal"
-                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField, polygonMode)">
+                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField, polygonMode, () => save(true))">
                     <h3 class="modal-title">
                         <span x-text="fieldLabel()"></span> — <span x-text="camera.name || 'Camera'"></span>
                     </h3>
@@ -478,7 +487,7 @@
                         </template>
                         <div style="display:flex; gap:10px;">
                             <button type="button" class="btn" @click="cancel()">Cancel</button>
-                            <button type="button" class="btn btn-success" @click="finish()">Done</button>
+                            <button type="button" class="btn btn-success" @click="finish()">Save</button>
                         </div>
                     </div>
                 </div>
