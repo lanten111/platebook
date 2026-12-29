@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from datetime import datetime, timedelta
@@ -173,7 +174,23 @@ def get_event_clip(config, event_id):
             max_age=3600,
         )
 
-    # No locally stored clip: stream Frigate's own recording for this event.
+    # No locally stored clip: stream Frigate's own recording for this event —
+    # but only for frigate-mode events. Continuous events are recorded by
+    # PlateBook itself and never exist in Frigate, so don't make the browser
+    # wait on a guaranteed-miss upstream call.
+    event_type = None
+    try:
+        event = get_event(config, event_id)
+        if event:
+            try:
+                event_type = (json.loads(event.get("message") or "{}") or {}).get("type")
+            except (ValueError, TypeError):
+                event_type = None
+    except Exception as exc:
+        logger.debug(f"Could not look up event type for clip fallback of {event_id}: {exc}")
+    if event_type == "continuous":
+        abort(404)
+
     frigate_url = getattr(config, "frigate_url", None)
     if frigate_url:
         try:

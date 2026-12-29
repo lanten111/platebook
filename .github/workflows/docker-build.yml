@@ -32,7 +32,7 @@ jobs:
       - name: Read project version
         id: version
         run: |
-          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' modules/version.py)
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' modules/version.py)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx

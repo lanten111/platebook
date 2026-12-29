@@ -6,10 +6,10 @@ import threading
 # for every OpenCV RTSP capture before cv2 gets imported anywhere.
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
-from platebook.logger import setup_logger, set_global_level
+from platebook.logger import setup_logger, set_global_level, configure_file_logging
 from platebook.runtime.memory import start_memory_monitor
 from platebook.metrics.store import init_metrics_db
-from modules.version import __version__
+from modules.version import APP_VERSION
 from modules.api.server import start_flask_app
 from modules.configuration.settings import get_yaml_config
 from modules.mqtt.receiver import initiate_mqtt_receiver
@@ -24,10 +24,13 @@ logger = setup_logger(__name__)
 def main():
 
     logger.debug(f"Python Version: {sys.version}")
-    logger.info(f"------------------App Version: {__version__}------------------")
+    logger.info(f"------------------App Version: {APP_VERSION}------------------")
 
     config = get_yaml_config()
     set_global_level(config.logger_level)
+    # the log file must exist before any module logs to it — history then
+    # survives restarts (rotation keeps it bounded)
+    configure_file_logging(config.log_file_path, config.log_max_mb, config.log_backups)
     start_memory_monitor()
 
     preload_models_on_start(config)

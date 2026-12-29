@@ -9,7 +9,7 @@ events (stream_process.process_stream) against an uploaded clip:
 - run statistics (timings, raw reads, overlay track) are collected through
   process_stream's optional stats dict
 - the overlay replay is burned after the run by process_stream's own
-  background job (overlay_replays config)
+  background job
 
 No MQTT messages are ever sent for test runs.
 """
@@ -25,6 +25,8 @@ import numpy as np
 
 from platebook.video.helpers import resolve_resize_factor
 from platebook.logger import setup_logger
+from platebook.runtime import cancel
+from platebook.runtime import progress
 
 from modules.configuration.settings import Config, Camera
 from modules.services.event_service import create_event
@@ -57,9 +59,6 @@ def _prepare_test_source(config: Config, video_path: str, event_id: str) -> Came
         video_file_name=source_name,
         enabled=True,
         zones=[],
-        trigger_zones=[],
-        first_zone=None,
-        last_zone=None,
     )
 
 
@@ -91,7 +90,8 @@ def _aggregate_reads(raw_reads, prediction_frames, frames_matched_registered):
 def process_uploaded_video(config: Config, video_path: str, frame_skip_override=None,
                            resize_factor_override=None, debug_ocr=False,
                            detector_model_override=None, ocr_model_override=None,
-                           debug_mode=None, vehicle_model_override=None):
+                           debug_mode=None, vehicle_model_override=None,
+                           fuzzy_override=None, timeout_override=None):
     """Run the real detection pipeline (stream_process.process_stream) on an
     uploaded video and return benchmark timings, OCR accuracy stats and the
     detected plates. No MQTT messages are sent, so test runs never trigger
@@ -107,6 +107,8 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
     saved_resize = config.detection_resize_factor
     saved_alpr = config.alpr
     saved_vehicle_model = getattr(config, "continuous_vehicle_model", None)
+    saved_fuzzy = getattr(config, "fuzzy_match", None)
+    saved_timeout = getattr(config, "detection_timeout_in_sec", None)
     try:
         if vehicle_model_override:
             config.continuous_vehicle_model = vehicle_model_override
@@ -115,6 +117,16 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         if resize_factor_override:
             try:
                 config.detection_resize_factor = min(max(float(resize_factor_override), 0.1), 1.0)
+            except (TypeError, ValueError):
+                pass
+        if fuzzy_override is not None:
+            try:
+                config.fuzzy_match = float(fuzzy_override)
+            except (TypeError, ValueError):
+                pass
+        if timeout_override is not None:
+            try:
+                config.detection_timeout_in_sec = max(int(float(timeout_override)), 1)
             except (TypeError, ValueError):
                 pass
         if detector_model_override or ocr_model_override:
@@ -129,12 +141,15 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
             ))
 
         # Record the effective models so benchmark metrics show what this run
-        # actually used, not just the configured defaults.
+        # actually used, not just the configured defaults. The ALPR object
+        # doesn't expose the model names, so read them from the overrides
+        # (falling back to the configured values).
+        saved_fast_alpr = config.fast_alpr
         config.metrics_models_override = {
-            "plate_detector_model": getattr(getattr(config, "alpr", None), "plate_detector_model", None)
-                                    or getattr(getattr(config, "fast_alpr", None), "plate_detector_model", None),
-            "ocr_model": getattr(getattr(config, "alpr", None), "ocr_model", None)
-                         or getattr(getattr(config, "fast_alpr", None), "ocr_model", None),
+            "plate_detector_model": detector_model_override
+                                     or getattr(saved_fast_alpr, "plate_detector_model", None),
+            "ocr_model": ocr_model_override
+                         or getattr(saved_fast_alpr, "ocr_model", None),
             "vehicle_model": vehicle_model_override or getattr(config, "continuous_vehicle_model", None),
         }
 
@@ -164,7 +179,15 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         stream_kwargs = {"stats": stats}
         if debug_mode:
             stream_kwargs["debug_mode"] = debug_mode
-        process_stream(config, event_id, camera, "test-upload", detected_at, wall_start, None, **stream_kwargs)
+        cancel.register(event_id)
+        try:
+            process_stream(config, event_id, camera, "test-upload", detected_at, wall_start, None, **stream_kwargs)
+        finally:
+            cancel.unregister(event_id)
+            progress.unregister(event_id)
+        if cancel.is_requested(event_id):
+            stats["cancelled"] = True
+            logger.info(f"[{event_id}] run cancelled by user — returning partial results")
         total_time = time.perf_counter() - perf_start
     finally:
         config.frame_skip = saved_frame_skip
@@ -172,6 +195,10 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         config.alpr = saved_alpr
         if saved_vehicle_model is not None:
             config.continuous_vehicle_model = saved_vehicle_model
+        if saved_fuzzy is not None:
+            config.fuzzy_match = saved_fuzzy
+        if saved_timeout is not None:
+            config.detection_timeout_in_sec = saved_timeout
         if hasattr(config, "metrics_models_override"):
             delattr(config, "metrics_models_override")
 

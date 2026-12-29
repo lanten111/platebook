@@ -3,9 +3,11 @@ import os
 import sqlite3
 import threading
 import time
+from collections import deque
 from datetime import datetime
 
 import cv2
+
 from platebook.video.helpers import (
     frame_dimensions,
     initialize_video,
@@ -15,12 +17,49 @@ from platebook.video.helpers import (
     find_similar_plate_group,
 )
 from platebook.logger import setup_logger
+from platebook.runtime import cancel
+from platebook.runtime import progress
 from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
 from platebook.timing_logger import append_timings
 
 from modules.configuration.settings import Config
-from modules.mqtt.sender import send_mqtt_message
+from modules.notifications import send_detection_notification, notification_allowed
+from platebook.zones import (
+    filter_plate_results,
+    vehicle_anchor,
+    zones_at,
+)
 from modules.services.event_service import get_event, update_event
+
+CAR_BOX_GROWTH_RATIO = 0.15  # box area must change ±15% across the tick window before the direction verdict is trusted
+CAR_BOX_TREND_TICKS = 5      # ~2.5s of car-box areas — more data, more confidence
+
+
+def car_box_direction(areas, growth_ratio=CAR_BOX_GROWTH_RATIO, invert=False):
+    """Direction verdict from a window of car box areas (model output only).
+
+    Compares the mean of the oldest two against the newest two to ride out
+    single-tick jitter. Returns (verdict, ratio); verdict is 'entering' /
+    'exiting' / None (None = not enough data or ambiguous — keep the last
+    confident verdict). Set invert=True for street-side cameras where an
+    approaching car gets smaller.
+    """
+    if len(areas) < CAR_BOX_TREND_TICKS:
+        return None, None
+    samples = list(areas)[-CAR_BOX_TREND_TICKS:]
+    older = (samples[0] + samples[1]) / 2.0
+    newer = (samples[-2] + samples[-1]) / 2.0
+    if older <= 0:
+        return None, None
+    ratio = newer / older
+    verdict = None
+    if ratio >= 1 + growth_ratio:
+        verdict = "entering"
+    elif ratio <= 1 - growth_ratio:
+        verdict = "exiting"
+    if verdict and invert:
+        verdict = "exiting" if verdict == "entering" else "entering"
+    return verdict, ratio
 from modules.services.plate_event_service import (
     create_plate_event,
     get_plate_event,
@@ -105,7 +144,8 @@ def _car_boxes(detections, source_resolution, processing_resolution):
 def _process_stream(config: Config, event_id,  current_camera, camera_name, detected_at, detection_start_time, mqtt_client, stats=None,
                    capture=None, episode_controller=None, initial_frame=None,
                    finalize_event=True, replay_track=None, car_track=None,
-                   car_detections=None, debug_mode=None, vehicle_gate=None, entered_zones=None):
+                   car_detections=None, debug_mode=None, vehicle_gate=None, entered_zones=None,
+                   prime_frames=None):
     """Run one plate-detection episode.
 
     ``capture`` reuses a caller-owned VideoCapture (continuous mode); otherwise
@@ -121,13 +161,14 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     ``debug_mode='car'`` runs the vehicle detector on prediction frames and
     adds its boxes to the car overlay track. ``vehicle_gate`` lets continuous
     mode hand in its already-loaded detector instead of loading a second copy
-    of the same model.
+    of the same model. ``prime_frames`` are pre-trigger frames (the approach
+    the watcher held) — they are ALPR'd and recorded before the live loop so
+    plates visible during the approach are still read.
     """
+    prime_frames = list(prime_frames or [])
     append_timings("event_setup", time.time() - detection_start_time)
 
-    direction = _resolve_direction(current_camera, entered_zones)
-    if direction:
-        logger.debug(f"[{event_id}] travel direction resolved to {direction} from entered zones {entered_zones}")
+    camera_polygons = getattr(current_camera, "polygons", None) or []
 
     global plate_found
 
@@ -160,10 +201,12 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     recorder = None
     recording = False
     rec_skip = 25  # skip the first ~1s: RTSP frames decoded mid-GOP are artifacts
+    rec_skip_deadline = 1.5  # ...but never skip more than this many seconds of footage
 
     frame_count = 0
     predictions = 0
     plate_found = 0
+    cancelled = False
     # after a registered-plate match, real events keep plate detection (and the
     # replay overlay) running for a short tail, then finish; debug/benchmark
     # runs process the entire clip so the accuracy stats cover every frame
@@ -174,23 +217,34 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     overlay_track = replay_track if replay_track is not None else {}  # frame -> plate boxes
     car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
     current_car_boxes = []
+    frigate_mode = str(getattr(config, "detection_mode", "") or "").strip().lower() == "frigate"
     car_gate = vehicle_gate
-    car_interval = frame_skip
-    if car_gate is None and (debug_mode == "car"
-                             or (car_detections is not None and getattr(config, "overlay_replays", False))):
+    CAR_MISS_LIMIT = 6  # consecutive vehicle-detection passes without a car → episode ends early
+    if car_gate is None and (frigate_mode or debug_mode == "car" or car_detections is not None):
         from modules.continuous.gates import VehicleGate
         car_gate = VehicleGate(
             model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
             objects=getattr(config, "objects", None),
         )
-        if debug_mode == "car":
-            car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
+    if car_gate is not None and (episode_controller is not None or debug_mode == "car" or frigate_mode):
+        car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
     collect_reads = isinstance(stats, dict)
     stats = stats if collect_reads else {}
     raw_reads = []  # per-read tracking for the benchmark (only when stats requested)
     t_read = t_resize = t_predict = t_record_resize = 0.0
     resized_frames = 0
     t_first_read = None  # wall time of the first decoded frame
+    t_first_record = None  # wall time when the clip recorder started writing
+    rec_first_frame = None  # pipeline frame number of the first recorded frame
+    rec_skip_deadline = 1.5  # never skip more than this many seconds of footage
+    car_miss_streak = 0  # consecutive car-detection passes with no vehicle (continuous episodes)
+    size_direction = None    # "entering"/"exiting" from the car-box size trend — keeps updating
+    car_area_history = deque(maxlen=CAR_BOX_TREND_TICKS)  # ~2.5s of car box areas
+    try:
+        growth_ratio = float(getattr(config, "continuous_direction_growth", 15.0) or 15.0) / 100.0
+    except (TypeError, ValueError):
+        growth_ratio = CAR_BOX_GROWTH_RATIO
+    direction_invert = bool(getattr(current_camera, "direction_invert", False))
 
     def _detection_frame(source):
         """Downscale to the detection resolution, but only for frames that need it."""
@@ -220,11 +274,15 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
         frame_process_time = time.time()
         pending_frame = initial_frame
-        # event keep-alive OR the post-identify tail: once a plate matched, the
-        # episode keeps running until the tail completes even if the zone flag
-        # or the session controller ends it earlier
-        while (identified_flag and tail_on_identify) or (
-                episode_controller.should_continue() if episode_controller else vehicle_in_detection_zone == 1):
+        priming = False
+        # the Event Window is a hard stop for controller-driven episodes: the
+        # episode ends when the window expires, even mid-activity
+        while (episode_controller.should_continue() if episode_controller
+               else ((identified_flag and tail_on_identify) or vehicle_in_detection_zone == 1)):
+            if cancel.is_requested(event_id):
+                logger.info(f"[{event_id}] cancel requested — stopping early")
+                cancelled = True
+                break
             if time.time() - frame_process_time > config.detection_timeout_in_sec:
                 logger.warning(f"Detection timeout {config.detection_timeout_in_sec} reached for event {event_id}, with frame skipping {frame_skip}, stopping processing")
                 break
@@ -234,7 +292,14 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 event = get_event(config, event_id)
                 vehicle_in_detection_zone = event.vehicle_in_detection_zone
 
-            if pending_frame is not None:
+            priming = False
+            if prime_frames:
+                # the pre-trigger approach frames come first, chronologically
+                priming = True
+                frame = prime_frames.pop(0)
+                if t_first_read is None:
+                    t_first_read = time.time()
+            elif pending_frame is not None:
                 frame = pending_frame
                 pending_frame = None
             else:
@@ -249,10 +314,17 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             if episode_controller is not None:
                 episode_controller.observe(frame)
 
+            if event_id.startswith("test-upload"):
+                progress.update(event_id, frame_count)
+
             frame_count += 1
             if frame_count == 1:
                 width, height = frame_dimensions(frame)
                 processing_resolution = _scaled_resolution(width, height, resize_factor)
+                if event_id.startswith("test-upload"):
+                    # debug upload: expose live progress (total frames are only
+                    # known for file sources; live streams report 0)
+                    progress.register(event_id, int(video_capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
                 if (cap_w, cap_h) != (width, height):
                     logger.warning(
                         f"[{event_id}] CAP_PROP reported {cap_w}x{cap_h} but frames are "
@@ -270,6 +342,45 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 detected = car_gate.detect(detect_frame)
                 current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
                 car_overlay_track[frame_count] = current_car_boxes
+                if current_car_boxes:
+                    # Direction from the box-size trend — works with no zones
+                    # and no plate reads, in BOTH continuous and Frigate mode. Five detection ticks (~2.5s) give
+                    # enough data to trust the trend; the mean of the oldest
+                    # two vs newest two areas rides out single-tick jitter.
+                    # Unlike the zone crossings (where which came first
+                    # mattered), this keeps updating as the car comes closer
+                    # or recedes — a plate sent later carries the latest
+                    # confident direction.
+                    top, right, bottom, left, _ = current_car_boxes[0]
+                    car_area_history.append(max(1, (right - left) * (bottom - top)))
+                    verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
+                    if verdict and verdict != size_direction:
+                        size_direction = verdict
+                        logger.info(
+                            f"[{event_id}] frame {frame_count}: car box "
+                            f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
+                            f"{' (inverted)' if direction_invert else ''}")
+                if episode_controller is not None:
+                    # continuous episodes: the car-overlay loop doubles as
+                    # presence detection — when the model stops seeing the
+                    # vehicle, the episode ends early (the Event Window is
+                    # the maximum, not the target). A passing car that leaves
+                    # the frame shouldn't cost the full window of ALPR.
+                    # Primed frames are PRE-trigger approach footage: the car
+                    # being far away or absent there is expected, so misses on
+                    # those frames must never start the miss streak — they
+                    # would otherwise end the episode during or right after
+                    # priming, before the live loop ever saw the car.
+                    if priming or current_car_boxes:
+                        car_miss_streak = 0
+                    else:
+                        car_miss_streak += 1
+                        if car_miss_streak >= CAR_MISS_LIMIT:
+                            logger.info(
+                                f"[{event_id}] vehicle no longer detected for "
+                                f"{CAR_MISS_LIMIT} passes — ending episode early "
+                                f"(window cap not reached)")
+                            break
                 if collect_reads:
                     stats.setdefault("car_reads", []).extend([
                         {
@@ -288,17 +399,23 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 if debug_mode == "car" and current_car_boxes:
                     snapshot = os.path.join(config.snapshots_path, f"{event_id}-car-{frame_count}.jpg")
                     cv2.imwrite(snapshot, detect_frame)
-            if current_car_boxes:
-                if detect_frame is None:
-                    detect_frame = _detection_frame(frame)
-                for top, right, bottom, left, label in current_car_boxes:
-                    draw_annotations(detect_frame, top, right, bottom, left, label,
-                                     processing_resolution, processing_resolution,
-                                     color=(0, 255, 255), draw_background=True)
 
-            if frame_count > rec_skip:
+            rec_go = (
+                frame_count > rec_skip
+                or priming
+                or (t_first_read is not None
+                    and time.time() - t_first_read > rec_skip_deadline)
+            )
+            if rec_go:
+                # skip the RTSP startup artifacts, but bound the skip by TIME:
+                # 25 frames at a starved capture rate (3-5fps) is 5-8 SECONDS
+                # of real footage dropped at the start of every clip
+                if t_first_record is None:
+                    t_first_record = time.time()
                 _ensure_recorder()
-            if recording and frame_count > rec_skip:
+                if rec_first_frame is None:
+                    rec_first_frame = frame_count
+            if recording and rec_go:
                 source = detect_frame if detect_frame is not None else frame
                 source_res = processing_resolution if detect_frame is not None else (width, height)
                 if source_res != rec_res:
@@ -319,11 +436,48 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 if detect_frame is None:
                     detect_frame = _detection_frame(frame)
                 t0 = time.perf_counter()
-                alpr_results = alpr.predict(detect_frame)
+                raw_alpr_results = alpr.predict(detect_frame)
+                # log EVERY detection the model made, in or out of the zones —
+                # full visibility for debugging zone-filter misses
+                for result in raw_alpr_results or []:
+                    score = ocr_confidence_value(result.ocr.confidence)
+                    label = f"{result.ocr.text} ({score * 100:.0f}%)"
+                    if camera_polygons:
+                        anchor = vehicle_anchor(
+                            getattr(result, "detection", result),
+                            processing_resolution[0], processing_resolution[1],
+                        )
+                        zones = zones_at(anchor[0], anchor[1], camera_polygons) if anchor else []
+                        where = (f"anchor ({anchor[0]:.2f}, {anchor[1]:.2f}) in zone {'/'.join(zones)}"
+                                 if zones else
+                                 (f"anchor ({anchor[0]:.2f}, {anchor[1]:.2f}) OUTSIDE all zones" if anchor
+                                  else "anchor unavailable"))
+                        logger.info(f"[{event_id}] frame {frame_count}: detection {label} — {where}")
+                    else:
+                        logger.info(f"[{event_id}] frame {frame_count}: detection {label}")
+                alpr_results = raw_alpr_results
+                if camera_polygons:
+                    alpr_results = filter_plate_results(
+                        alpr_results, camera_polygons,
+                        processing_resolution[0], processing_resolution[1],
+                        current_camera,
+                    )
                 predict_elapsed = time.perf_counter() - t0
                 t_predict += predict_elapsed
                 append_timings("alpr_process", predict_elapsed)
                 results_process_start = time.time()
+                if alpr_results and camera_polygons:
+                    # the plate box anchor: fast-alpr nests the box under
+                    # .detection.bounding_box, which is what vehicle_anchor reads
+                    anchor = vehicle_anchor(
+                        getattr(alpr_results[0], "detection", alpr_results[0]),
+                        processing_resolution[0], processing_resolution[1],
+                    )
+                    if anchor:
+                        entered_zones = list(dict.fromkeys(
+                            list(entered_zones or [])
+                            + zones_at(anchor[0], anchor[1], camera_polygons)
+                        ))
                 if alpr_results:
                     plate_found = 1
                     payloads = []
@@ -353,7 +507,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
                                                  event,  processing_resolution, processing_resolution, detected_at,
-                                                 direction=direction, entered_zones=entered_zones)
+                                                 direction=size_direction, entered_zones=entered_zones)
                     if identified and tail_on_identify:
                         # detection stays on so the replay overlay keeps
                         # tracking the plate during the tail
@@ -378,13 +532,16 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             update_event(config, event_id, event_processing=2, finished_at=datetime.now(), plate_found=plate_found)
 
         # RTSP sources often misreport CAP_PROP_FPS (the recorded clip's
-        # duration then lies); measure the real rate from the read span
+        # duration then lies); measure the real rate from the RECORDED span —
+        # frame_count includes the rec_skip frames the recorder never wrote,
+        # which would inflate the rate and time-compress the replay
         real_fps = app_fps
         try:
-            if t_first_read and frame_count > rec_skip:
-                elapsed = time.time() - t_first_read
+            rec_frames = max(0, frame_count - rec_skip)
+            if t_first_record and rec_frames:
+                elapsed = time.time() - t_first_record
                 if elapsed > 0.5:
-                    real_fps = frame_count / elapsed
+                    real_fps = rec_frames / elapsed
         except Exception:
             pass
 
@@ -392,6 +549,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             stats.update({
                 "frames": frame_count,
                 "prediction_frames": predictions,
+                "cancelled": cancelled,
                 "t_read": t_read,
                 "t_resize": t_resize,
                 "resized_frames": resized_frames,
@@ -403,6 +561,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 "car_track": car_overlay_track,
                 "real_fps": real_fps,
                 "app_fps": app_fps,
+                "rec_first_frame": rec_first_frame,
                 "proc_res": processing_resolution or (0, 0),
                 "source_res": (width, height),
                 "resize_factor": resize_factor,
@@ -430,6 +589,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 fast_alpr = getattr(config, "fast_alpr", None)
                 if event_id.startswith("test-upload-"):
                     event_type = "debug"
+                elif episode_controller is not None:
+                    # controller-driven episodes are continuous regardless of
+                    # the event id (ids no longer carry a type prefix)
+                    event_type = "continuous"
                 elif event_id.startswith("continuous-"):
                     event_type = "continuous"
                 else:
@@ -451,18 +614,13 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         "resize_factor": stats["resize_factor"],
                         "fuzzy_match": getattr(config, "fuzzy_match", None),
                         "detection_timeout_in_sec": getattr(config, "detection_timeout_in_sec", None),
-                        "overlay_replays": getattr(config, "overlay_replays", None),
-                        "preload_models": getattr(config, "preload_models", None),
                         "binary_sensor_reset_in_sec": getattr(config, "binary_sensor_reset_in_sec", None),
                         "schedular_interval_in_minutes": getattr(config, "schedular_interval_in_minutes", None),
                         "days_to_keep_media": getattr(config, "days_to_keep_media", None),
                         "log_timings": getattr(config, "log_timings", None),
-                        "continuous_max_cameras": getattr(config, "continuous_max_cameras", None),
                         "continuous_motion_threshold": getattr(config, "continuous_motion_threshold", None),
-                        "continuous_inactivity_sec": getattr(config, "continuous_inactivity_sec", None),
                         "continuous_event_window_sec": getattr(config, "continuous_event_window_sec", None),
-                        "continuous_cooldown_sec": getattr(config, "continuous_cooldown_sec", None),
-                        "continuous_sweep_interval_sec": getattr(config, "continuous_sweep_interval_sec", None),
+                        "continuous_retrigger_sec": getattr(config, "continuous_retrigger_sec", None),
                     },
                     extra={
                         "car_detections": stats.get("car_reads", []) if event_type == "debug" else [],
@@ -473,24 +631,27 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 logger.warning(f"[{event_id}] could not store event benchmark: {exc}")
         if recorder is not None:
             recorder.release()
-
-        if finalize_event and getattr(config, "overlay_replays", False):
+        if finalize_event:
             # offline job — never in the live path. With read/car overlays: burn
             # the saved coordinates onto the LOCAL clip (frame-exact).
             if overlay_track or car_overlay_track:
                 from modules.replay.overlay import burn_overlay_replay, burn_overlay_replay_local
+                # the clip's first frame is the first frame written by the
+                # recorder — variable now that the artifact skip is time-bounded
+                burn_offset = (rec_first_frame - 1) if rec_first_frame is not None else rec_skip
                 if event_id.startswith("test-"):
                     # synchronous: the debug result screen needs the replay ready
                     burn_overlay_replay_local(
                         config, event_id, overlay_track, real_fps, processing_resolution,
-                        frame_offset=rec_skip, car_track=car_overlay_track,
+                        frame_offset=burn_offset, car_track=car_overlay_track,
+                        camera_name=camera_name,
                     )
                 else:
                     pool = getattr(config, "replay_executor", None) or config.executor
                     pool.submit(
                         burn_overlay_replay_local, config, event_id, overlay_track,
-                        real_fps, processing_resolution, frame_offset=rec_skip,
-                        car_track=car_overlay_track,
+                        real_fps, processing_resolution, frame_offset=burn_offset,
+                        car_track=car_overlay_track, camera_name=camera_name,
                     )
             elif recording:
                 from modules.replay.overlay import convert_clip_to_webm
@@ -505,27 +666,6 @@ def process_stream(*args, **kwargs):
     """Bounded entry point: only a few episodes may hold frame buffers at once."""
     with _stream_slots:
         return _process_stream(*args, **kwargs)
-
-
-def _resolve_direction(current_camera, entered_zones):
-    """Derive travel direction from first/last zone against Frigate entered zones.
-
-    Returns ``"entering"``/``"exiting"`` when a matching zone is seen,
-    ``"unknown"`` when first/last zones are configured but none was entered,
-    and ``None`` when direction zones are not configured.
-    """
-    if current_camera is None or not entered_zones:
-        return None
-    first_zone = getattr(current_camera, "first_zone", None)
-    last_zone = getattr(current_camera, "last_zone", None)
-    if not first_zone and not last_zone:
-        return None
-    entered = [z.lower() for z in entered_zones if z]
-    if first_zone and str(first_zone).lower() in entered:
-        return "entering"
-    if last_zone and str(last_zone).lower() in entered:
-        return "exiting"
-    return "unknown"
 
 
 def process_results(config: Config, event_id, results, plates, frame, mqtt_client, camera_name, event,
@@ -545,6 +685,9 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
     if groups is None:
         groups = _load_plate_event_groups(config, event_id)
     entered_zones_list = list(entered_zones or [])
+    zone_names = list(dict.fromkeys(
+        [str(zone).strip() for zone in entered_zones_list if str(zone).strip()]
+    ))
 
     for result in results:
         detected_plate = (result.ocr.text or "").strip()
@@ -593,22 +736,27 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                 if store_key not in plate_identified_store:
                     if matched_plate["enabled"] == 1:
                         plate_identified_store[store_key] = True
-                        mqtt_message_sent = 1
-                        logger.debug(f"[{event_id}] Sending MQTT message for matched plate {matched_number} with score {fuzzy_score}")
                         draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
                         cv2.imwrite(plate_snapshot_path, frame)
-                        config.executor.submit(
-                            send_mqtt_message, config, event_id, mqtt_client, camera_name=camera_name,
-                            detected_plate=detected_plate, matched_plate=matched_plate,
-                            fuzzy_score=fuzzy_score, identified=True,
-                            is_trigger_zone_reached=False, trigger_zones="",
-                            direction=direction,
-                            entered_zones=entered_zones_list, detected_at=detected_at,
-                            identified_at=group["identified_at"], image_path=plate_snapshot_path)
+                        if notification_allowed(config, zone_names):
+                            mqtt_message_sent = 1
+                            logger.debug(f"[{event_id}] Sending detection notification for matched plate {matched_number} with score {fuzzy_score}")
+                            config.executor.submit(
+                                send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
+                                detected_plate=detected_plate, matched_plate=matched_plate,
+                                fuzzy_score=fuzzy_score, identified=True,
+                                direction=direction,
+                                entered_zones=zone_names, detected_at=detected_at,
+                                identified_at=group["identified_at"], image_path=plate_snapshot_path)
+                        else:
+                            logger.debug(
+                                f"[{event_id}] Notification for {matched_number} skipped by zone filter "
+                                f"(zones: {zone_names})"
+                            )
                     else:
-                        logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping MQTT message")
+                        logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping notification")
                 else:
-                    logger.debug(f"[{event_id}] MQTT message already sent for plate {matched_number}, skipping...")
+                    logger.debug(f"[{event_id}] Notification already sent for plate {matched_number}, skipping...")
             if better or is_new:
                 group["score"] = score
                 group["text"] = detected_plate

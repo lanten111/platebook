@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.0.0**
+Version: **1.12.12**
 
 ## Why I built it
 
@@ -11,9 +11,22 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 ## Modes
 
 - **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
-- **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings. If you run Frigate, prefer Frigate mode.
+- **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings.
 
-> **Warning:** Continuous mode keeps decoding your cameras and runs the vehicle detector, which uses a noticeable amount of CPU — especially with more than one camera. It is best used with **one camera** on a **low-resolution stream** (for example a substream at 720p or lower). If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+| Category | Frigate mode | Continuous mode |
+|----------|-------------|-----------------|
+| **CPU usage** | Low — processing only runs while Frigate reports an active event | ~50% of a single core — camera decode + vehicle detector runs at ~1 pass/sec while motion is fresh |
+| **RAM usage** | Minimal — no persistent stream decode | ~1 GB with a 1080p stream |
+| **Event source** | Frigate MQTT events (`entered_zones`, `current_zones`) | RTSP motion → vehicle detector confirmation |
+| **Early approach** | May be missed if Frigate is slow to emit the `new` event | Captured from motion — sees the car as soon as it moves |
+| **Best for** | Setups that already run Frigate | Standalone setups without Frigate |
+
+Continuous mode can also be used **alongside Frigate** — it is the recommended way to run PlateBook because it detects cars much earlier and reads the full-resolution stream. Frigate typically detects at ~5 fps on a lower-resolution stream, which isn't enough detail for reliable license plate recognition; by the time Frigate emits an MQTT `new` message, the car may already be at or past the gate. Continuous mode watches the RTSP stream directly at full resolution and starts as soon as motion and the vehicle detector confirm a car, giving plate reads the full approach. CPU/RAM cost is the trade-off — this is why PlateBook exists.
+
+### Camera stream and resolution
+
+- **Resolution:** Use at least **1080p** — lower resolutions make plates too small for the detector and OCR to read reliably.
+- **RTSP stream:** The RTSP stream is recommended to come from **go2rtc** (the relay Frigate recommends), since it supports multiple consumers from a single camera connection and won't affect other NVRs reading the same stream.
 
 ## Features
 
@@ -22,6 +35,9 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - [x] Frigate mode — subscribe to Frigate events, publish recognised plates to MQTT
 - [x] Continuous mode — watch RTSP cameras directly without Frigate, gated by motion and vehicle detection
 - [x] Registered plates — manage owners, brands and models from the web UI
+- [x] Guest plates — temporary registrations that disable or delete themselves when they expire
+- [x] Polygon zones (continuous mode) — draw detection zones on a still frame
+- [x] Detection destination — publish to MQTT or POST to a webhook
 - [x] Replay with plate overlays burned onto saved clips
 - [x] Benchmark screen — per-run timing graphs, models and settings snapshots
 - [x] MQTT integration for Home Assistant
@@ -33,7 +49,6 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - [ ] **Security: reject plates held by a person** — require a detected vehicle to overlap the plate box before accepting a read
 - [ ] **Security: reject fake plates** — minimum OCR confidence gate plus plate text validation (charset, length, repeated characters)
 - [ ] Flag duplicate reads across events to detect spoofing attempts
-- [ ] Zone polygons for continuous mode (ROI-based motion and vehicle filtering)
 - [ ] Suspend vehicle detection while plate detection is running, then resume
 - [ ] Optional authentication for the web UI
 
@@ -45,7 +60,9 @@ Plate recognition on its own can be spoofed. These are known risks and what the 
 
 ### Plate held by a person
 
-A person can physically hold a plate in front of the camera without a vehicle nearby, and PlateBook will happily read it. There is currently **no check** that a detected plate overlaps a real vehicle.
+A person can physically hold a plate in front of the camera while a car is nearby, and PlateBook will read and publish it. There is currently **no check** that a detected plate box overlaps a real vehicle box.
+
+The only protection is that an event must first be triggered by a vehicle-label detection: in continuous mode, 2 consecutive vehicle detections (car, motorcycle, bus, etc. from `objects`) are required before ALPR starts; in Frigate mode, Frigate's event `label` must be in `objects`. Once the event is running, any readable plate in frame is accepted — so holding a plate up during a car event still works. (If the vehicle detector model fails to load, continuous mode falls back to motion-only gating and even that label check is skipped.)
 
 **Mitigation options:**
 - Only trigger automations for **registered plates** — unregistered reads are still logged but never published.
@@ -54,11 +71,10 @@ A person can physically hold a plate in front of the camera without a vehicle ne
 
 ### Fake / spoofed plate
 
-A plate can be copied, printed or displayed on a screen. Current validation is based on OCR confidence and fuzzy matching only, so a convincing fake plate text can still pass.
+A plate can be copied, printed or displayed on a screen **and attached to a real car** (or a car-looking object). In that case the vehicle-label trigger and OCR match both succeed, so a convincing fake plate text will pass. Current validation is based on OCR confidence and fuzzy matching against registered plates only — there is no check that the plate belongs to the vehicle.
 
 **Mitigation options:**
 - Tune `fuzzy_match` higher to demand stronger matches.
-- Treat published MQTT events as advisory, not authoritative — confirm physically before opening gates or doors.
 - Review replay footage for each critical event.
 
 Both risks are tracked under **Features → Next up** as planned checks.
@@ -154,8 +170,23 @@ Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events ke
 
 - Shows every registered plate with owner, brand, model and last-seen time.
 - Use **Register New Plate** to add one, **Edit** to change it, or **Delete** to remove it.
-- The toggle enables or disables a plate — only enabled plates are published to MQTT.
+- The toggle enables or disables a plate — see [MQTT integration](#mqtt-integration) for what is published.
 - Fuzzy matching is used when a detection is compared against this list, so small OCR differences can still match a registered plate.
+
+### Guest plates
+
+Guest plates are temporary registrations for visitors:
+
+- Tick **Guest** when registering a plate and choose how many hours it stays valid.
+- Toggling a guest plate back **on** asks for a fresh duration and restarts the countdown — without it, the old (already expired) window would be re-applied and the plate disabled again immediately. A guest whose window is still valid keeps its remaining time when enabled.
+- While valid, a guest plate behaves like any other: fuzzy matching, MQTT/webhook notifications and vehicle details all apply.
+- When its expiry time passes, the scheduler **disables** it (default) or **deletes** it — configured with `guest_plate_expiry_action`.
+- Guest plates show a *Guest* badge and their **Expires** timestamp in the grid.
+
+| Setting | Default | Description |
+| --- | ---: | --- |
+| `guest_plate_expiry_hours` | `24` | Default validity in hours for new guest plates. |
+| `guest_plate_expiry_action` | `disable` | What happens at expiry: `disable` keeps the record but stops notifications, `delete` removes it. |
 
 ## Live Logs screen
 
@@ -168,11 +199,13 @@ Continuous events are named `continuous-<camera>-<timestamp>`; Frigate events ke
 
 Results are published as Home Assistant discovery entities under `discovery_topic` (default `homeassistant`):
 
-- **Binary sensors** — `Detected` and `Trigger Zone Reached`; `Detected` auto-resets to off after `binary_sensor_reset_in_sec`.
+- **Binary sensor** — `Detected`; auto-resets to off after `binary_sensor_reset_in_sec`.
 - **Sensors** — one per field: detected plate, registered plate, confidence, fuzzy score, camera name, zone/direction metadata, owner, brand, model and timestamps.
 - **Camera** — a snapshot entity (`snapshot`) fed from the saved plate image.
 
 Only results for **enabled registered plates** are published. Test/debug runs never publish, even though they use the real pipeline.
+
+Alternatively, set **Detection destination** to `webhook` and the same payload is POSTed as JSON to your `webhook_url` instead of MQTT (see [Detection destination](#detection-destination)).
 
 ## Settings reference
 
@@ -188,20 +221,18 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `detection_timeout_in_sec` | `120` | Maximum time spent on a single event. |
 | `fuzzy_match` | `0.9` | Minimum OCR match score used to accept a plate read. |
 | `objects` | `car`, `motorcycle`, `bus` | Object classes to recognise. |
-| `overlay_replays` | `true` | Burn plate overlays onto saved replays after detection. |
-| `preload_models` | `true` | Download models at startup. Cached models are skipped. |
 
 ### Continuous mode
 
 | Setting | Default | Description |
 | --- | ---: | --- |
-| `continuous_motion_threshold` | `500` | Changed pixels on a 160x90 motion frame needed to trigger. Higher is less sensitive. |
-| `continuous_inactivity_sec` | `3` | How recent motion must be to start a new event. |
-| `continuous_event_window_sec` | `30` | Motion within this window of the last movement is one event. |
-| `continuous_cooldown_sec` | `5` | Minimum time between events on the same camera. |
-| `continuous_max_cameras` | `3` | Camera streams watched in parallel. Use fewer on CPU. |
+| `continuous_motion_threshold` | `150` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
+| `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
-| `continuous_sweep_interval_sec` | `0` | Optional parked-car sweep; `0` disables it. |
+| `continuous_event_window_sec` | `30` | MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame). The next trigger starts a new event. |
+| `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). The same car parked in the same spot stays filtered afterwards. |
+| `continuous_direction_growth` | `15` | Percent the car box must grow or shrink across two vehicle-detection ticks before direction is decided (`entering`/``exiting``). |
+| `direction_invert` | `false` | Per camera. For a street-side camera where approaching cars get smaller, flips the direction verdict (growing = exiting, shrinking = entering). |
 
 ### Frigate and MQTT
 
@@ -214,6 +245,24 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `frigate_auth_enabled` | `false` | Enable when Frigate or a reverse proxy requires auth. |
 | `discovery_topic` | `homeassistant` | Base topic for trigger results. |
 
+### Detection destination
+
+Matched plates are dispatched to exactly one destination:
+
+| Setting | Default | Description |
+| --- | ---: | --- |
+| `destination_type` | `mqtt` | `mqtt` or `webhook`. |
+| `webhook_url` | — | HTTP(S) endpoint that receives a JSON POST of the detection payload when `webhook` is selected. |
+| `mqtt_use_frigate` | `true` | Publish through the same broker Frigate uses. |
+| `mqtt_destination_server` / `mqtt_destination_port` | `localhost` / `1883` | Separate broker used when `mqtt_use_frigate` is off. |
+| `mqtt_destination_auth_enabled` | `false` | Enable credentials for the destination broker. |
+| `mqtt_destination_username` / `mqtt_destination_password` | — | Credentials for the destination broker. |
+
+Notes:
+
+- The MQTT message and the webhook JSON body carry the same fields: detected/matched plate, confidence, fuzzy score, direction, zones, timestamps and the Home Assistant device context.
+- The webhook POST times out after 5 seconds and failures are logged, never retried.
+
 ### Cameras
 
 ![Settings screen](docs/screenshots/settings.png)
@@ -223,35 +272,44 @@ Each camera entry supports:
 | Field | Description |
 | --- | --- |
 | `name` | Camera name; must match Frigate in Frigate mode. |
-| `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
+| `rtsp_url` | Stream used by this camera in continuous mode. Use a go2rtc relay URL (see [Camera stream and resolution](#camera-stream-and-resolution)). |
 | `enabled` | Enable or disable the camera. |
-| `zones` | Frigate zone names to monitor; empty means whole frame. |
-| `trigger_zones` | Zones that drive a Home Assistant binary sensor. |
-| `first_zone` / `last_zone` | Entry/exit zones used for travel direction. |
+| `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
+
+### Polygon zones (continuous mode)
+
+In continuous mode, zones are polygons you draw on a still frame of the camera.
+Each zone is just a **named polygon** — what it does comes from which camera
+field references its name:
+
+| Referenced in | Zone function |
+| --- | --- |
+| `zones` | Detection area — vehicles and plate reads whose box anchor falls outside these polygons are ignored. |
+
+A zone referenced by no field is inert.
+
+Drawing a zone:
+
+1. Set the **Detection mode** to *Continuous*.
+2. In **Settings → Cameras**, press **Add zone** next to **Zones**. The editor opens on a still frame — click to add points, drag to move them, right-click to remove (3+ points needed).
+3. The name is fixed when adding (`Zone 1`, `Trigger zone`) and written into the field for you. Press **Edit zone** later to retype the name — renaming updates the field automatically, and **Delete** removes the polygon and clears the field.
+4. Save the configuration. Polygons are stored per camera and survive restarts.
+
+Behaviour:
+
+- Vehicle detections and plate reads are filtered by the box **anchor** (bottom-centre of the bounding box) sitting inside the include zones.
 
 ### Direction detection
 
-Direction is derived from Frigate's `entered_zones` against the camera's first/last zones:
+Direction is derived from the **car-box size trend** — how the vehicle's bounding box grows as it approaches the camera and shrinks as it recedes. It works in both Frigate and continuous mode, with **no zones required**:
 
-| Field | Description |
-| --- | --- |
-| `first_zone` | Zone a vehicle enters first (for example `street` when coming from the road). |
-| `last_zone` | Zone a vehicle ends up in (for example `garage`). |
+- Growing box → `entering` (car is approaching the camera)
+- Shrinking box → `exiting` (car is moving away)
+- ~Constant box → no direction verdict
 
-How it resolves:
+Direction uses 5 vehicle-detection ticks (~2.5s): the mean of the oldest two box areas vs the newest two, compared against the `continuous_direction_growth` percentage (default 15%). Per-camera `direction_invert` flips entering/exiting for street-side cameras where an approaching car gets smaller.
 
-- `first_zone` seen in the event's entered zones → `entering`
-- `last_zone` seen → `exiting`
-- both zones configured but neither entered → `unknown`
-- neither zone configured → no direction is stored or published
-
-Setup:
-
-1. In Frigate, create the zones you want to use for direction.
-2. In **Settings → Cameras**, set `first_zone` and `last_zone` to those exact zone names (case-sensitive).
-3. The resolved direction is stored on the plate event, shown in **Event Details → Direction**, and published to Home Assistant as a sensor.
-
-Works in Frigate mode. Continuous mode does not have Frigate zone metadata, so it does not populate direction.
+The resolved direction is stored on each plate event, shown in **Event Details → Direction**, and published to Home Assistant as part of the detection payload.
 
 ### Retention, logging and server
 
@@ -260,7 +318,10 @@ Works in Frigate mode. Continuous mode does not have Frigate zone metadata, so i
 | `days_to_keep_media` | `7` | Delete events, plate events, metrics and media older than this. |
 | `schedular_interval_in_minutes` | `60` | Minutes between cleanup runs. |
 | `server_port` | `5556` | Web UI/API port. |
-| `logger_level` | `INFO` | Log verbosity. |
+| `logger_level` | `INFO` | Log verbosity. Applies immediately. |
+| `log_file_path` | `plate_recogniser.log` | Log file location (inside the config dir). The log viewer reads it, so history survives restarts. |
+| `log_max_mb` | `10` | Rotate the log file when it grows past this size (MB). `0` = keep appending forever. |
+| `log_backups` | `3` | How many rotated log files to keep on disk. |
 | `log_timings` | `false` | Write processing timings to the timing log. |
 | `binary_sensor_reset_in_sec` | `30` | Seconds before Home Assistant binary sensors reset. |
 
@@ -288,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.0.0
+    image: ghcr.io/lanten111/platebook:1.12.12
     container_name: platebook
     ports:
       - "5556:5556"
@@ -312,10 +373,6 @@ sudo chown -R "$USER:$USER" /docker/platebook/config
 PlateBook creates `config.yml` inside it on first start. You do not need to copy or hand-edit the file — open the web UI and use **Settings** to configure Frigate/MQTT, cameras, zones, detection mode and retention.
 
 > **Warning (Frigate mode):** Camera names and zones must exist in Frigate and match exactly, including casing. If PlateBook is not already matching them, events will be ignored. The `rtsp_url` must also point to the same camera you configured in Frigate, otherwise the processed stream will not correspond to Frigate's event.
->
-> **Recommended:** Avoid pointing PlateBook at a direct camera RTSP stream, especially in Frigate mode. Cameras limit simultaneous connections, and a second consumer can interfere with Frigate or stall your stream. Use an RTSP relay such as Frigate's built-in **go2rtc** and give PlateBook its own relay URL.
-
-Zones are names that must match Frigate zone names in Frigate mode. If no zones are configured, the whole frame is processed.
 
 ### 3. Start the container
 
@@ -372,6 +429,6 @@ docker compose up -d
 
 ## Model downloads
 
-By default (`preload_models: true`) the app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. You can disable this in Settings and trigger a manual prefetch with **Download models now**.
+The app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. Use **Download models now** in Settings to refresh them manually.
 
 CUDA/GPU support is currently disabled; inference runs on CPU.

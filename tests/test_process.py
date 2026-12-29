@@ -105,9 +105,11 @@ def test_create_plate_api_calls_service_and_returns_json(mock_create_plate):
     assert called_args[4] == "NUM"
 
 
+@patch("modules.api.server.get_plates")
 @patch("modules.api.server.update_plate")
-def test_update_plate_api_calls_update(mock_update_plate):
+def test_update_plate_api_calls_update(mock_update_plate, mock_get_plates):
     server.config = type("C", (), {})()
+    mock_get_plates.return_value = {"plate_id": "p2", "is_guest": 0}
     mock_update_plate.return_value = {"plate_id": "p2"}
     client = server.app.test_client()
     data = {

@@ -51,6 +51,22 @@ def test_motion_gate_session_window_outlives_motion_window():
         assert gate.should_continue() is False
 
 
+def test_motion_recently_strong_majority_check():
+    """The mint gate: a majority of recent frames above the bar — single-frame
+    spikes fail, cars seen on 2 of 3 frames pass (the strict all-3 rule missed
+    cars on a CPU-starved capture loop)."""
+    gate = MotionGate(threshold=50)
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([5000, 10, 10])
+    assert not gate.motion_recently_strong(150)  # lone spike
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([5000, 300, 10])
+    assert gate.motion_recently_strong(150)      # car on 2 frames
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([200, 300, 400])
+    assert gate.motion_recently_strong(150)      # fully sustained
+
+
 def test_vehicle_gate_classes_and_confidence():
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -127,3 +143,51 @@ def test_last_motion_and_cooldown_starts_at_finish():
         assert gate.rearm() is True
         gate.observe(_frame(80))
         assert gate.can_trigger() is True
+
+
+def test_sustained_magnitude_ignores_single_frame_spikes():
+    """A one-frame motion spike (IR exposure jump / decode glitch) shows a
+    large max but a tiny sustained value; a driving car stays strong."""
+    gate = MotionGate(threshold=50, strong_px=400)
+
+    # one strong frame followed by quiet frames: the spike must not sustain
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([500, 10, 10])
+    assert gate.moving_magnitude() == 500
+    assert gate.sustained_magnitude() == 10
+
+    # a driving car: strong motion on consecutive frames
+    gate._recent_magnitude.clear()
+    gate._recent_magnitude.extend([500, 450, 480])
+    assert gate.sustained_magnitude() == 450
+
+    # empty buffer
+    gate._recent_magnitude.clear()
+    assert gate.sustained_magnitude() == 0
+
+
+def test_sustained_motion_comes_from_real_frames():
+    gate = MotionGate(threshold=50, strong_px=400, inactivity_sec=1.0)
+    gate.observe(_frame())
+    gate.observe(_frame())
+    assert gate.sustained_magnitude() == 0  # static scene: nothing sustains
+    gate.observe(_frame(60))
+    assert gate.moving_magnitude() > 0  # the spike registers…
+    assert gate.sustained_magnitude() == 0  # …but does not sustain yet
+    gate.observe(_frame(80))
+    assert gate.sustained_magnitude() == 0  # the old quiet frames still count
+    gate.observe(_frame(100))  # motion persists across the whole buffer
+    assert gate.sustained_magnitude() > 0
+
+
+def test_motion_bbox_tracks_changed_region():
+    gate = MotionGate(threshold=50)
+    gate.observe(_frame())
+    assert gate.motion_bbox() is None  # nothing changed yet
+    gate.observe(_frame(60))
+    bbox = gate.motion_bbox()
+    assert bbox is not None and bbox[2] > bbox[0] and bbox[3] > bbox[1]
+    gate.observe(_frame(60))  # identical frame: no change
+    assert gate.motion_bbox() is None
+    gate.reset()
+    assert gate.motion_bbox() is None

@@ -13,9 +13,8 @@ class Camera:
     video_file_name: str = None
     enabled: bool = None
     zones: List[str] = field(default_factory=list)
-    trigger_zones: List[str] = field(default_factory=list)
-    first_zone: Optional[str] = None
-    last_zone: Optional[str] = None
+    polygons: List[Dict[str, Any]] = field(default_factory=list)
+    direction_invert: bool = False  # street-side camera: approaching cars get smaller
 
 
 @dataclass
@@ -42,6 +41,8 @@ class Config:
     server_port: Optional[str] = None
     db_path: Optional[str] = None
     log_file_path: Optional[str] = None
+    log_max_mb: int = 10
+    log_backups: int = 3
     snapshots_path: Optional[str] = None
     clips_path: Optional[str] = None
     gifs_path: Optional[str] = None
@@ -55,6 +56,15 @@ class Config:
     default_objects: List = None
     frigate_mqtt_topic: Optional[str] = "frigate"
     discovery_topic: Optional[str] = "homeassistant"
+    destination_type: str = "mqtt"
+    webhook_url: str = ""
+    mqtt_use_frigate: bool = True
+    mqtt_destination_server: str = "localhost"
+    mqtt_destination_port: int = 1883
+    mqtt_destination_username: str = ""
+    mqtt_destination_password: str = ""
+    mqtt_destination_auth_enabled: bool = False
+    notification_zones: List[str] = field(default_factory=list)
     days_to_keep_media: Optional[int] = None
     binary_sensor_reset_in_sec: Optional[int] = None
     cameras: List[Camera] = field(default_factory=list)
@@ -64,20 +74,19 @@ class Config:
     detection_timeout_in_sec: Optional[int] = None
     schedular_interval_in_minutes: int = None
     detection_resize_factor: Optional[float] = 1.0
-    overlay_replays: bool = True
-    preload_models: bool = True
     frame_skip: Optional[int] = None
     detection_mode: str = "frigate"
-    continuous_motion_threshold: int = 500
-    continuous_inactivity_sec: int = 3
+    continuous_motion_threshold: int = 150
     continuous_event_window_sec: int = 30
-    continuous_cooldown_sec: int = 5
-    continuous_max_cameras: int = 3
     continuous_vehicle_model: str = "rf-detr-nano-384-coco"
-    continuous_sweep_interval_sec: int = 0
+    continuous_vehicle_confidence: float = 0.5
+    continuous_retrigger_sec: int = 60
+    continuous_direction_growth: float = 15.0  # % box-area change needed for a direction verdict
     events_table_name: str = None
     plate_events_table_name: str = None
     plates_table_name: Optional[str] = None
+    guest_plate_expiry_hours: int = 24
+    guest_plate_expiry_action: str = "disable"
     alpr: Optional[any] = None
     log_timings: bool = None
 
@@ -99,6 +108,15 @@ DEFAULT_CONFIG = {
         "server_port": 5556,
         "frigate_mqtt_topic": "frigate",
         "discovery_topic": "homeassistant",
+        "destination_type": "mqtt",
+        "webhook_url": "",
+        "mqtt_use_frigate": True,
+        "mqtt_destination_server": "localhost",
+        "mqtt_destination_port": 1883,
+        "mqtt_destination_username": "",
+        "mqtt_destination_password": "",
+        "mqtt_destination_auth_enabled": False,
+        "notification_zones": [],
         "fuzzy_match": 0.9,
         "objects": ["car", "motorcycle", "bus"],
         "fast_alpr": {
@@ -108,18 +126,17 @@ DEFAULT_CONFIG = {
         "detection_resize_factor": 1.0,
         "detection_timeout_in_sec": 120,
         "frame_skip": 5,
-        "overlay_replays": True,
-        "preload_models": True,
         "detection_mode": "frigate",
-        "continuous_motion_threshold": 500,
-        "continuous_inactivity_sec": 3,
+        "continuous_motion_threshold": 150,
         "continuous_event_window_sec": 30,
-        "continuous_cooldown_sec": 5,
-        "continuous_max_cameras": 3,
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
-        "continuous_sweep_interval_sec": 0,
+        "continuous_retrigger_sec": 60,
+        "continuous_vehicle_confidence": 0.5,
+        "continuous_direction_growth": 15.0,
         "db_path": "platebook.db",
         "log_file_path": "plate_recogniser.log",
+        "log_max_mb": 10,
+        "log_backups": 3,
         "snapshots_path": "snapshots",
         "clips_path": "clips",
         "gifs_path": "gifs",
@@ -135,6 +152,8 @@ DEFAULT_CONFIG = {
         "events_table_name": "events",
         "plate_events_table_name": "plate_events",
         "plates_table_name": "plates",
+        "guest_plate_expiry_hours": 24,
+        "guest_plate_expiry_action": "disable",
         "cameras": [],
     }
 }
@@ -147,6 +166,86 @@ def _as_bool(value, default=True) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in ("false", "0", "no", "off", "")
     return bool(value)
+
+
+def _normalize_polygons(raw) -> list:
+    """Validate camera polygons: unique names with >=3 normalized points.
+
+    A zone's function is decided by whether the camera's ``zones`` field
+    references its name, so only the geometry is stored here.
+    """
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for zone in raw:
+        if not isinstance(zone, dict):
+            continue
+        name = str(zone.get("name") or "").strip()
+        points = []
+        for point in zone.get("points") or []:
+            try:
+                x, y = float(point[0]), float(point[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+                points.append([x, y])
+        if not name or len(points) < 3:
+            continue
+        result.append({"name": name, "points": points})
+    return result
+
+
+def _normalize_zone_list(value) -> list:
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return []
+
+
+def _normalize_destination(value, default="mqtt") -> str:
+    destination = str(value or "").strip().lower()
+    return destination if destination in ("mqtt", "webhook") else default
+
+
+def _normalize_port(value, default=1883) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return default
+    return port if 0 < port <= 65535 else default
+
+
+def _normalize_destination_fields(config):
+    config.destination_type = _normalize_destination(getattr(config, "destination_type", None))
+    config.webhook_url = str(getattr(config, "webhook_url", "") or "").strip()
+    config.mqtt_use_frigate = _as_bool(getattr(config, "mqtt_use_frigate", True), True)
+    config.mqtt_destination_server = (
+        str(getattr(config, "mqtt_destination_server", "") or "localhost").strip() or "localhost"
+    )
+    config.mqtt_destination_port = _normalize_port(getattr(config, "mqtt_destination_port", 1883))
+    config.mqtt_destination_username = str(getattr(config, "mqtt_destination_username", "") or "")
+    config.mqtt_destination_password = str(getattr(config, "mqtt_destination_password", "") or "")
+    config.mqtt_destination_auth_enabled = _as_bool(
+        getattr(config, "mqtt_destination_auth_enabled", False), False
+    )
+    config.notification_zones = _normalize_zone_list(
+        getattr(config, "notification_zones", [])
+    )
+    return config
+
+
+def _normalize_expiry_hours(value, default=24) -> int:
+    try:
+        hours = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return hours if hours > 0 else default
+
+
+def _normalize_expiry_action(value, default="disable") -> str:
+    action = str(value or "").strip().lower()
+    return action if action in ("disable", "delete") else default
 
 
 def create_default_config(config_path: str):
@@ -191,10 +290,9 @@ def get_yaml_config() -> dict[Any, Any] | Config:
                 rtsp_url=camera.get("rtsp_url", None),
                 video_file_name=camera.get("video_file_name", None),
                 enabled=camera.get("enabled", False),
-                first_zone=camera.get("first_zone", None),
-                last_zone=camera.get("last_zone", None),
                 zones=camera.get("zones", []),
-                trigger_zones=camera.get("trigger_zones", []),
+                polygons=_normalize_polygons(camera.get("polygons")),
+                direction_invert=bool(camera.get("direction_invert", False)),
                 name=camera.get("name", []),
             )
         )
@@ -205,6 +303,15 @@ def get_yaml_config() -> dict[Any, Any] | Config:
     clips_path = resolve_path(data.get("plate_recogniser", {}).get("clips_path", "clips"))
     gifs_path = resolve_path(data.get("plate_recogniser", {}).get("gifs_path", "gifs"))
     test_stream_dir = resolve_path(data.get("plate_recogniser", {}).get("test_stream_dir", "test_stream"))
+
+    def _int_setting(key, default, minimum):
+        try:
+            return max(minimum, int(float(data.get("plate_recogniser", {}).get(key, default) or default)))
+        except (TypeError, ValueError):
+            return default
+
+    log_max_mb = _int_setting("log_max_mb", 10, 0)
+    log_backups = _int_setting("log_backups", 3, 0)
 
     # Frigate connection: host/port fields (frigate_url kept for backward compat)
     frigate_host_val = data.get("plate_recogniser", {}).get("frigate_host")
@@ -243,6 +350,12 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         events_table_name=data.get("plate_recogniser", {}).get("event_table_name", "events"),
         detection_resize_factor=data.get("plate_recogniser", {}).get("detection_resize_factor", 1.0),
         plates_table_name=data.get("plate_recogniser", {}).get("plates_table_name", "plates"),
+        guest_plate_expiry_hours=_normalize_expiry_hours(
+            data.get("plate_recogniser", {}).get("guest_plate_expiry_hours"), 24
+        ),
+        guest_plate_expiry_action=_normalize_expiry_action(
+            data.get("plate_recogniser", {}).get("guest_plate_expiry_action"), "disable"
+        ),
         config_dir=config_dir,
         log_timings=data.get("plate_recogniser", {}).get("log_timings", False),
         db_path=db_path,
@@ -250,22 +363,21 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         detection_timeout_in_sec=data.get("plate_recogniser", {}).get("detection_timeout_in_sec", 120),
         test_stream_dir=test_stream_dir,
         log_file_path=log_file_path,
+        log_max_mb=log_max_mb,
+        log_backups=log_backups,
         snapshots_path=snapshots_path,
         clips_path=clips_path,
         gifs_path=gifs_path,
         executor=executor,
         replay_executor=replay_executor,
         frame_skip=data.get("plate_recogniser", {}).get("frame_skip", 5),
-        overlay_replays=bool(data.get("plate_recogniser", {}).get("overlay_replays", True)),
-        preload_models=_as_bool(data.get("plate_recogniser", {}).get("preload_models"), True),
         detection_mode=data.get("plate_recogniser", {}).get("detection_mode", "frigate") or "frigate",
-        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 500)),
-        continuous_inactivity_sec=int(data.get("plate_recogniser", {}).get("continuous_inactivity_sec", 3)),
+        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 150)),
         continuous_event_window_sec=int(data.get("plate_recogniser", {}).get("continuous_event_window_sec", 30)),
-        continuous_cooldown_sec=int(data.get("plate_recogniser", {}).get("continuous_cooldown_sec", 5)),
-        continuous_max_cameras=int(data.get("plate_recogniser", {}).get("continuous_max_cameras", 3)),
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
-        continuous_sweep_interval_sec=int(data.get("plate_recogniser", {}).get("continuous_sweep_interval_sec", 0)),
+        continuous_retrigger_sec=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_retrigger_sec", 60) or 0))),
+        continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
+        continuous_direction_growth=float(data.get("plate_recogniser", {}).get("continuous_direction_growth", 15.0) or 15.0),
         date_format=date_format,
         default_objects=default_objects,
         table=table,
@@ -286,6 +398,32 @@ def get_yaml_config() -> dict[Any, Any] | Config:
             or "frigate"
         ),
         discovery_topic=data.get("plate_recogniser", {}).get("discovery_topic") or "homeassistant",
+        notification_zones=_normalize_zone_list(
+            data.get("plate_recogniser", {}).get("notification_zones")
+        ),
+        destination_type=_normalize_destination(
+            data.get("plate_recogniser", {}).get("destination_type"), "mqtt"
+        ),
+        webhook_url=str(data.get("plate_recogniser", {}).get("webhook_url") or "").strip(),
+        mqtt_use_frigate=_as_bool(
+            data.get("plate_recogniser", {}).get("mqtt_use_frigate"), True
+        ),
+        mqtt_destination_server=(
+            str(data.get("plate_recogniser", {}).get("mqtt_destination_server") or "localhost").strip()
+            or "localhost"
+        ),
+        mqtt_destination_port=_normalize_port(
+            data.get("plate_recogniser", {}).get("mqtt_destination_port", 1883)
+        ),
+        mqtt_destination_username=str(
+            data.get("plate_recogniser", {}).get("mqtt_destination_username") or ""
+        ),
+        mqtt_destination_password=str(
+            data.get("plate_recogniser", {}).get("mqtt_destination_password") or ""
+        ),
+        mqtt_destination_auth_enabled=_as_bool(
+            data.get("plate_recogniser", {}).get("mqtt_destination_auth_enabled"), False
+        ),
         days_to_keep_media=data.get("plate_recogniser", {}).get("days_to_keep_media"),
         binary_sensor_reset_in_sec=data.get("plate_recogniser", {}).get("binary_sensor_reset_in_sec"),
         cameras=cameras,
@@ -314,6 +452,8 @@ def config_to_dict(config: Config) -> dict:
             "server_port": config.server_port,
             "db_path": config.db_path,
             "log_file_path": config.log_file_path,
+            "log_max_mb": config.log_max_mb,
+            "log_backups": config.log_backups,
             "snapshots_path": config.snapshots_path,
             "clips_path": config.clips_path,
             "gifs_path": config.gifs_path,
@@ -327,25 +467,33 @@ def config_to_dict(config: Config) -> dict:
             "frigate_auth_enabled": config.frigate_auth_enabled,
             "frigate_mqtt_topic": config.frigate_mqtt_topic,
             "discovery_topic": config.discovery_topic,
+            "destination_type": config.destination_type,
+            "webhook_url": config.webhook_url,
+            "mqtt_use_frigate": config.mqtt_use_frigate,
+            "mqtt_destination_server": config.mqtt_destination_server,
+            "mqtt_destination_port": config.mqtt_destination_port,
+            "mqtt_destination_username": config.mqtt_destination_username,
+            "mqtt_destination_password": config.mqtt_destination_password,
+            "mqtt_destination_auth_enabled": config.mqtt_destination_auth_enabled,
+            "notification_zones": config.notification_zones,
             "days_to_keep_media": config.days_to_keep_media,
             "binary_sensor_reset_in_sec": config.binary_sensor_reset_in_sec,
             "detection_timeout_in_sec": config.detection_timeout_in_sec,
             "schedular_interval_in_minutes": config.schedular_interval_in_minutes,
             "detection_resize_factor": config.detection_resize_factor,
             "frame_skip": config.frame_skip,
-            "overlay_replays": config.overlay_replays,
-            "preload_models": config.preload_models,
             "detection_mode": config.detection_mode,
             "continuous_motion_threshold": config.continuous_motion_threshold,
-            "continuous_inactivity_sec": config.continuous_inactivity_sec,
             "continuous_event_window_sec": config.continuous_event_window_sec,
-            "continuous_cooldown_sec": config.continuous_cooldown_sec,
-            "continuous_max_cameras": config.continuous_max_cameras,
             "continuous_vehicle_model": config.continuous_vehicle_model,
-            "continuous_sweep_interval_sec": config.continuous_sweep_interval_sec,
+            "continuous_retrigger_sec": config.continuous_retrigger_sec,
+            "continuous_vehicle_confidence": config.continuous_vehicle_confidence,
+            "continuous_direction_growth": config.continuous_direction_growth,
             "events_table_name": config.events_table_name,
             "plate_events_table_name": config.plate_events_table_name,
             "plates_table_name": config.plates_table_name,
+            "guest_plate_expiry_hours": config.guest_plate_expiry_hours,
+            "guest_plate_expiry_action": config.guest_plate_expiry_action,
             "log_timings": config.log_timings,
             "logger_level": config.logger_level,
             "objects": config.objects,
@@ -360,9 +508,8 @@ def config_to_dict(config: Config) -> dict:
                     "video_file_name": cam.video_file_name,
                     "enabled": cam.enabled,
                     "zones": cam.zones,
-                    "trigger_zones": cam.trigger_zones,
-                    "first_zone": cam.first_zone,
-                    "last_zone": cam.last_zone,
+                    "polygons": cam.polygons or [],
+                    "direction_invert": bool(getattr(cam, "direction_invert", False)),
                 }
                 for cam in (config.cameras or [])
             ],
@@ -395,24 +542,35 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
         "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
         "mqtt_username", "mqtt_password", "server_host", "server_port", "db_path",
         "log_file_path", "snapshots_path", "clips_path", "gifs_path",
+        "log_max_mb", "log_backups",
         "test_stream_dir", "date_format", "table", "manufacturer",
         "frigate_mqtt_topic", "discovery_topic", "days_to_keep_media",
         "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
         "schedular_interval_in_minutes", "detection_resize_factor",
-        "overlay_replays", "preload_models",
         "detection_mode", "continuous_motion_threshold",
-        "continuous_inactivity_sec", "continuous_event_window_sec",
-        "continuous_cooldown_sec",
-        "continuous_max_cameras", "continuous_vehicle_model",
-        "continuous_sweep_interval_sec",
+        "continuous_event_window_sec", "continuous_vehicle_model",
+        "continuous_vehicle_confidence",
+        "continuous_retrigger_sec",
+        "continuous_direction_growth",
         "frame_skip", "events_table_name", "plate_events_table_name",
-        "plates_table_name", "log_timings", "logger_level",
+        "plates_table_name", "guest_plate_expiry_hours",
+        "guest_plate_expiry_action", "log_timings", "logger_level",
         "mqtt_auth_enabled", "frigate_auth_enabled",
         "frigate_username", "frigate_password",
+        "destination_type", "webhook_url", "mqtt_use_frigate",
+        "mqtt_destination_server", "mqtt_destination_port",
+        "mqtt_destination_username", "mqtt_destination_password",
+        "mqtt_destination_auth_enabled", "notification_zones",
     }
     for field_name in simple_fields:
         if field_name in top_level:
             setattr(config, field_name, top_level[field_name])
+    if "guest_plate_expiry_hours" in top_level:
+        config.guest_plate_expiry_hours = _normalize_expiry_hours(config.guest_plate_expiry_hours)
+    if "guest_plate_expiry_action" in top_level:
+        config.guest_plate_expiry_action = _normalize_expiry_action(
+            config.guest_plate_expiry_action, "disable"
+        )
 
     # Legacy name still accepted from older API clients / config.yml files.
     if "main_topic" in top_level and "frigate_mqtt_topic" not in top_level:
@@ -424,26 +582,39 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
             "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
             "mqtt_username", "mqtt_password", "server_host", "server_port",
             "db_path", "log_file_path", "snapshots_path", "clips_path",
+            "log_max_mb", "log_backups",
             "gifs_path", "test_stream_dir", "date_format", "table",
             "manufacturer", "frigate_mqtt_topic",
             "discovery_topic", "days_to_keep_media",
             "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
             "schedular_interval_in_minutes", "detection_resize_factor",
-            "overlay_replays", "preload_models",
             "detection_mode", "continuous_motion_threshold",
-            "continuous_inactivity_sec", "continuous_event_window_sec",
-            "continuous_cooldown_sec",
-            "continuous_max_cameras", "continuous_vehicle_model",
-            "continuous_sweep_interval_sec",
+            "continuous_event_window_sec", "continuous_vehicle_model",
+            "continuous_vehicle_confidence",
+            "continuous_retrigger_sec",
+            "continuous_direction_growth",
             "frame_skip",
             "events_table_name", "plate_events_table_name",
-            "plates_table_name", "log_timings", "logger_level",
+            "plates_table_name", "guest_plate_expiry_hours",
+            "guest_plate_expiry_action", "log_timings", "logger_level",
             "mqtt_auth_enabled", "frigate_auth_enabled",
             "frigate_username", "frigate_password",
+            "destination_type", "webhook_url", "mqtt_use_frigate",
+            "mqtt_destination_server", "mqtt_destination_port",
+            "mqtt_destination_username", "mqtt_destination_password",
+            "mqtt_destination_auth_enabled", "notification_zones",
         }
         for field_name in scalar_fields:
             if field_name in pr:
                 setattr(config, field_name, pr[field_name])
+        if "guest_plate_expiry_hours" in pr:
+            config.guest_plate_expiry_hours = _normalize_expiry_hours(
+                config.guest_plate_expiry_hours
+            )
+        if "guest_plate_expiry_action" in pr:
+            config.guest_plate_expiry_action = _normalize_expiry_action(
+                config.guest_plate_expiry_action, "disable"
+            )
         if "main_topic" in pr and "frigate_mqtt_topic" not in pr:
             config.frigate_mqtt_topic = pr["main_topic"]
 
@@ -476,10 +647,9 @@ def apply_config_updates(config: Config, updates: dict) -> Config:
                         video_file_name=cam_data.get("video_file_name"),
                         enabled=cam_data.get("enabled"),
                         zones=cam_data.get("zones", []),
-                        trigger_zones=cam_data.get("trigger_zones", []),
-                        first_zone=cam_data.get("first_zone"),
-                        last_zone=cam_data.get("last_zone"),
+                        polygons=_normalize_polygons(cam_data.get("polygons")),
+                        direction_invert=bool(cam_data.get("direction_invert", False)),
                     )
                 )
 
-    return config
+    return _normalize_destination_fields(config)

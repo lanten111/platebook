@@ -25,7 +25,7 @@ jobs:
       - name: Read project version
         id: project
         run: |
-          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' modules/version.py)
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' modules/version.py)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Resolve release version
@@ -57,6 +57,8 @@ jobs:
           file: .docker/Dockerfile
           push: true
           platforms: linux/amd64
+          build-args: |
+            IMAGE_TAG=${{ steps.version.outputs.version }}
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}
             ${{ steps.image.outputs.name }}:latest

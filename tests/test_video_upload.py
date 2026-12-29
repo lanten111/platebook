@@ -63,7 +63,6 @@ def _config():
     cfg.snapshots_path = tempfile.mkdtemp()
     cfg.test_stream_dir = tempfile.mkdtemp()
     cfg.fuzzy_match = 0.9
-    cfg.overlay_replays = False
     cfg.executor = Mock()
     return cfg
 

@@ -64,3 +64,41 @@ def test_legacy_main_topic_migrates_on_load_and_save(tmp_path, monkeypatch):
     text = config_path.read_text()
     assert "frigate_mqtt_topic: frigate/custom" in text
     assert "main_topic:" not in text
+
+
+def test_direction_settings_survive_yaml_and_api_updates(tmp_path, monkeypatch):
+    """The growth percentage (global) and direction_invert (per camera) must
+    round-trip through YAML load/save and apply_config_updates."""
+    from modules.configuration.settings import apply_config_updates, config_to_dict
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.yml").write_text(
+        "plate_recogniser:\n"
+        "  continuous_direction_growth: 25\n"
+        "  cameras:\n"
+        "    - name: outside_gate\n"
+        "      direction_invert: false\n"
+        "    - name: outside_street\n"
+        "      direction_invert: true\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCAL", "true")
+    monkeypatch.delenv("SKIP_CONFIG", raising=False)
+
+    config = get_yaml_config()
+    assert config.continuous_direction_growth == 25
+    assert [c.direction_invert for c in config.cameras] == [False, True]
+    saved = config_to_dict(config)["plate_recogniser"]
+    assert saved["continuous_direction_growth"] == 25
+    assert saved["cameras"][1]["direction_invert"] is True
+
+    updated = apply_config_updates(config, {"plate_recogniser": {
+        "continuous_direction_growth": 40,
+        "cameras": [
+            {"name": "outside_gate", "direction_invert": True},
+            {"name": "outside_street", "direction_invert": False},
+        ],
+    }})
+    assert updated.continuous_direction_growth == 40
+    assert [c.direction_invert for c in updated.cameras] == [True, False]

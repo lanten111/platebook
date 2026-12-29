@@ -71,6 +71,8 @@ def setup_plates_db(config):
         number TEXT,
         enabled INTEGER DEFAULT 1,
         access_level TEXT,
+        is_guest INTEGER DEFAULT 0,
+        expires_at TEXT,
         last_seen_at TEXT,
         created_at TEXT,
         updated_at TEXT
@@ -79,6 +81,12 @@ def setup_plates_db(config):
     conn = _connect(config)
     try:
         conn.execute(sql)
+        # Migrate databases created before guest plates existed.
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(plates)").fetchall()}
+        if "is_guest" not in existing:
+            conn.execute("ALTER TABLE plates ADD COLUMN is_guest INTEGER DEFAULT 0")
+        if "expires_at" not in existing:
+            conn.execute("ALTER TABLE plates ADD COLUMN expires_at TEXT")
         conn.commit()
     finally:
         conn.close()

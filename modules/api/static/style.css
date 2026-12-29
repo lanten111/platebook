@@ -97,7 +97,7 @@ body {
 .sidebar-collapsed .sidebar-footer span:not(.version-badge) { display: none; }
 .sidebar-collapsed .sidebar-toggle .nav-ico { transform: rotate(180deg); }
 .sidebar-collapsed .sidebar-footer { flex-direction: column; gap: 4px; justify-content: center; padding: 10px 0; }
-.sidebar-collapsed .version-badge { margin-left: 0; font-size: 9px; padding: 1px 4px; }
+.sidebar-collapsed .version-badge { margin-left: 0; font-size: 7px; padding: 1px 4px; }
 @media (max-width: 900px) {
   .sidebar-collapsed .topbar { left: 0; }
   .sidebar-collapsed .main { margin-left: 0; }
@@ -126,13 +126,67 @@ body {
 .settings-workspace .form-grid { gap: 6px 10px; }
 .settings-workspace .label { margin-bottom: 2px; font-size: 10px; }
 .settings-workspace .section-label { margin-bottom: 5px; font-size: 10px; }
-.settings-workspace .help { display: block; font-size: 9px; line-height: 1.25; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-workspace .help { display: block; font-size: 10px; line-height: 1.35; margin-top: 2px; white-space: normal; overflow: visible; color: #8b93a2; }
+.settings-workspace .toggle-row .help { flex-basis: 100%; }
 .settings-workspace .input { padding: 4px 7px; font-size: 12px; }
 .settings-workspace .notice { padding: 5px 8px; margin-bottom: 6px; font-size: 10px; }
 .req-restart { color: #ef4444; font-weight: 700; margin-left: 3px; }
-.settings-workspace .cameras-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.settings-workspace .cam-card { margin: 0; }
-@media (max-width: 760px) { .settings-workspace .cameras-grid { grid-template-columns: 1fr; } }
+
+/* Settings sub-tabs */
+.settings-workspace form { display: block; }
+.settings-workspace form > .settings-cols { display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
+.settings-workspace .settings-cols > .card { flex: 0 0 auto; margin-bottom: 0 !important; }
+.settings-workspace .save-bar { position: sticky; bottom: 0; z-index: 6; }
+.settings-tabs { display: flex; gap: 8px; margin-bottom: 12px; grid-column: 1 / -1; align-self: start; }
+.settings-tabs button {
+  height: auto; padding: 7px 18px; border-radius: 999px; border: 1px solid var(--border);
+  background: transparent; color: #9aa4b2; font-size: 12.5px; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.settings-tabs button:hover { color: #e6e9ee; }
+.settings-tabs button.active { background: #2563eb; color: #fff; border-color: transparent; font-weight: 600; }
+
+/* Sticky save bar */
+.save-bar {
+  position: sticky; bottom: 0; z-index: 6;
+  padding: 10px 12px; padding-bottom: 16px;
+  background: linear-gradient(to top, var(--panel, #0d0f12) 70%, transparent);
+  border-top: 1px solid var(--border);
+}
+
+/* Full-width inputs must respect their container */
+.settings-workspace .input { width: 100%; min-width: 0; box-sizing: border-box; }
+.settings-workspace .form-grid > div { min-width: 0; }
+.settings-workspace .span-2 { grid-column: 1 / -1; min-width: 0; }
+.settings-workspace .triple-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; }
+@media (max-width: 720px) { .settings-workspace .triple-row { grid-template-columns: 1fr; } }.settings-workspace .help { white-space: normal; overflow: visible; }
+/* Camera cards: one full-width card per camera, two aligned field rows */
+.settings-workspace .cameras-grid { display: flex; flex-direction: column; gap: 10px; }
+.settings-workspace .cam-card { margin: 0; padding: 12px 14px; }
+.settings-workspace .cam-head {
+  margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+}
+.settings-workspace .cam-remove {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; flex: 0 0 auto;
+  border: 1px solid var(--border-2); border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.settings-workspace .cam-remove:hover { color: #fff; background: var(--red); border-color: var(--red); }
+.settings-workspace .cam-fields { display: flex; flex-direction: column; gap: 10px; }
+.settings-workspace .cam-row { display: grid; gap: 12px 20px; align-items: start; }
+.settings-workspace .cam-row-identity { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.settings-workspace .cam-row-zones { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.settings-workspace .cam-zones-row { display: flex; gap: 6px; align-items: stretch; }
+.settings-workspace .cam-zones-row .input { flex: 1 1 auto; min-width: 0; }
+.settings-workspace .cam-zones-row .btn { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; white-space: nowrap; }
+.settings-workspace .cam-invert .toggle-row { margin-top: 3px; }
+.settings-workspace .cam-card .help { min-height: 27px; }
+@media (max-width: 760px) {
+  .settings-workspace .cam-row-identity,
+  .settings-workspace .cam-row-zones { grid-template-columns: 1fr; }
+  .settings-workspace .cam-card .help { min-height: 0; }
+}
 .settings-workspace .btn { padding: 7px 14px; font-size: 12px; }
 .settings-workspace .host-port-row { gap: 8px; }
 .settings-workspace .host-port-row > div:first-child { flex: 0 1 220px !important; }
@@ -149,6 +203,15 @@ body {
 .plate-row b { font-size: 12px; }
 .plate-row .badge { margin-left: auto; }
 .event-item-title { display: flex; align-items: center; gap: 6px; font-size: 12px; word-break: break-all; }
+.event-item-title .event-delete {
+  display: none; margin-left: auto; flex: 0 0 auto;
+  align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0;
+  border: 1px solid var(--border-2); border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.event-item.row-selected .event-item-title .event-delete { display: inline-flex; }
+.event-item-title .event-delete:hover { color: #fff; background: var(--red); border-color: var(--red); }
 .event-item-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 3px; font-size: 11px; color: var(--muted); }
 .events-outer { display: grid; grid-template-columns: 25% 40% minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - 130px); gap: 16px; align-items: stretch; }
 .events-outer > #eventsCard,
@@ -157,17 +220,17 @@ body {
 .events-outer > #eventsCard { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
 .events-outer > #eventsCard > .card { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; border: none; background: transparent; border-radius: 0; }
 .events-outer > #eventsCard > .card > .card-header { flex: 0 0 auto; }
-.events-outer > #eventsCard .event-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-.events-outer > .card.panel { overflow-y: auto; }
+.events-outer > #eventsCard .event-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.events-outer > .card.panel { overflow-y: auto; scrollbar-gutter: stable; }
 .events-outer > .bench-card { display: flex; flex-direction: column; min-height: 0; margin-bottom: 0; overflow: hidden; }
-.events-outer > .bench-card > .section.detail-plates { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.events-outer > .bench-card > .section.detail-plates { flex: 0 0 auto; }
 .events-outer > .bench-card > .section.detail-plates > h2 { flex: 0 0 auto; }
-.events-outer > .bench-card > .section.detail-plates > .plate-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.events-outer > .bench-card > .section.detail-plates > .plate-list-scroll { flex: 0 0 auto; max-height: 192px; overflow-y: auto; scrollbar-gutter: stable; }
 .events-outer .events-replay { display: flex; flex-direction: column; overflow: hidden; }
 .debug-outer.events-outer > .events-replay { overflow: hidden; }
-.events-outer .events-replay .media-box { height: min(34%, 360px); min-height: 150px; overflow: hidden; }
-.events-outer .events-replay .media-box > img,
-.events-outer .events-replay .media-box > video { max-height: 100%; object-fit: cover; }
+.events-outer .events-replay .media-box { height: min(34%, 360px); min-height: 150px; overflow: hidden; position: relative; }
+.events-outer .events-replay .media-box > img { width: 100%; max-height: 100%; object-fit: cover; }
+.events-outer .events-replay .media-box > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .events-outer .events-replay .plate-snapshot-box { height: auto; aspect-ratio: 16 / 9; min-height: 0; }
 .events-outer .events-replay .plate-snapshot-box > img { width: 100%; height: 100%; object-fit: contain; }
 .events-outer .events-replay .media-box,
@@ -175,11 +238,26 @@ body {
 .events-outer .events-replay > div:not(.vehicle-details-wrap) { flex: 0 0 auto; }
 .events-outer .vehicle-details-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .events-outer .vehicle-details-wrap > .panel-header { flex: 0 0 auto; }
-.vehicle-details { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px; }
+.vehicle-details { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 14px; }
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
 .detail-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .detail-field b { font-size: 13px; word-break: break-word; }
-@media (max-width: 720px) { .events-outer { grid-template-columns: 1fr; } }
+@media (max-width: 720px) {
+  .events-outer { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; gap: 10px; }
+  .events-outer > .card,
+  .events-outer > .bench-card { height: auto; }
+  .events-outer .event-list { max-height: 45vh; overflow-y: auto; }
+  .events-outer .detail-plates,
+  .events-outer .events-replay { max-height: none; flex: 0 0 auto; }
+  .events-outer .events-replay .media-box { height: auto; min-height: 0; aspect-ratio: 16 / 9; }
+  /* the details sections stack — cap the scroll container so the panel keeps
+     a sane height instead of growing with every section */
+  .events-outer > .bench-card > .ed-scroll { flex: 0 0 auto; max-height: 70vh; }
+  .workspace-top { flex-wrap: wrap; }
+  .sys-stat.faint { display: none; }  /* the GB detail is noise on a phone */
+  .bench-card > div:first-child { flex-wrap: wrap; }
+  .bench-card > div:first-child > div { flex-wrap: wrap; }
+}
 
 @media (max-width: 900px) {
   .topbar { left: 0; right: 0; }
@@ -226,6 +304,9 @@ body {
 .btn-danger:hover { background: var(--red); }
 .btn-ghost { background: transparent; border-color: var(--border-2); }
 .btn-sm { padding: 5px 11px; font-size: 12px; border-radius: 7px; }
+/* Shared header CTA for "Register New Plate" and "Add Camera" */
+.btn-add { background: #15803d; color: #fff; border-color: transparent; padding: 7px 14px; font-size: 12px; border-radius: 7px; }
+.btn-add:hover { background: var(--green); }
 .btn-block { width: 100%; }
 
 /* ---------- Tables ---------- */
@@ -393,7 +474,7 @@ textarea.input { resize: vertical; }
 
 /* ---------- Plates grid ---------- */
 .plates-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
-.plate-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; transition: border-color .15s, transform .15s; }
+.plate-card { display: flex; flex-direction: column; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; transition: border-color .15s, transform .15s; }
 .plate-card:hover { border-color: var(--accent); transform: translateY(-2px); }
 
 /* Registered Plates — muted palette, pure-black container (matches Events) */
@@ -418,7 +499,7 @@ textarea.input { resize: vertical; }
 .kv-row:last-child { border-bottom: none; }
 .kv-key { color: var(--muted); font-weight: 600; }
 .kv-val { color: #d4d4d4; text-align: right; word-break: break-word; }
-.card-actions { display: flex; gap: 8px; margin-top: 12px; }
+.card-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 12px; }
 .card-actions .btn { flex: 1; }
 
 /* ---------- Sub-cards (plates inside event) ---------- */
@@ -445,6 +526,25 @@ textarea.input { resize: vertical; }
 .modal-title { font-size: 18px; font-weight: 700; margin: 0 0 18px; }
 .modal-actions { display: flex; gap: 10px; margin-top: 20px; }
 .modal-actions .btn { flex: 1; }
+
+/* Debug workspace loader */
+.debug-workspace { position: relative; }
+.debug-workspace-loader {
+  position: absolute; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; gap: 14px;
+  align-items: center; justify-content: center;
+  background: rgba(10, 12, 16, 0.72); backdrop-filter: blur(2px);
+  border-radius: var(--radius);
+}
+.loader-spinner {
+  width: 42px; height: 42px; border-radius: 50%;
+  border: 4px solid #2a3140; border-top-color: #2563eb;
+  animation: pb-spin 0.9s linear infinite;
+}
+@keyframes pb-spin { to { transform: rotate(360deg); } }
+.debug-workspace-loader .loader-text { color: #cdd3dd; font-size: 13px; }
+.loader-bar { width: 240px; height: 8px; background: #2a3140; border-radius: 4px; overflow: hidden; }
+.loader-bar-fill { height: 100%; background: #2563eb; transition: width .4s ease; }
 
 /* ---------- Notifications / loader ---------- */
 .notif {
@@ -510,6 +610,18 @@ textarea.input { resize: vertical; }
 .debug-left-col > .debug-runs-panel { flex: 1 1 auto; min-height: 0; }
 .debug-left-col .debug-run-wrap { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .view-test .debug-workspace { height: calc(100vh - 230px); }
+@media (max-width: 720px) {
+  /* mobile: let the debug screen flow with the page like the events view */
+  .main.main-test { height: auto; overflow: visible; }
+  .view-test .debug-workspace { height: auto; }
+  .debug-layout { grid-template-columns: 1fr; }
+  .debug-workspace .debug-layout { display: block; }
+  .debug-workspace .debug-left-col,
+  .debug-workspace .debug-result-col,
+  .debug-workspace .debug-replay-col { max-height: none; overflow: visible; }
+  .debug-workspace .debug-half .event-list { max-height: 40vh; }
+  .run-debug-toolbar { flex-wrap: wrap; }
+}
 .debug-workspace .debug-layout { display: contents; }
 .debug-workspace .debug-left-col,
 .debug-workspace .debug-result-col,
@@ -624,3 +736,73 @@ textarea.input { resize: vertical; }
   border: 2px solid var(--border-2); border-top-color: var(--accent);
   border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -2px;
 }
+
+/* ---------- Polygon zone editor ---------- */
+.polygon-modal { max-width: 940px; width: 94vw; }
+.polygon-toolbar { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.polygon-help {
+  margin: 10px 0; font-size: 12px; color: var(--faint); line-height: 1.5;
+}
+.polygon-stage {
+  position: relative; width: 100%; max-height: 60vh; overflow: hidden;
+  background: #000; border: 1px solid var(--border-2); border-radius: 8px;
+}
+.polygon-stage img { display: block; width: 100%; height: auto; }
+.polygon-stage canvas {
+  position: absolute; inset: 0; touch-action: none; cursor: crosshair;
+}
+.polygon-points {
+  max-height: 110px; overflow-y: auto; margin-top: 10px;
+  border: 1px solid var(--border-2); border-radius: 8px; padding: 6px 10px;
+}
+.polygon-point {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12px; font-family: var(--mono, monospace); padding: 2px 0;
+}
+
+/* Event Details (1.9.x): B layout — two fixed columns of stacked rows,
+   collapsing to one column only when the container is very narrow */
+.ed-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; container-type: inline-size; padding-right: 6px; }
+.events-outer > .bench-card > div:first-child { flex: 0 0 auto; }
+.ed-cols { display: flex; gap: 24px; }
+.ed-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+@container (max-width: 279px) {
+  .ed-cols { flex-direction: column; gap: 10px; }
+}
+/* sections inside the Event Details: small caps header + thin underline */
+.ed-section { margin-top: 16px; }
+.ed-sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); border-bottom: 1px solid var(--border-2); padding-bottom: 5px; margin: 0 0 10px; }
+.ed-row .muted { font-size: 11px; display: block; margin-bottom: 2px; }
+.ed-row b { font-size: 12.5px; font-weight: 600; }
+.ed-group { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); margin: 12px 0 6px; }
+/* grey placeholder shown while a value is still loading */
+.ed-skel { display: inline-block; min-width: 72px; height: 11px; border-radius: 6px; background: rgba(255,255,255,.14); animation: ed-pulse 1.3s ease-in-out infinite; }
+.badge.ed-skel { min-width: 54px; height: auto; min-height: 19px; }
+/* First-paint placeholders: before Alpine boots, empty value slots and media
+   boxes already show the grey bar — the layout is final from the first byte. */
+.ed-row b:empty:not(.ed-skel)::before {
+  content: ""; display: inline-block; width: 72px; height: 11px; border-radius: 6px;
+  background: rgba(255,255,255,.14); animation: ed-pulse 1.3s ease-in-out infinite;
+}
+.bench-card .badge:empty:not(.ed-skel)::before {
+  content: ""; display: inline-block; width: 54px; height: 15px; border-radius: 999px;
+  background: rgba(255,255,255,.14); animation: ed-pulse 1.3s ease-in-out infinite;
+}
+.media-box:empty::before {
+  content: ""; display: block; width: 40%; height: 12px; border-radius: 6px;
+  background: rgba(255,255,255,.14); animation: ed-pulse 1.3s ease-in-out infinite;
+}
+/* values and skeletons occupy the same box — no row height changes */
+.ed-row b { min-height: 15px; }
+.detail-grid { min-height: 130px; align-content: start; }
+@keyframes ed-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+/* media + list placeholders keep the container size while content loads */
+.media-skel { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; }
+.media-skel .ed-skel { width: 40%; height: 12px; min-width: 90px; }
+.list-skel-overlay { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; gap: 8px; padding: 6px; background: var(--panel-bg); border-radius: inherit; overflow: hidden; }
+.skel-row { flex: 1; min-height: 36px; max-height: 64px; border-radius: 8px; background: rgba(255,255,255,.07); animation: ed-pulse 1.3s ease-in-out infinite; }
+
+/* top bar system usage (CPU / RAM) — right-aligned next to the detection status */
+.sys-stats { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--muted); }
+.sys-stat b { font-size: 12px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sys-stat .faint, .sys-stat.faint { font-size: 10.5px; }

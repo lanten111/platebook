@@ -1,6 +1,7 @@
 # python
 import io
 import os
+from datetime import datetime
 from unittest.mock import patch
 
 from modules.api import server
@@ -82,6 +83,43 @@ def test_serve_image_api_delegates_to_service(mock_get_image):
     mock_get_image.assert_called_once_with(server.config, "pe1")
 
 
+@patch("modules.api.server.CameraFrameProvider.get")
+def test_camera_frame_info_api(mock_provider_get):
+    from modules.configuration.settings import Camera
+
+    camera = Camera(name="c1", rtsp_url="rtsp://cam/1", enabled=True)
+    server.config = type("C", (), {"cameras": [camera]})()
+    mock_provider_get.return_value.latest.return_value = (None, 1920, 1080)
+
+    resp = server.app.test_client().get("/cameras/c1/frame-info")
+
+    assert resp.status_code == 200
+    assert resp.get_json() == {"name": "c1", "width": 1920, "height": 1080}
+    mock_provider_get.assert_called_once_with(server.config, camera)
+
+
+@patch("modules.api.server.CameraFrameProvider.get")
+def test_camera_frame_api_returns_jpeg(mock_provider_get):
+    from modules.configuration.settings import Camera
+
+    camera = Camera(name="c1", video_file_name="clip.mp4", enabled=True)
+    server.config = type("C", (), {"cameras": [camera]})()
+    provider = mock_provider_get.return_value
+    provider.latest.return_value = (b"\xff\xd8jpeg", 640, 480)
+
+    resp = server.app.test_client().get("/cameras/c1/frame.jpg")
+
+    assert resp.status_code == 200
+    assert resp.data == b"\xff\xd8jpeg"
+    provider.acquire.assert_called_once()
+    provider.release.assert_called_once()
+
+
+def test_camera_frame_api_rejects_unknown_camera():
+    server.config = type("C", (), {"cameras": []})()
+    assert server.app.test_client().get("/cameras/missing/frame.jpg").status_code == 404
+
+
 @patch("modules.api.server.create_plate")
 def test_create_plate_api_calls_service_and_returns_json(mock_create_plate):
     server.config = type("C", (), {})()
@@ -105,9 +143,63 @@ def test_create_plate_api_calls_service_and_returns_json(mock_create_plate):
     assert called_args[4] == "NUM"
 
 
-@patch("modules.api.server.update_plate")
-def test_update_plate_api_calls_update(mock_update_plate):
+@patch("modules.api.server.create_plate")
+def test_create_plate_api_passes_guest_fields(mock_create_plate):
     server.config = type("C", (), {})()
+    mock_create_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    resp = client.post("/plates", data={
+        "number": "GUEST9",
+        "is_guest": "1",
+        "expiry_hours": "6",
+    })
+
+    assert resp.status_code == 200
+    kwargs = mock_create_plate.call_args.kwargs
+    assert kwargs["is_guest"] == "1"
+    assert kwargs["guest_expiry_hours"] == "6"
+
+
+@patch("modules.api.server.get_plates")
+@patch("modules.api.server.update_plate")
+def test_update_plate_api_sets_guest_expiry(mock_update_plate, mock_get_plates):
+    server.config = type("C", (), {"guest_plate_expiry_hours": 24})()
+    mock_get_plates.return_value = {"plate_id": "p1", "is_guest": 1, "expires_at": None}
+    mock_update_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    resp = client.put("/plates/p1", data={"is_guest": "1", "expiry_hours": "6"})
+
+    assert resp.status_code == 200
+    kwargs = mock_update_plate.call_args.kwargs
+    assert kwargs["is_guest"] == 1
+    assert kwargs["expires_at"]
+
+
+@patch("modules.api.server.get_plates")
+@patch("modules.api.server.update_plate")
+def test_enabling_expired_guest_plate_restarts_expiry(mock_update_plate, mock_get_plates):
+    """The enable toggle sends only enabled=1 — an expired guest plate must
+    get a fresh window instead of keeping the stale (past) one."""
+    server.config = type("C", (), {"guest_plate_expiry_hours": 24})()
+    mock_get_plates.return_value = {
+        "plate_id": "p1", "is_guest": 1,
+        "expires_at": "2020-01-01 00:00:00.000000",
+    }
+    mock_update_plate.return_value = {"plate_id": "p1"}
+    client = server.app.test_client()
+    resp = client.put("/plates/p1", data={"enabled": "1"})
+
+    assert resp.status_code == 200
+    kwargs = mock_update_plate.call_args.kwargs
+    expires_at = datetime.strptime(kwargs["expires_at"], "%Y-%m-%d %H:%M:%S.%f")
+    assert expires_at > datetime.now()  # a fresh window, not the old one
+
+
+@patch("modules.api.server.get_plates")
+@patch("modules.api.server.update_plate")
+def test_update_plate_api_calls_update(mock_update_plate, mock_get_plates):
+    server.config = type("C", (), {})()
+    mock_get_plates.return_value = {"plate_id": "p2", "is_guest": 0}
     mock_update_plate.return_value = {"plate_id": "p2"}
     client = server.app.test_client()
     data = {
@@ -219,7 +311,7 @@ def test_get_logs_api_returns_lines(mock_logs):
     assert resp.status_code == 200
     data = resp.get_json()
     assert len(data["lines"]) == 2
-    mock_logs.assert_called_once_with(100)
+    mock_logs.assert_called_once_with(100, hide_access=False)
 
 
 @patch("modules.api.server.get_recent_logs")
@@ -247,7 +339,39 @@ def test_get_logs_api_caps_lines_at_2000(mock_logs):
     resp = client.get("/logs?lines=99999")
 
     assert resp.status_code == 200
-    mock_logs.assert_called_once_with(2000)
+    mock_logs.assert_called_once_with(2000, hide_access=False)
+
+
+@patch("modules.api.server.get_recent_logs")
+def test_get_logs_api_passes_hide_access(mock_logs):
+    server.config = type("C", (), {})()
+    mock_logs.return_value = []
+    client = server.app.test_client()
+
+    resp = client.get("/logs?lines=50&hide_access=true")
+
+    assert resp.status_code == 200
+    mock_logs.assert_called_once_with(50, hide_access=True)
+
+
+def test_get_recent_logs_hides_access_lines():
+    from platebook import logger as log_module
+
+    original = list(log_module._log_buffer)
+    try:
+        log_module._log_buffer.clear()
+        log_module._log_buffer.append("2026-12-16 [INFO] modules.x: started")
+        log_module._log_buffer.append('192.168.1.2 - - [16/Dec/2026] "GET /status HTTP/1.1" 200 -')
+        log_module._log_buffer.append('192.168.1.2 - - [16/Dec/2026] "POST /events/e1 HTTP/1.1" 200 -')
+
+        with_access = log_module.get_recent_logs(100)
+        without = log_module.get_recent_logs(100, hide_access=True)
+
+        assert len(with_access) == 3
+        assert without == ["2026-12-16 [INFO] modules.x: started"]
+    finally:
+        log_module._log_buffer.clear()
+        log_module._log_buffer.extend(original)
 
 
 @patch("modules.api.server.process_uploaded_video")
@@ -375,9 +499,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
                 video_file_name="car_port-1.mp4",
                 enabled=True,
                 zones=["driveway", "gate"],
-                trigger_zones=["driveway_entrance"],
-                first_zone="driveway_first",
-                last_zone="driveway_last",
             )
         ],
     )
@@ -425,9 +546,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
     assert cam["video_file_name"] == "car_port-1.mp4"
     assert cam["enabled"] is True
     assert cam["zones"] == ["driveway", "gate"]
-    assert cam["trigger_zones"] == ["driveway_entrance"]
-    assert cam["first_zone"] == "driveway_first"
-    assert cam["last_zone"] == "driveway_last"
 
 
 @patch("modules.api.server.save_yaml_config")
@@ -478,9 +596,6 @@ def test_apply_config_updates_round_trip_all_fields(mock_save):
                     "video_file_name": "video2.mp4",
                     "enabled": False,
                     "zones": ["zone-a", "zone-b"],
-                    "trigger_zones": ["zone-c"],
-                    "first_zone": "zone-first",
-                    "last_zone": "zone-last",
                 }
             ],
         }
@@ -556,9 +671,6 @@ def test_put_config_api_updates_all_fields(mock_save):
                     "video_file_name": "api_video.mp4",
                     "enabled": True,
                     "zones": ["api-zone"],
-                    "trigger_zones": ["api-trigger"],
-                    "first_zone": "api-first",
-                    "last_zone": "api-last",
                 }
             ],
         }
@@ -615,16 +727,23 @@ def test_continuous_mode_config_round_trip():
     values = {
         "detection_mode": "continuous",
         "continuous_motion_threshold": 750,
-        "continuous_inactivity_sec": 4,
-        "continuous_cooldown_sec": 9,
-        "continuous_max_cameras": 2,
         "continuous_vehicle_model": "rf-detr-small-512-coco",
-        "continuous_sweep_interval_sec": 45,
+        "continuous_event_window_sec": 45,
+        "continuous_retrigger_sec": 90,
+        "continuous_vehicle_confidence": 0.6,
+        "log_max_mb": 25,
+        "log_backups": 5,
     }
     cfg = apply_config_updates(cfg, {"plate_recogniser": values})
     pr = config_to_dict(cfg)["plate_recogniser"]
     for key, value in values.items():
         assert pr[key] == value, key
+    # removed continuous settings stay removed: saves must not resurrect them
+    stale = apply_config_updates(cfg, {"plate_recogniser": {
+        "continuous_max_cameras": 2, "continuous_confirm_hits": 3,
+    }})
+    assert "continuous_max_cameras" not in config_to_dict(stale)["plate_recogniser"]
+    assert "continuous_confirm_hits" not in config_to_dict(stale)["plate_recogniser"]
 
 
 def test_restart_route_schedules_execv():

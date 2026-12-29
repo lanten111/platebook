@@ -13,3 +13,5 @@ notes.txt
 plates/*
 tools/
 venv
+*.db
+debug-frames/

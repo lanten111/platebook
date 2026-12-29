@@ -79,13 +79,43 @@ def get_mqtt_client() -> mqtt:
     return mqtt_client
 
 
+def get_publisher_connection(config):
+    """Resolve the MQTT broker used to publish detection results.
+
+    When ``mqtt_use_frigate`` is on, publishing reuses the main (Frigate) MQTT
+    broker settings; otherwise the separate destination broker settings are used.
+    """
+    use_frigate = getattr(config, "mqtt_use_frigate", True)
+    if isinstance(use_frigate, str):
+        use_frigate = use_frigate.strip().lower() not in ("false", "0", "no", "off", "")
+    else:
+        use_frigate = bool(use_frigate)
+
+    if use_frigate:
+        return {
+            "server": getattr(config, "mqtt_server", None) or "localhost",
+            "port": getattr(config, "mqtt_port", None) or 1883,
+            "auth_enabled": bool(getattr(config, "mqtt_auth_enabled", False)),
+            "username": getattr(config, "mqtt_username", None),
+            "password": getattr(config, "mqtt_password", None),
+        }
+    return {
+        "server": getattr(config, "mqtt_destination_server", None) or "localhost",
+        "port": getattr(config, "mqtt_destination_port", None) or 1883,
+        "auth_enabled": bool(getattr(config, "mqtt_destination_auth_enabled", False)),
+        "username": getattr(config, "mqtt_destination_username", None),
+        "password": getattr(config, "mqtt_destination_password", None),
+    }
+
+
 def create_publisher_client(config):
-    """A publish-only MQTT client for continuous mode.
+    """A publish-only MQTT client for continuous mode and custom destinations.
 
     It intentionally has no ``on_message``/subscription: results are published
-    to Home Assistant, but Frigate events are never consumed.
+    to the destination broker, but Frigate events are never consumed.
     """
+    connection = get_publisher_connection(config)
     client = get_mqtt_client()
-    if getattr(config, "mqtt_auth_enabled", False) and config.mqtt_username and config.mqtt_password:
-        client.username_pw_set(config.mqtt_username, config.mqtt_password)
+    if connection["auth_enabled"] and connection["username"] and connection["password"]:
+        client.username_pw_set(connection["username"], connection["password"])
     return client

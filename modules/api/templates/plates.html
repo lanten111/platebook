@@ -17,17 +17,21 @@
             currentDetector: {{ current_detector|tojson }},
             currentOcr: {{ current_ocr|tojson }},
             currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
+            guestExpiryHours: {{ guest_expiry_hours|default(24)|tojson }},
+            guestExpiryAction: {{ guest_expiry_action|default('disable')|tojson }},
         };
         document.addEventListener('alpine:init', () => {
             window.configForm = function (data, vehicleObjects) {
                 const cfg = JSON.parse(JSON.stringify(data));
                 const VEHICLE_OBJECTS = vehicleObjects || ["car", "motorcycle", "bus", "truck", "van", "taxi", "bicycle", "license_plate"];
                 if (!Array.isArray(cfg.objects)) cfg.objects = [];
+                if (!Array.isArray(cfg.notification_zones)) cfg.notification_zones = [];
+                cfg.notification_zones = cfg.notification_zones.join(', ');
                 (cfg.cameras || []).forEach(cam => {
                     cam.zones = (cam.zones || []).join(', ');
-                    cam.trigger_zones = (cam.trigger_zones || []).join(', ');
+                                        if (!Array.isArray(cam.polygons)) cam.polygons = [];
                 });
-                const savedCfg = JSON.parse(JSON.stringify(data));
+                const savedCfg = JSON.parse(JSON.stringify(cfg));
                 return {
                     cfg,
                     savedCfg,
@@ -39,17 +43,43 @@
                             : a !== b;
                     },
                     saving: false,
-                    openCameras: [],
+                    polygonCameraIndex: null,
+                    polygonField: null,
+                    polygonMode: 'add',
+                    openPolygonEditor(i, field, mode) {
+                        this.polygonCameraIndex = i;
+                        this.polygonField = field || null;
+                        this.polygonMode = mode || 'add';
+                    },
+                    closePolygonEditor() {
+                        this.polygonCameraIndex = null;
+                        this.polygonField = null;
+                        this.polygonMode = 'add';
+                    },
                     customObject: '',
                     downloadingModels: false,
                     modelDownloadStatus: '',
                     allObjects: [...VEHICLE_OBJECTS, ...cfg.objects.filter(o => !VEHICLE_OBJECTS.includes(o))],
                     NUMERIC: ['mqtt_port', 'frigate_port', 'server_port', 'days_to_keep_media', 'binary_sensor_reset_in_sec',
                               'detection_timeout_in_sec', 'schedular_interval_in_minutes', 'frame_skip',
-                              'continuous_motion_threshold', 'continuous_inactivity_sec',
-                              'continuous_event_window_sec', 'continuous_cooldown_sec',
-                              'continuous_max_cameras', 'continuous_sweep_interval_sec'],
-                    FLOAT: ['fuzzy_match', 'detection_resize_factor'],
+                              'continuous_motion_threshold',
+                              'continuous_event_window_sec', 'continuous_retrigger_sec',
+                              'mqtt_destination_port', 'guest_plate_expiry_hours',
+                              'log_max_mb', 'log_backups'],
+                    // settings that only take effect on an app restart — Save
+                    // restarts automatically ONLY when one of these changed
+                    RESTART_KEYS: ['detection_mode', 'detection_timeout_in_sec', 'frame_skip', 'detection_resize_factor',
+                        'continuous_vehicle_model', 'continuous_vehicle_confidence', 'continuous_motion_threshold',
+                        'continuous_event_window_sec', 'objects',
+                        'mqtt_server', 'mqtt_port', 'mqtt_username', 'mqtt_password', 'frigate_url', 'frigate_host',
+                        'frigate_port', 'frigate_mqtt_topic', 'discovery_topic', 'frigate_auth_enabled',
+                        'mqtt_auth_enabled', 'frigate_username', 'frigate_password',
+                        'destination_type', 'webhook_url', 'mqtt_use_frigate', 'mqtt_destination_server',
+                        'mqtt_destination_port', 'mqtt_destination_username', 'mqtt_destination_password',
+                        'mqtt_destination_auth_enabled', 'binary_sensor_reset_in_sec', 'schedular_interval_in_minutes',
+                        'server_host', 'server_port', 'db_path', 'log_file_path', 'log_max_mb', 'log_backups',
+                        'snapshots_path', 'clips_path', 'gifs_path', 'test_stream_dir'],
+                    FLOAT: ['fuzzy_match', 'detection_resize_factor', 'continuous_vehicle_confidence'],
                     toggleObject(obj) {
                         const i = this.cfg.objects.indexOf(obj);
                         if (i >= 0) this.cfg.objects.splice(i, 1);
@@ -89,14 +119,38 @@
                         }
                         this.downloadingModels = false;
                     },
-                    async save() {
+                    needsRestart(out) {
+                        const saved = this.savedCfg || {};
+                        for (const k of this.RESTART_KEYS) {
+                            const a = out[k], b = saved[k];
+                            const same = (Array.isArray(a) || Array.isArray(b))
+                                ? JSON.stringify(a) === JSON.stringify(b)
+                                : a === b;
+                            if (!same) return true;
+                        }
+                        // camera edits need a restart too — except the enabled
+                        // toggle, which the watcher applies live
+                        const cams = out.cameras || [], savedCams = saved.cameras || [];
+                        if (cams.length !== savedCams.length) return true;
+                        for (let i = 0; i < cams.length; i++) {
+                            for (const k of Object.keys(cams[i])) {
+                                if (k === 'enabled') continue;
+                                if (JSON.stringify(cams[i][k]) !== JSON.stringify((savedCams[i] || {})[k])) return true;
+                            }
+                        }
+                        return false;
+                    },
+                    async save(forceRestart) {
                         this.saving = true;
+                        Alpine.store('ui').savingConfig = true;
                         const out = JSON.parse(JSON.stringify(this.cfg));
                         out.objects = (out.objects || []).filter(Boolean);
                         (out.cameras || []).forEach(cam => {
                             cam.zones = String(cam.zones || '').split(',').map(s => s.trim()).filter(Boolean);
-                            cam.trigger_zones = String(cam.trigger_zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                                                        cam.polygons = Array.isArray(cam.polygons) ? cam.polygons : [];
                         });
+                        out.notification_zones = String(out.notification_zones || '').split(',')
+                            .map(s => s.trim()).filter(Boolean);
                         this.NUMERIC.forEach(k => { out[k] = Number(out[k]) || 0; });
                         this.FLOAT.forEach(k => { const v = parseFloat(out[k]); out[k] = isNaN(v) ? 0 : v; });
                         try {
@@ -106,10 +160,17 @@
                                 body: JSON.stringify({ plate_recogniser: out }),
                             });
                             if (resp.ok) {
+                                const restart = forceRestart === true || this.needsRestart(out);
                                 this.savedCfg = JSON.parse(JSON.stringify(out));
-                                Alpine.store('ui').notify('Configuration saved!');
-                                htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                                 this.saving = false;
+                                Alpine.store('ui').savingConfig = false;
+                                if (restart) {
+                                    Alpine.store('ui').notify('Saved — restarting to apply');
+                                    Alpine.store('ui').restartApp();
+                                    return true;
+                                }
+                                Alpine.store('ui').notify('Setting updated');
+                                htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                                 return true;
                             }
                             const err = await resp.json().catch(() => ({}));
@@ -118,42 +179,356 @@
                             Alpine.store('ui').notify('Network error', 'error');
                         }
                         this.saving = false;
+                        Alpine.store('ui').savingConfig = false;
                         return false;
-                    },
-                    async saveAndRestart() {
-                        const saved = await this.save();
-                        if (saved) await Alpine.store('ui').restartApp();
                     },
                     removeCamera(i) {
                         if (!confirm('Remove camera ' + (this.cfg.cameras[i].name || i + 1) + '?')) return;
                         this.cfg.cameras.splice(i, 1);
-                        this.openCameras = this.openCameras.filter(x => x !== i).map(x => x > i ? x - 1 : x);
                     },
-                    isCameraOpen(i) { return this.openCameras.includes(i); },
-                    toggleCamera(i) {
-                        const idx = this.openCameras.indexOf(i);
-                        if (idx >= 0) this.openCameras.splice(idx, 1);
-                        else this.openCameras.push(i);
+                    async toggleCameraLive(i) {
+                        // the enabled toggle applies instantly (no Save needed):
+                        // the watcher picks up the change within a few seconds
+                        const cam = this.cfg.cameras[i];
+                        try {
+                            if (await this.saveCamerasLive()) {
+                                Alpine.store('ui').notify('Setting updated');
+                            } else {
+                                Alpine.store('ui').notify('Failed to update camera', 'error');
+                                cam.enabled = !cam.enabled;  // revert on failure
+                            }
+                        } catch (e) {
+                            Alpine.store('ui').notify('Network error', 'error');
+                            cam.enabled = !cam.enabled;
+                        }
                     },
                     addCamera() {
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
-                        this.cfg.cameras.push({
+                        // new cameras go on top so the empty config is right
+                        // where the user is looking
+                        this.cfg.cameras.unshift({
                             name: '', rtsp_url: '', video_file_name: '', enabled: true,
-                            zones: '', trigger_zones: '', first_zone: '', last_zone: '',
+                            zones: '', polygons: [],
                         });
-                        this.openCameras.push(this.cfg.cameras.length - 1);
+                    },
+                    async saveCamerasLive() {
+                        const cameras = JSON.parse(JSON.stringify(this.cfg.cameras));
+                        cameras.forEach(c => {
+                            c.zones = String(c.zones || '').split(',').map(s => s.trim()).filter(Boolean);
+                            c.polygons = Array.isArray(c.polygons) ? c.polygons : [];
+                        });
+                        const resp = await fetch('/config', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ plate_recogniser: { cameras } }),
+                        });
+                        if (resp.ok) {
+                            this.savedCfg.cameras = JSON.parse(JSON.stringify(cameras));
+                            return true;
+                        }
+                        return false;
+                    },
+                    async confirmAddCamera() {
+                        const m = Alpine.store('ui').addCameraModal;
+                        const name = (m.name || '').trim();
+                        const url = (m.rtsp_url || '').trim();
+                        if (!name || !url) {
+                            Alpine.store('ui').notify('Name and RTSP URL are required', 'error');
+                            return;
+                        }
+                        if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
+                        this.cfg.cameras.unshift({
+                            name, rtsp_url: url, video_file_name: '', enabled: true,
+                            zones: '', polygons: [],
+                        });
+                        const ok = await this.saveCamerasLive();
+                        if (ok) {
+                            Alpine.store('ui').closeAddCamera();
+                            Alpine.store('ui').notify('Setting updated');
+                        } else {
+                            this.cfg.cameras.shift();  // revert on failure
+                            Alpine.store('ui').notify('Failed to add camera', 'error');
+                        }
+                    },
+                };
+            };
+
+            // turn hover-only setting descriptions into visible help text
+            window.showSettingHelp = function () {
+                const panel = document.getElementById('configPanel');
+                if (!panel) return;
+                const convert = () => {
+                    panel.querySelectorAll('div[title], label[title]').forEach(el => {
+                        if (el.closest('.polygon-modal')) return;  // keep editor hints as tooltips
+                        const text = (el.getAttribute('title') || '').trim();
+                        if (!text || el.querySelector(':scope > .help')) return;
+                        el.removeAttribute('title');
+                        const help = document.createElement('div');
+                        help.className = 'help';
+                        help.textContent = text;
+                        el.appendChild(help);
+                    });
+                };
+                convert();
+                // freshly rendered conditionals (e.g. the Continuous Mode card
+                // appearing when the Detection tab opens) carry unconverted
+                // titles — watch for them instead of a one-shot pass
+                if (!panel.__helpObserver) {
+                    panel.__helpObserver = new MutationObserver(convert);
+                    panel.__helpObserver.observe(panel, {childList: true, subtree: true});
+                }
+            };
+
+            window.polygonEditor = function (camera, close, targetField, mode, saveOnFinish) {                // single-zone editor: one polygon per zone setting; what the
+                // zone *does* comes from which camera field references its
+                // name. Adding fixes the name; only editing may retype it.
+                const DEFAULT_NAMES = {
+                    zones: n => 'Zone ' + n,
+                };
+                const FIELD_LABELS = {
+                    zones: 'Zones',
+                };
+                const lower = s => String(s || '').trim().toLowerCase();
+                return {
+                    camera,
+                    field: targetField || 'zones',
+                    isEdit: (mode || 'add') === 'edit',
+                    zone: null,          // {name, points} — the edited polygon
+                    existed: false,      // polygon already present in camera.polygons
+                    existedName: '',     // name at open time, for rename sync
+                    originalPolygons: JSON.parse(JSON.stringify(camera.polygons || [])),
+                    originalFields: {
+                        zones: camera.zones,
+                    },
+                    dragging: -1,
+                    streamError: false,
+                    frameWidth: 0,
+                    frameHeight: 0,
+                    img: null,
+                    canvas: null,
+                    ctx: null,
+                    observer: null,
+                    close,
+                    saveOnFinish,
+                    fieldLabel() { return FIELD_LABELS[this.field] || 'Zone'; },
+                    fieldNames(field) {
+                        return String(this.camera[field] || '')
+                            .split(',').map(s => s.trim()).filter(Boolean);
+                    },
+                    fieldAdd(field, name) {
+                        const names = this.fieldNames(field);
+                        if (!names.some(n => lower(n) === lower(name))) names.push(name);
+                        this.camera[field] = names.join(', ');
+                    },
+                    fieldReplace(oldName, newName) {
+                        ['zones'].forEach(field => {
+                            const names = this.fieldNames(field);
+                            const i = names.findIndex(n => lower(n) === lower(oldName));
+                            if (i >= 0) {
+                                if (names.some(n => lower(n) === lower(newName))) names.splice(i, 1);
+                                else names[i] = newName;
+                                this.camera[field] = names.join(', ');
+                            }
+                        });
+                    },
+                    fieldRemove(name) {
+                        ['zones'].forEach(field => {
+                            const names = this.fieldNames(field);
+                            const i = names.findIndex(n => lower(n) === lower(name));
+                            if (i >= 0) {
+                                names.splice(i, 1);
+                                this.camera[field] = names.join(', ');
+                            }
+                        });
+                    },
+                    defaultName() {
+                        const make = DEFAULT_NAMES[this.field] || DEFAULT_NAMES.zones;
+                        const taken = (this.camera.polygons || []).map(z => lower(z.name));
+                        let name, n = 1;
+                        do { name = make(n); n++; } while (taken.includes(lower(name)));
+                        return name;
+                    },
+                    init() {
+                        if (this.isEdit) {
+                            // Edit zone: the field references an existing name
+                            const wanted = this.fieldNames(this.field)[0];
+                            const found = (this.camera.polygons || []).find(z => lower(z.name) === lower(wanted));
+                            if (found) {
+                                this.zone = found;
+                                this.existed = true;
+                                this.existedName = wanted;
+                            } else {
+                                this.zone = { name: wanted, points: [] };
+                                this.camera.polygons = [...(this.camera.polygons || []), this.zone];
+                            }
+                        } else {
+                            // Add zone: fixed auto-generated name for this setting
+                            const name = this.defaultName();
+                            this.zone = { name, points: [] };
+                            this.camera.polygons = [...(this.camera.polygons || []), this.zone];
+                            this.fieldAdd(this.field, name);
+                        }
+                        this.$nextTick(() => {
+                            this.img = this.$refs.stream;
+                            this.canvas = this.$refs.canvas;
+                            if (!this.img || !this.canvas) return;
+                            this.ctx = this.canvas.getContext('2d');
+                            this.img.addEventListener('load', () => this.redraw());
+                            this.img.addEventListener('error', () => { this.streamError = true; });
+                            if (window.ResizeObserver) {
+                                this.observer = new ResizeObserver(() => this.redraw());
+                                this.observer.observe(this.img);
+                            }
+                            fetch('/cameras/' + encodeURIComponent(this.camera.name || '') + '/frame-info')
+                                .then(r => r.ok ? r.json() : {})
+                                .then(data => {
+                                    this.frameWidth = data.width || 0;
+                                    this.frameHeight = data.height || 0;
+                                })
+                                .catch(() => {});
+                            this.redraw();
+                        });
+                    },
+                    destroy() {
+                        if (this.observer) this.observer.disconnect();
+                    },
+                    pointFromEvent(evt) {
+                        if (!this.img) return null;
+                        const rect = this.img.getBoundingClientRect();
+                        if (!rect.width || !rect.height) return null;
+                        const x = (evt.clientX - rect.left) / rect.width;
+                        const y = (evt.clientY - rect.top) / rect.height;
+                        if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+                        return [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000];
+                    },
+                    nearestVertex(evt) {
+                        const p = this.pointFromEvent(evt);
+                        if (!p || !this.zone) return -1;
+                        let best = -1, bestDist = 0.02;
+                        (this.zone.points || []).forEach((v, i) => {
+                            const d = Math.hypot(v[0] - p[0], v[1] - p[1]);
+                            if (d < bestDist) { bestDist = d; best = i; }
+                        });
+                        return best;
+                    },
+                    onPointerDown(evt) {
+                        if (!this.zone) return;
+                        this.canvas.setPointerCapture?.(evt.pointerId);
+                        const near = this.nearestVertex(evt);
+                        if (near >= 0) {
+                            this.dragging = near;
+                        } else {
+                            const p = this.pointFromEvent(evt);
+                            if (p) this.zone.points.push(p);
+                        }
+                        this.redraw();
+                    },
+                    onPointerMove(evt) {
+                        if (this.dragging < 0 || !this.zone) return;
+                        const p = this.pointFromEvent(evt);
+                        if (p) this.zone.points[this.dragging] = p;
+                        this.redraw();
+                    },
+                    onPointerUp(evt) {
+                        this.canvas.releasePointerCapture?.(evt.pointerId);
+                        this.dragging = -1;
+                    },
+                    onContextMenu(evt) {
+                        evt.preventDefault();
+                        if (!this.zone) return;
+                        const near = this.nearestVertex(evt);
+                        if (near >= 0) this.zone.points.splice(near, 1);
+                        this.redraw();
+                    },
+                    remove() {
+                        // Delete: drop the polygon and its field reference
+                        this.camera.polygons = (this.camera.polygons || []).filter(z => z !== this.zone);
+                        this.fieldRemove(this.existedName || (this.zone && this.zone.name) || '');
+                        this.destroy();
+                        this.close();
+                    },
+                    async finish() {
+                        const valid = this.zone && (this.zone.points || []).length >= 3;
+                        if (valid) {
+                            // keep the polygon; sync the name into the fields
+                            if (this.existedName && this.zone.name !== this.existedName) {
+                                this.fieldReplace(this.existedName, this.zone.name);
+                            }
+                        } else {
+                            // nothing drawn — drop the polygon and its reference
+                            this.camera.polygons = (this.camera.polygons || []).filter(z => z !== this.zone);
+                            if (this.existedName) this.fieldRemove(this.existedName);
+                            else this.fieldRemove(this.zone?.name || '');
+                        }
+                        this.destroy();
+                        this.close();
+                        if (this.saveOnFinish) await this.saveOnFinish();
+                    },
+                    cancel() {
+                        this.camera.polygons = this.originalPolygons;
+                        Object.assign(this.camera, this.originalFields);
+                        this.destroy();
+                        this.close();
+                    },
+                    redraw() {
+                        if (!this.canvas || !this.img) return;
+                        const rect = this.img.getBoundingClientRect();
+                        if (!rect.width || !rect.height) return;
+                        const dpr = window.devicePixelRatio || 1;
+                        this.canvas.width = Math.round(rect.width * dpr);
+                        this.canvas.height = Math.round(rect.height * dpr);
+                        this.canvas.style.width = rect.width + 'px';
+                        this.canvas.style.height = rect.height + 'px';
+                        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                        this.ctx.clearRect(0, 0, rect.width, rect.height);
+                        const color = '#22c55e';
+                        const pts = (this.zone && this.zone.points) || [];
+                        if (pts.length >= 2) {
+                            this.ctx.beginPath();
+                            pts.forEach((p, j) => {
+                                const x = p[0] * rect.width, y = p[1] * rect.height;
+                                if (j === 0) this.ctx.moveTo(x, y); else this.ctx.lineTo(x, y);
+                            });
+                            if (pts.length >= 3) {
+                                this.ctx.closePath();
+                                this.ctx.fillStyle = color + '22';
+                                this.ctx.fill();
+                            }
+                            this.ctx.strokeStyle = color;
+                            this.ctx.lineWidth = 3;
+                            this.ctx.stroke();
+                        }
+                        pts.forEach(p => {
+                            this.ctx.beginPath();
+                            this.ctx.arc(p[0] * rect.width, p[1] * rect.height, 6, 0, 2 * Math.PI);
+                            this.ctx.fillStyle = color;
+                            this.ctx.fill();
+                            this.ctx.strokeStyle = '#fff';
+                            this.ctx.lineWidth = 1;
+                            this.ctx.stroke();
+                        });
                     },
                 };
             };
 
             Alpine.store('ui', {
                 tab: 'events',
+                settingsTab: 'connections',
+                savingConfig: false,
+                addCameraModal: { open: false, name: '', rtsp_url: '' },
+                openAddCamera() {
+                    this.addCameraModal = { open: true, name: '', rtsp_url: '' };
+                },
+                closeAddCamera() {
+                    this.addCameraModal.open = false;
+                },
                 selectedType: null,
                 selected: null,
                 media: 'snapshot',
                 modalOpen: false,
                 modalMode: 'add',
-                modalData: { plate_id: '', number: '', vehicle_owner: '', vehicle_brand: '', vehicle_model: '' },
+                modalData: { plate_id: '', number: '', vehicle_owner: '', vehicle_brand: '', vehicle_model: '', is_guest: false, expiry_hours: 24 },
+                enableGuest: { open: false, plateId: '', number: '', hours: 24 },
                 notif: { show: false, type: 'success', text: '' },
                 loading: false,
                 loadingText: '',
@@ -161,6 +536,11 @@
                 refreshingEvents: false,
                 openEventIds: new Set(),
                 eventPlates: [],
+                platesLoading: false,
+                mediaLoading: false,
+                mediaError: false,
+                snapLoading: false,
+                snapError: false,
                 selectedPlateId: null,
                 sidebarCollapsed: localStorage.getItem('platebook.sidebarCollapsed') === '1',
                 toggleSidebar() {
@@ -186,12 +566,33 @@
                 startStatusPolling() {
                     this.refreshDetectionStatus();
                     setInterval(() => this.refreshDetectionStatus(), 15000);
+                    // live event statuses: poll only while something is unfinished
+                    setInterval(() => {
+                        if (this.tab === 'events' && this.hasProcessingEvents) this.refreshEvents();
+                    }, 10000);
+                },
+                hasProcessingEvents: false,
+                sys: { cpu_pct: null, ram: null },
+                startStatsPolling() {
+                    const poll = async () => {
+                        try {
+                            const r = await fetch('/api/system/stats');
+                            const j = await r.json();
+                            this.sys = j;
+                        } catch (e) { /* keep last values */ }
+                    };
+                    poll();
+                    // second quick call so the CPU% delta is available right away
+                    setTimeout(poll, 1200);
+                    setInterval(poll, 5000);
                 },
                 async refreshEvents() {
                     if (this.refreshingEvents) return;
                     this.refreshingEvents = true;
                     try {
                         const prevFilter = document.getElementById('eventFilter')?.value;
+                        const listEl = document.querySelector('#eventsCard .event-list');
+                        const scrollTop = listEl ? listEl.scrollTop : 0;
                         // the partial is a bare <div class="card">; innerHTML keeps the wrapper alive for repeated refreshes
                         await htmx.ajax('GET', '/partials/events', { target: '#eventsCard', swap: 'innerHTML' });
                         await this.refreshDetectionStatus();
@@ -200,10 +601,18 @@
                         if (select) { select.value = prevFilter || 'all'; }
                         applyEventFilter();
                         applyEventVisibility();
+                        const listElAfter = document.querySelector('#eventsCard .event-list');
+                        if (listElAfter && scrollTop) listElAfter.scrollTop = scrollTop;
                         // keep the previously selected event selected if still present;
                         // otherwise land on the newest event in the list
                         const sel = this.selected;
                         const rows = Array.from(document.querySelectorAll('.event-item[data-row]'));
+                        // rows without finished_at are still being recorded —
+                        // while any exists, the list polls itself so statuses
+                        // (Processing → Done) change without a manual reload
+                        this.hasProcessingEvents = rows.some(r => {
+                            try { return !JSON.parse(r.dataset.row).finished_at; } catch (e) { return false; }
+                        });
                         let chosen = null;
                         if (sel && this.selectedType === 'event') {
                             const match = rows.find(r => {
@@ -218,11 +627,34 @@
                     } catch (e) { /* keep the current view on transient errors */ }
                     finally { this.refreshingEvents = false; }
                 },
+                evFinished(s) {
+                    return !!(s && s.finished_at);
+                },
+                get mediaBusy() {
+                    // clip/snapshot loading, unavailable, or an unfinished event
+                    return this.mediaLoading === true || this.mediaError === true
+                        || (this.media === 'video' && (!this.selected || !this.evFinished(this.selected)));
+                },
                 eventFieldEntries() {
                     const dateKeys = ['created_at', 'finished_at', 'updated_at', 'detected_at', 'identified_at'];
-                    return Object.entries(this.selected || {})
-                        .filter(([k]) => k !== 'metrics' && k !== 'matched_plates')
-                        .sort(([a], [b]) => {
+                    const s = this.selected || {};
+                    const entries = Object.entries(s)
+                        .filter(([k]) => k !== 'metrics' && k !== 'matched_plates');
+                    if (s.created_at && s.finished_at) {
+                        const ms = new Date(String(s.finished_at).slice(0, 19).replace(' ', 'T'))
+                                 - new Date(String(s.created_at).slice(0, 19).replace(' ', 'T'));
+                        if (ms > 0) entries.push(['duration', Math.round(ms / 1000) + 's']);
+                    }
+                    const plates = this.eventPlates || [];
+                    if (plates.length) {
+                        const best = plates.reduce((a, b) => {
+                            const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
+                            return !a || n(b) > n(a) ? b : a;
+                        }, null);
+                        if (best) entries.push(['best_read', `${best.detected_plate || '—'} (${best.confidence || '—'})`]);
+                        entries.push(['plate_reads', String(plates.length)]);
+                    }
+                    return entries.sort(([a], [b]) => {
                             if (a === 'event_id') return -1;
                             if (b === 'event_id') return 1;
                             const da = dateKeys.indexOf(a), db = dateKeys.indexOf(b);
@@ -236,10 +668,13 @@
                     this.selectedType = type;
                     this.selected = data;
                     this.media = type === 'plate' ? 'snapshot' : 'video';
+                    this.mediaLoading = true;
+                    this.mediaError = false;
                     if (type === 'event' && data && data.event_id) this.loadEventPlates(data.event_id);
                     else this.eventPlates = [];
                 },
                 async loadEventPlates(eventId) {
+                    this.platesLoading = true;
                     this.eventPlates = [];
                     try {
                         const resp = await fetch('/plate-events/' + encodeURIComponent(eventId));
@@ -252,28 +687,66 @@
                             this.selectedPlateId = best ? best.plate_event_id : null;
                         }
                     } catch (e) { this.eventPlates = []; this.selectedPlateId = null; }
+                    finally { this.platesLoading = false; }
+                },
+                async resetRunSettings() {
+                    // the Run Debug toolbar always reverts to the saved settings
+                    // when the Debug screen is opened
+                    try {
+                        const resp = await fetch('/config');
+                        if (!resp.ok) return;
+                        const cfg = (await resp.json())['plate_recogniser'] || {};
+                        const set = (id, v) => {
+                            const el = document.getElementById(id);
+                            if (el && v !== null && v !== undefined && v !== '') el.value = v;
+                        };
+                        set('runFrameSkip', cfg.frame_skip);
+                        set('runResizeFactor', cfg.detection_resize_factor);
+                        set('runTimeout', cfg.detection_timeout_in_sec);
+                        set('runDetector', (cfg.fast_alpr || {}).plate_detector_model);
+                        set('runOcr', (cfg.fast_alpr || {}).ocr_model);
+                        set('runVehicle', cfg.continuous_vehicle_model);
+                        this.testUploadMode = 'car';
+                    } catch (e) { /* keep current values on transient errors */ }
                 },
                 switchTab(t) {
                     this.tab = t;
                     if (t === 'events') { this.refreshEvents(); this.refreshDetectionStatus(); }
+                    if (t === 'logs') { window.dispatchEvent(new CustomEvent('logs-view-open')); }
                     if (t === 'plates') {
                         htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                     }
                     if (t === 'settings') {
                         htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                     }
-                    if (t === 'test') { this.loadDebugRuns(1); }
+                    if (t === 'test') { this.loadDebugRuns(1); this.resetRunSettings(); }
                 },
                 openModal(mode, data = {}) {
                     this.modalMode = mode;
+                    const defaultHours = window.PLATEBOOK?.guestExpiryHours || 24;
+                    let expiryHours = defaultHours;
+                    if (data.expires_at) {
+                        const expiresMs = new Date(String(data.expires_at).slice(0, 19).replace(' ', 'T')).getTime();
+                        const remaining = expiresMs - Date.now();
+                        if (Number.isFinite(remaining) && remaining > 0) {
+                            expiryHours = Math.max(1, Math.ceil(remaining / 3600000));
+                        }
+                    }
                     this.modalData = {
                         plate_id: data.plate_id || '',
                         number: data.number || data.detected_plate || '',
                         vehicle_owner: data.vehicle_owner || '',
                         vehicle_brand: data.vehicle_brand || '',
                         vehicle_model: data.vehicle_model || '',
+                        is_guest: data.is_guest == 1 || data.is_guest === true,
+                        expiry_hours: expiryHours,
                     };
                     this.modalOpen = true;
+                    // focus the plate number field so typing starts immediately
+                    setTimeout(() => {
+                        const el = document.getElementById('plateNumberInput');
+                        if (el) el.focus();
+                    }, 60);
                     if (mode === 'add' && (data.detected_plate || data.number)) {
                         this.notify('Pre-filled with detected plate number. Add vehicle details below.');
                     }
@@ -333,7 +806,9 @@
                         const body = new URLSearchParams({
                             number: d.number, vehicle_owner: d.vehicle_owner, vehicle_brand: d.vehicle_brand,
                             vehicle_model: d.vehicle_model,
+                            is_guest: d.is_guest ? '1' : '0',
                         });
+                        if (d.is_guest) body.append('expiry_hours', String(d.expiry_hours || window.PLATEBOOK?.guestExpiryHours || 24));
                         const url = isEdit ? '/plates/' + d.plate_id : '/plates';
                         const resp = await fetch(url, { method: isEdit ? 'PUT' : 'POST', body });
                         this.hideLoader();
@@ -388,27 +863,42 @@
                 debugPageSize: 20,
                 debugSelectedId: null,
                 debugSelectedPlateId: null,
-                testUploadMode: 'alpr',
+                testUploadMode: 'car',
                 processing: false,
                 testLogs: [],
+                progressPct: null,
+                progressText: null,
                 testLogTimer: null,
                 startTestLogs() {
                     this.stopTestLogs();
                     this.testLogs = [];
                     this.testLogTimer = setInterval(async () => {
                         try {
-                            const resp = await fetch('/logs?lines=40');
+                            const resp = await fetch('/logs?lines=40&hide_access=true');
                             if (resp.ok) {
                                 const data = await resp.json();
                                 this.testLogs = data.lines || [];
                                 const el = document.getElementById('testLogBox');
                                 if (el) el.scrollTop = el.scrollHeight;
                             }
+                            const progressResp = await fetch('/test-video/progress');
+                            if (progressResp.ok) {
+                                const p = await progressResp.json();
+                                if (p.total > 0) {
+                                    this.progressPct = Math.min(100, Math.round((p.frames || 0) / p.total * 100));
+                                    this.progressText = `Processing — ${this.progressPct}% (${p.frames || 0}/${p.total} frames)`;
+                                } else if ((p.frames || 0) > 0) {
+                                    this.progressPct = null;
+                                    this.progressText = `Processing — ${p.frames} frames`;
+                                }
+                            }
                         } catch (e) { /* keep polling on transient errors */ }
                     }, 1500);
                 },
                 stopTestLogs() {
                     if (this.testLogTimer) { clearInterval(this.testLogTimer); this.testLogTimer = null; }
+                    this.progressPct = null;
+                    this.progressText = null;
                 },
                 backToTestUpload() {
                     this.testResult = null;
@@ -467,6 +957,24 @@
                         this.debugSelectedPlateId = bestPlate ? bestPlate.plate_event_id : null;
                         const extra = metrics.extra || {};
                         this.debugSelectedId = id;
+                        // the Run Debug toolbar now reflects the SELECTED run's
+                        // settings and models (falls back to current values it
+                        // doesn't record)
+                        {
+                            const st = metrics.settings || {};
+                            const md = metrics.models || {};
+                            const set = (elId, v) => {
+                                const el = document.getElementById(elId);
+                                if (el && v !== null && v !== undefined && v !== '') el.value = v;
+                            };
+                            set('runFrameSkip', st.frame_skip);
+                            set('runResizeFactor', st.resize_factor);
+                            set('runTimeout', st.detection_timeout_in_sec);
+                            set('runDetector', md.plate_detector_model);
+                            set('runOcr', md.ocr_model);
+                            set('runVehicle', md.vehicle_model);
+                            this.testUploadMode = st.debug_mode || this.testUploadMode;
+                        }
                         this.testResult = {
                             event_id: id,
                             timings: metrics.timings || {},
@@ -474,7 +982,7 @@
                             settings: metrics.settings || {},
                             assessment: metrics.assessment || {},
                             plates: plates || [],
-                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'alpr',
+                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'car',
                             reads: {
                                 prediction_frames: (metrics.timings || {}).frames_processed || 0,
                                 frames_with_read: (plates || []).length,
@@ -542,6 +1050,7 @@
                         const val = id => (document.getElementById(id)?.value || '').trim();
                         if (val('runFrameSkip')) fd.append('frame_skip', val('runFrameSkip'));
                         if (val('runResizeFactor')) fd.append('resize_factor', val('runResizeFactor'));
+                        if (val('runTimeout')) fd.append('timeout_sec', val('runTimeout'));
                         if (val('runDetector')) fd.append('detector_model', val('runDetector'));
                         if (val('runOcr')) fd.append('ocr_model', val('runOcr'));
                         if (val('runVehicle')) fd.append('vehicle_model', val('runVehicle'));
@@ -587,7 +1096,30 @@
                         this.stopTestLogs();
                     }
                 },
-                async togglePlate(plateId, enabled) {                    this.showLoader(enabled ? 'Enabling plate...' : 'Disabling plate...');
+                async cancelTestVideo() {
+                    try {
+                        const resp = await fetch('/test-video/cancel', { method: 'POST' });
+                        if (resp.ok) {
+                            const data = await resp.json();
+                            this.notify(data.cancelled?.length
+                                ? 'Stopping — partial results are kept'
+                                : (data.message || 'Nothing to stop'));
+                        }
+                    } catch (e) { this.notify('Network error', 'error'); }
+                },
+                async togglePlate(plateId, enabled, plate = {}) {
+                    if (enabled && plate.isGuest) {
+                        // a guest plate needs a window when (re)enabled — ask
+                        // for the duration instead of silently re-using a
+                        // stale (likely expired) one
+                        this.enableGuest = {
+                            open: true, plateId,
+                            number: plate.number || '',
+                            hours: window.PLATEBOOK?.guestExpiryHours || 24,
+                        };
+                        return;
+                    }
+                    this.showLoader(enabled ? 'Enabling plate...' : 'Disabling plate...');
                     try {
                         const body = new URLSearchParams({ enabled: enabled ? '1' : '0' });
                         const resp = await fetch('/plates/' + plateId, { method: 'PUT', body });
@@ -597,6 +1129,26 @@
                         htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                     } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
                 },
+                async confirmEnableGuest() {
+                    const g = this.enableGuest;
+                    this.enableGuest.open = false;
+                    this.showLoader('Enabling guest plate...');
+                    try {
+                        const hours = g.hours || window.PLATEBOOK?.guestExpiryHours || 24;
+                        const body = new URLSearchParams({ enabled: '1', expiry_hours: String(hours) });
+                        const resp = await fetch('/plates/' + g.plateId, { method: 'PUT', body });
+                        this.hideLoader();
+                        if (resp.ok) this.notify('Guest plate enabled — valid for ' + hours + 'h');
+                        else this.notify('Failed to update plate status', 'error');
+                        htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                    } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
+                },
+                cancelEnableGuest() {
+                    this.enableGuest.open = false;
+                    // the toggle already flipped visually — reload the grid to
+                    // show the plate's real state
+                    htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                },
             });
         });
 
@@ -605,19 +1157,26 @@
                 lines: [],
                 paused: false,
                 level: '',
+                lineCount: 300,
+                hideAccess: true,
                 timer: null,
                 async fetchLogs() {
                     if (this.paused) return;
+                    // decide whether to stick to the bottom BEFORE the content
+                    // is replaced: once new lines append, "near bottom" drifts
+                    const el = this.$refs.logbox;
+                    const stick = !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 80);
                     try {
-                        const params = new URLSearchParams({ lines: '300' });
+                        const params = new URLSearchParams({ lines: String(this.lineCount) });
                         if (this.level) params.append('level', this.level);
+                        if (this.hideAccess) params.append('hide_access', 'true');
                         const resp = await fetch('/logs?' + params.toString());
                         if (resp.ok) {
                             const data = await resp.json();
                             this.lines = data.lines || [];
                             this.$nextTick(() => {
-                                const el = this.$refs.logbox;
-                                if (el) el.scrollTop = el.scrollHeight;
+                                const box = this.$refs.logbox;
+                                if (box && stick) box.scrollTop = box.scrollHeight;
                             });
                         }
                     } catch (e) { /* keep last logs on transient errors */ }
@@ -627,6 +1186,7 @@
                     if (!this.paused) this.fetchLogs();
                 },
                 start() {
+                    if (this.timer) return;  // never run two pollers
                     this.fetchLogs();
                     this.timer = setInterval(() => this.fetchLogs(), 2000);
                 },
@@ -648,6 +1208,25 @@
             if (typeof value === 'string' && key.endsWith('_at')) return value.split('.')[0];
             return value ?? 'N/A';
         }
+
+        window.parseTrigger = function (s) {
+            const out = { by: '—', hits: null, vehicle: null, confidence: null, crop: null, after: null };
+            if (!s) return out;
+            if (/(\d+) consecutive/.test(s)) { out.by = 'Vehicle detector'; out.hits = +RegExp.$1; }
+            else if (/saw nothing/i.test(s)) out.by = 'Motion only';
+            else if (/plate/i.test(s)) out.by = 'Plate read';
+            const lm = s.match(/(?:^|, )([a-z]+) ([0-9.]+)(?:,|$)/i);
+            if (lm && lm[1].length <= 12) {
+                out.vehicle = lm[1];
+                out.confidence = Math.round(parseFloat(lm[2]) * 100) + '%';
+            }
+            const cm = s.match(/crop ([0-9]+x[0-9]+)/i);
+            if (cm) out.crop = cm[1];
+            const am = s.match(/([0-9.]+)s after/i);
+            if (am) out.after = am[1] + 's';
+            return out;
+        };
+        window.edShortTime = function (v) { return (v || '—').slice(0, 19); };
 
         let eventFilter = { mode: 'all', plate: '' };
 
@@ -695,7 +1274,7 @@
             });
             const visible = all.filter(g => g.style.display !== 'none').length;
             const countEl = document.getElementById('eventCount');
-            if (countEl) countEl.textContent = visible + ' of ' + all.length + ' events';
+            if (countEl) countEl.textContent = '(' + visible + ')';
             const pag = document.getElementById('pagination');
             if (pag) pag.innerHTML = '';
         }
@@ -713,13 +1292,22 @@
         });
     </script>
 </head>
-<body x-data :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''" x-init="$store.ui.startStatusPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents()">
+<body x-data x-init="$store.ui.startStatusPolling(); $store.ui.startStatsPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
+    <script>
+        // apply the stored sidebar state BEFORE first paint — no collapse/expand jump on reload
+        if (localStorage.getItem('platebook.sidebarCollapsed') === '1') document.body.classList.add('sidebar-collapsed');
+    </script>
     <header class="topbar">
         <div class="brand">
             <img class="brand-logo" src="/static/icon.png" alt="PlateBook">
             <span>PlateBook</span>
         </div>
         <div class="topbar-actions">
+            <template x-if="$store.ui.tab === 'settings'">
+                <button class="btn btn-success btn-sm" :disabled="$store.ui.savingConfig"
+                        @click="$dispatch('settings-save-restart')"
+                        x-text="$store.ui.savingConfig ? 'Saving...' : 'Save'"></button>
+            </template>
             <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
             <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events'" @click="$store.ui.refreshEvents()">Refresh</button>
         </div>
@@ -761,84 +1349,135 @@
                     <span id="detectionStatusBadge" class="badge"
                           :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
                           x-text="$store.ui.detectionStatusLabel"></span>
-                    <button class="btn btn-ghost btn-sm" x-show="$store.ui.selectedType === 'event' && $store.ui.selected"
-                            style="margin-left:auto;"
-                            @click="$store.ui.deleteEvent()">Delete Event</button>
+                    <div class="sys-stats" x-cloak x-show="$store.ui.sys.ram !== null || $store.ui.sys.cpu_pct !== null"
+                         :title="($store.ui.sys.scope === 'container' ? 'Container usage' : 'Host usage') + ' (updates every 5s)'">
+                        <span class="sys-stat">CPU <b x-text="$store.ui.sys.cpu_pct == null ? '—' : $store.ui.sys.cpu_pct + '%'"></b></span>
+                        <span class="sys-stat">RAM <b x-text="$store.ui.sys.ram ? $store.ui.sys.ram.pct + '%' : '—'"></b></span>
+                        <span class="sys-stat faint" x-show="$store.ui.sys.ram"
+                              x-text="($store.ui.sys.ram.used_mb / 1024).toFixed(1) + ($store.ui.sys.ram.total_mb ? '/' + ($store.ui.sys.ram.total_mb / 1024).toFixed(1) + ' GB' : ' GB')"></span>
+                    </div>
                 </div>
                 <div id="eventsCard">
 {% include "_events_card.html" %}
                 </div>
 
-                <template x-if="$store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.metrics">
-                        <div x-data="{ get m() { return ($store.ui.selected?.metrics || {}).timings || {} }, get mods() { return ($store.ui.selected?.metrics || {}).models || {} }, get cfg() { return ($store.ui.selected?.metrics || {}).settings || {} } }" class="bench-card">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                                <h2 class="card-title" style="font-size:14px;">Event Details</h2>
-                                <span class="badge"
-                                      :class="m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')"
-                                      x-text="m.headroom ? m.headroom + 'x realtime' : '—'"></span>
-                            </div>
-                            <div class="bench-stats">
-                                <div><span class="muted">Source</span><b x-text="(m.source_resolution || '—') + ' @ ' + (m.source_fps || '—') + 'fps'"></b></div>
-                                <div><span class="muted">Frames</span><b x-text="m.frames_total + ' total · ' + m.frames_processed + ' predicted (every ' + m.processed_every + ')'"></b></div>
-                                <div><span class="muted">Video time</span><b x-text="(m.duration_s || '—') + 's'"></b></div>
-                                <div><span class="muted">Processing time</span><b x-text="m.total_s + 's'"></b></div>
-                                <div><span class="muted">Processing at</span><b class="mono" x-text="m.processing_resolution"></b></div>
-                                <div><span class="muted">Budget / measured</span><b x-text="(m.realtime_budget_ms || '—') + 'ms / ' + m.per_frame_ms + 'ms'"></b></div>
-                            </div>
-                            <div class="section">
-                                <h3 class="section-title">Models</h3>
-                                <div class="bench-stats">
-                                    <div><span class="muted">Plate detector</span><b class="mono" x-text="mods.plate_detector_model || '—'"></b></div>
-                                    <div><span class="muted">OCR model</span><b class="mono" x-text="mods.ocr_model || '—'"></b></div>
-                                    <div x-show="(cfg.detection_mode || '') !== 'frigate'"><span class="muted">Vehicle model</span><b class="mono" x-text="mods.vehicle_model || '—'"></b></div>
+                        <div x-data="{
+                              get m() { return ($store.ui.selected?.metrics || {}).timings || {} },
+                              get mods() { return ($store.ui.selected?.metrics || {}).models || {} },
+                              get cfg() { return ($store.ui.selected?.metrics || {}).settings || {} },
+                              get ev() { return $store.ui.selected || {} },
+                              get trig() { return window.parseTrigger(this.ev.trigger || '') },
+                              get plates() { return $store.ui.eventPlates || [] },
+                              get pending() {
+                                  // nothing selected yet, plates fetching, or the
+                                  // event still processing — background list polls
+                                  // do NOT flash the panel, values update in place
+                                  return !this.$store.ui.selected
+                                      || this.$store.ui.platesLoading === true
+                                      || !this.$store.ui.evFinished(this.$store.ui.selected);
+                              },
+                              get headroomVal() {
+                                  return this.m.headroom != null ? this.m.headroom + 'x realtime' : null;
+                              },
+                              get duration() {
+                                  const s = this.ev;
+                                  if (!s.created_at || !s.finished_at) return null;
+                                  const ms = new Date(String(s.finished_at).slice(0, 19).replace(' ', 'T'))
+                                           - new Date(String(s.created_at).slice(0, 19).replace(' ', 'T'));
+                                  return ms > 0 ? Math.round(ms / 1000) + 's' : null;
+                              },
+                              skval(v) { return (v === null || v === undefined || v === '') ? (this.pending ? '' : '—') : v; },
+                              skcls(v) { return (v === null || v === undefined || v === '') && this.pending ? 'ed-skel' : ''; },
+                              }" class="bench-card">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                                <h2 class="card-title" style="font-size:14px; margin:0;">Event Details</h2>
+                                <div style="display:flex; gap:6px; align-items:center;">
+                                    <span class="badge" :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
+                                          x-text="skval(headroomVal)"></span>
+                                    <span class="badge badge-green" :class="skcls(duration)" x-text="skval(duration)"></span>
                                 </div>
                             </div>
-                            <div class="section">
-                                <h3 class="section-title">Settings Snapshot</h3>
-                                <div class="bench-stats">
-                                    <div><span class="muted">Frame skip</span><b x-text="cfg.frame_skip ?? '—'"></b></div>
-                                    <div><span class="muted">Resize factor</span><b x-text="cfg.resize_factor ?? '—'"></b></div>
-                                    <div><span class="muted">Fuzzy match</span><b x-text="cfg.fuzzy_match ?? '—'"></b></div>
-                                    <div><span class="muted">Timeout</span><b x-text="cfg.detection_timeout_in_sec ?? '—'"></b></div>
-                                    <div><span class="muted">Mode</span><b x-text="cfg.detection_mode ?? '—'"></b></div>
-                                    <div><span class="muted">Overlays</span><b x-text="cfg.overlay_replays ?? '—'"></b></div>
-                                    <div><span class="muted">Max cameras</span><b x-text="cfg.continuous_max_cameras ?? '—'"></b></div>
-                                    <div><span class="muted">Sweep interval</span><b x-text="cfg.continuous_sweep_interval_sec ?? '—'"></b></div>
+
+                            <div class="ed-scroll">
+                                <div class="detail-plates">
+                                    <h2 class="ed-sec-title">Detected Plates</h2>
+                                    <div class="event-list plate-list-scroll">
+                                        <template x-if="pending && !$store.ui.eventPlates.length">
+                                            <div>
+                                                <div class="skel-row" style="animation-delay: 0s"></div>
+                                                <div class="skel-row" style="animation-delay: .15s"></div>
+                                                <div class="skel-row" style="animation-delay: .3s"></div>
+                                            </div>
+                                        </template>
+                                        <template x-for="pl in $store.ui.eventPlates" :key="pl.plate_event_id">
+                                            <div class="event-item plate-row" :class="$store.ui.selectedPlateId === pl.plate_event_id ? 'plate-selected' : ''"
+                                                 @click="$store.ui.selectedPlateId = pl.plate_event_id">
+                                                <b x-text="pl.detected_plate || '—'"></b>
+                                                <span class="badge" :class="$store.ui.confidenceBelowFuzzy(pl.confidence) ? 'badge-amber' : 'badge-green'" x-text="pl.confidence || ''"></span>
+                                                <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
+                                            </div>
+                                        </template>
+                                        <p x-show="!pending && !$store.ui.eventPlates.length" class="muted">No plates found in this event</p>
+                                    </div>
                                 </div>
-                            </div>
-                            <div class="section">
-                                <h3 class="section-title">Event Details</h3>
-                                <div class="bench-stats">
-                                    <template x-for="[key, value] in $store.ui.eventFieldEntries()" :key="key">
-                                        <div><span class="muted" x-text="key"></span><b x-text="formatDetailValue(key, value)"></b></div>
-                                    </template>
+                                <div class="ed-section">
+                                    <h2 class="ed-sec-title">Detection</h2>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Vehicle</span><b class="mono" :class="skcls(trig.vehicle ? trig.vehicle + ' · ' + trig.confidence : null)" x-text="skval(trig.vehicle ? trig.vehicle + ' · ' + trig.confidence : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Started</span><b :class="skcls(ev.created_at)" x-text="skval(ev.created_at ? window.edShortTime(ev.created_at) : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Ended</span><b :class="skcls(ev.finished_at)" x-text="skval(ev.finished_at ? window.edShortTime(ev.finished_at) : null)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Camera</span><b :class="skcls(ev.camera_name)" x-text="skval(ev.camera_name)"></b></div>
+                                            <div class="ed-row"><span class="muted">Source</span><b class="mono" :class="skcls(m.source_resolution)" x-text="skval(m.source_resolution != null ? (m.source_resolution || '—') + ' @ ' + (m.source_fps || '—') + 'fps' : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Direction</span><b :class="skcls(((plates || []).find(p => p.direction) || {}).direction)" x-text="skval(((plates || []).find(p => p.direction) || {}).direction)"></b></div>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="bench-stats" x-show="$store.ui.eventPlates?.some(p => p.direction)">
-                                    <div>
-                                        <span class="muted">Direction</span>
-                                        <b x-text="(($store.ui.eventPlates || []).find(p => p.direction) || {}).direction || '—'"></b>
+                                <div class="ed-section">
+                                    <h2 class="ed-sec-title">Event</h2>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Event ID</span><b class="mono" :class="skcls(ev.event_id)" x-text="skval(ev.event_id)"></b></div>
+                                            <div class="ed-row"><span class="muted">Type</span><b :class="skcls(ev.event_type)" x-text="skval(ev.event_type)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Processing at</span><b class="mono" :class="skcls(m.processing_resolution)" x-text="skval(m.processing_resolution)"></b></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="ed-section" x-show="cfg && Object.keys(cfg).length || mods.plate_detector_model || mods.ocr_model || mods.vehicle_model || pending">
+                                    <h2 class="ed-sec-title">Settings</h2>
+                                    <div class="ed-group">Models</div>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Plate detector</span><b class="mono" :class="skcls(mods.plate_detector_model)" x-text="skval(mods.plate_detector_model)"></b></div>
+                                            <div class="ed-row"><span class="muted">OCR</span><b class="mono" :class="skcls(mods.ocr_model)" x-text="skval(mods.ocr_model)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row" x-show="mods.vehicle_model || pending"><span class="muted">Vehicle detector</span><b class="mono" :class="skcls(mods.vehicle_model)" x-text="skval(mods.vehicle_model)"></b></div>
+                                        </div>
+                                    </div>
+                                    <div class="ed-group">Detection</div>
+                                    <div class="ed-cols">
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Event window</span><b :class="skcls(cfg.continuous_event_window_sec)" x-text="skval(cfg.continuous_event_window_sec ? cfg.continuous_event_window_sec + 's' : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Frame skip</span><b :class="skcls(cfg.frame_skip)" x-text="skval(cfg.frame_skip)"></b></div>
+                                            <div class="ed-row"><span class="muted">Fuzzy match</span><b :class="skcls(cfg.fuzzy_match)" x-text="skval(cfg.fuzzy_match)"></b></div>
+                                        </div>
+                                        <div class="ed-col">
+                                            <div class="ed-row"><span class="muted">Resize factor</span><b :class="skcls(cfg.resize_factor)" x-text="skval(cfg.resize_factor)"></b></div>
+                                            <div class="ed-row"><span class="muted">Timeout</span><b :class="skcls(cfg.detection_timeout_in_sec)" x-text="skval(cfg.detection_timeout_in_sec != null ? cfg.detection_timeout_in_sec + 's' : null)"></b></div>
+                                            <div class="ed-row"><span class="muted">Mode</span><b :class="skcls(cfg.detection_mode)" x-text="skval(cfg.detection_mode)"></b></div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
-                            <div class="section detail-plates">
-                                <h2 class="card-title" style="font-size:13px; margin-bottom:8px;">Detected Plates</h2>
-                                <div class="event-list plate-list-scroll">
-                                    <template x-for="pl in $store.ui.eventPlates" :key="pl.plate_event_id">
-                                        <div class="event-item plate-row" :class="$store.ui.selectedPlateId === pl.plate_event_id ? 'plate-selected' : ''"
-                                             @click="$store.ui.selectedPlateId = pl.plate_event_id">
-                                            <b x-text="pl.detected_plate || '—'"></b>
-                                            <span class="badge" :class="$store.ui.confidenceBelowFuzzy(pl.confidence) ? 'badge-amber' : 'badge-green'" x-text="pl.confidence || ''"></span>
-                                            <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
-                                        </div>
-                                    </template>
-                                    <p x-show="!$store.ui.eventPlates.length" class="muted">No plates found in this event</p>
-                                </div>
-                            </div>
                         </div>
-                </template>
 
                 <div class="card panel events-replay">
-                    <div class="media-tabs">
+                    <div class="media-tabs" :style="$store.ui.mediaBusy ? 'visibility: hidden' : ''">
                         <a x-show="$store.ui.selected" x-cloak target="_blank" class="btn btn-ghost btn-sm"
                            :href="$store.ui.selectedType === 'plate' ? $store.ui.snapshotUrl : $store.ui.videoUrl"
                            x-text="$store.ui.selectedType === 'plate' ? 'Snapshot ↗' : 'Video ↗'"></a>
@@ -851,46 +1490,76 @@
                     </div>
                     <div class="media-box media-16x9" x-ref="mediaBox">
                         <template x-if="$store.ui.media === 'snapshot' && $store.ui.snapshotUrl">
-                            <img :src="$store.ui.snapshotUrl" alt="Snapshot">
+                            <img :src="$store.ui.snapshotUrl" alt="Snapshot" x-show="!$store.ui.mediaError"
+                                 @load="$store.ui.mediaLoading = false; $store.ui.mediaError = false"
+                                 @error="$store.ui.mediaLoading = false; $store.ui.mediaError = true">
                         </template>
-                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl">
-                            <video :src="$store.ui.videoUrl" controls></video>
+                        <template x-if="$store.ui.media === 'video' && $store.ui.videoUrl && $store.ui.evFinished($store.ui.selected)">
+                            <video :src="$store.ui.videoUrl" controls x-show="!$store.ui.mediaError"
+                                   @loadstart="$store.ui.mediaLoading = true; $store.ui.mediaError = false"
+                                   @canplay="$store.ui.mediaLoading = false"
+                                   @error="$store.ui.mediaLoading = false; $store.ui.mediaError = true"></video>
                         </template>
                         <template x-if="!$store.ui.selected">
                             <p class="media-placeholder">👆 Select an event or plate to see details</p>
                         </template>
+                        <template x-if="$store.ui.selected && ($store.ui.mediaLoading || $store.ui.mediaError || ($store.ui.media === 'video' && (!$store.ui.videoUrl || !$store.ui.evFinished($store.ui.selected))))">
+                            <div class="media-skel">
+                                <div class="ed-skel" style="width: 120px;"></div>
+                                <span class="muted" x-text="$store.ui.mediaError || ($store.ui.media === 'video' && !$store.ui.videoUrl) ? 'Not available' : (!$store.ui.evFinished($store.ui.selected) ? 'Recording…' : 'Loading…')"></span>
+                            </div>
+                        </template>
                     </div>
-                    <template x-if="$store.ui.selectedType === 'event' && $store.ui.selectedPlateId">
-                        <div>
-                            <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate + ' - Snapshot'"></h2></div>
-                            <div class="media-box media-16x9 plate-snapshot-box">
-                                <img :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate">
-                            </div>
+                    <div x-show="$store.ui.selected && $store.ui.selectedType === 'event'"
+                         x-effect="
+                            const pid = $store.ui.selectedPlateId;
+                            // loader only when the plate actually changes — re-selecting
+                            // the same event must not start a loader the img will never
+                            // finish (same src = no load event = stuck loader)
+                            if ($store.ui.platesLoading && pid !== $store.ui._snapPlate) { $store.ui.snapLoading = true; $store.ui.snapError = false; }
+                            if (!$store.ui.platesLoading) { $store.ui.snapLoading = false; if (pid !== $store.ui._snapPlate) $store.ui.snapError = false; }
+                            $store.ui._snapPlate = pid;">
+                        <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId) || {}).detected_plate ? (($store.ui.eventPlates || []).find(p => p.plate_event_id === $store.ui.selectedPlateId)).detected_plate + ' - Snapshot' : 'Snapshot'"></h2></div>
+                        <div class="media-box media-16x9 plate-snapshot-box">
+                            <img x-show="$store.ui.selectedPlateId && !$store.ui.snapError && !$store.ui.snapLoading" :src="'/plate-events/snapshot/' + $store.ui.selectedPlateId" alt="Selected plate"
+                                 @load="$store.ui.snapLoading = false; $store.ui.snapError = false"
+                                 @error="$store.ui.snapLoading = false; $store.ui.snapError = true">
+                            <template x-if="$store.ui.snapLoading || $store.ui.snapError || !$store.ui.selectedPlateId">
+                                <div class="media-skel">
+                                    <div class="ed-skel" style="width: 120px;" x-show="$store.ui.snapLoading"></div>
+                                    <span class="muted" x-text="$store.ui.snapError || !$store.ui.selectedPlateId ? 'Snapshot unavailable' : 'Loading…'"></span>
+                                </div>
+                            </template>
                         </div>
-                    </template>
-                    <template x-if="$store.ui.selectedType === 'event' && $store.ui.selectedPlateId">
-                        <div class="vehicle-details-wrap">
-                            <div class="panel-header">
-                                <h2 class="card-title">Vehicle Details</h2>
-                                <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
-                            </div>
-                            <div class="vehicle-details">
-                                <template x-if="$store.ui.selectedPlate?.identified === 1">
-                                    <div class="detail-grid">
-                                        <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Model</span><b x-text="$store.ui.selectedPlate.vehicle_model || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Owner</span><b x-text="$store.ui.selectedPlate.vehicle_owner || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Confidence</span><b x-text="$store.ui.selectedPlate.confidence || '—'"></b></div>
-                                        <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
-                                    </div>
-                                </template>
-                                <template x-if="$store.ui.selectedPlate?.identified !== 1">
-                                    <div class="empty">No registered vehicle match for this plate.</div>
-                                </template>
-                            </div>
+                    </div>
+                    <div class="vehicle-details-wrap" x-show="$store.ui.selected && $store.ui.selectedType === 'event'">
+                        <div class="panel-header">
+                            <h2 class="card-title">Vehicle Details</h2>
+                            <span class="muted" x-text="$store.ui.selectedPlate?.detected_plate || '—'"></span>
                         </div>
-                    </template>
+                        <div class="vehicle-details">
+                            <template x-if="$store.ui.selectedPlate?.identified === 1 && !$store.ui.platesLoading">
+                                <div class="detail-grid">
+                                    <div class="detail-field"><span class="muted">Registered plate</span><b x-text="$store.ui.selectedPlate.number || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Brand</span><b x-text="$store.ui.selectedPlate.vehicle_brand || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Model</span><b x-text="$store.ui.selectedPlate.vehicle_model || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Owner</span><b x-text="$store.ui.selectedPlate.vehicle_owner || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Confidence</span><b x-text="$store.ui.selectedPlate.confidence || '—'"></b></div>
+                                    <div class="detail-field"><span class="muted">Detected at</span><b x-text="($store.ui.selectedPlate.detected_at || '').split('.')[0] || '—'"></b></div>
+                                </div>
+                            </template>
+                            <template x-if="$store.ui.selected && !$store.ui.platesLoading && (!$store.ui.selectedPlate || $store.ui.selectedPlate?.identified !== 1)">
+                                <div class="empty">No registered vehicle match for this plate.</div>
+                            </template>
+                            <template x-if="$store.ui.selected && $store.ui.platesLoading">
+                                <div class="detail-grid">
+                                    <div class="skel-row" style="animation-delay: 0s"></div>
+                                    <div class="skel-row" style="animation-delay: .15s"></div>
+                                    <div class="skel-row" style="animation-delay: .3s"></div>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -901,7 +1570,7 @@
             <div class="card panel">
                 <div class="card-header">
                     <h2 class="card-title">Registered Plates</h2>
-                    <button class="btn btn-primary btn-sm" @click="$store.ui.openModal('add')">Register New Plate</button>
+                    <button class="btn btn-add" @click="$store.ui.openModal('add')">Add new plates</button>
                 </div>
                 <div class="card-body">
                     <div id="platesGrid" hx-get="/partials/plates" hx-trigger="load" hx-swap="innerHTML"></div>
@@ -918,6 +1587,15 @@
         <!-- TEST VIDEO VIEW -->
         <div x-show="$store.ui.tab === 'test'" x-cloak class="view-test">
             <div class="card debug-outer events-outer workspace debug-workspace">
+                <div class="debug-workspace-loader" x-show="$store.ui.processing" x-cloak>
+                    <div class="loader-spinner"></div>
+                    <div class="loader-text" x-text="$store.ui.progressText || 'Processing — the run stops automatically when the clip ends'"></div>
+                    <div class="loader-bar" x-show="$store.ui.progressPct !== null">
+                        <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
+                    </div>
+                    <button class="btn btn-danger btn-sm" style="margin-top:10px;"
+                            @click="$store.ui.cancelTestVideo()">Stop</button>
+                </div>
                 <div class="workspace-top debug-top">
                     <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>
                     <h2 class="card-title">Debugging</h2>
@@ -990,9 +1668,7 @@
                                                 <div><span class="muted">Fuzzy match</span><b x-text="$store.ui.testResult.settings?.fuzzy_match ?? '—'"></b></div>
                                                 <div><span class="muted">Timeout</span><b x-text="$store.ui.testResult.settings?.detection_timeout_in_sec ?? '—'"></b></div>
                                                 <div><span class="muted">Mode</span><b x-text="$store.ui.testResult.settings?.detection_mode ?? '—'"></b></div>
-                                                <div><span class="muted">Overlays</span><b x-text="$store.ui.testResult.settings?.overlay_replays ?? '—'"></b></div>
-                                                <div><span class="muted">Max cameras</span><b x-text="$store.ui.testResult.settings?.continuous_max_cameras ?? '—'"></b></div>
-                                                <div><span class="muted">Sweep interval</span><b x-text="$store.ui.testResult.settings?.continuous_sweep_interval_sec ?? '—'"></b></div>
+                                                <div><span class="muted">Event window</span><b x-text="$store.ui.testResult.settings?.continuous_event_window_sec ?? '—'"></b></div>
                                             </div>
                                         </div>
                                         <div class="bench-stats" style="margin-top:12px;">
@@ -1053,7 +1729,7 @@
             <div class="debug-run-toolbar panel">
                 <div class="card-header"><h2 class="card-title">Run Debug</h2></div>
                 <div class="card-body">
-                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:nowrap;">
+                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                         <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input" style="flex:0 0 300px; min-width:200px; padding:6px 8px;">
                         <label style="display:flex; align-items:center; gap:6px; font-size:13px;">Mode
                             <select id="debugMode" x-model="$store.ui.testUploadMode" class="input" style="width:auto; padding:8px 10px;">
@@ -1082,7 +1758,7 @@
                                 <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template>
                             </select>
                         </label>
-                        <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing" x-text="$store.ui.processing ? 'Running...' : 'Run'"></button>
+                        <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
                     </div>
                     <div class="help" style="margin-top:8px;">Settings above apply to the next run. Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
                     <template x-if="$store.ui.processing">
@@ -1093,11 +1769,23 @@
         </div>
 
         <!-- LOGS VIEW -->
-        <div x-show="$store.ui.tab === 'logs'" x-cloak x-data="logViewer()" x-init="start(); return () => stop()">
+        <div x-show="$store.ui.tab === 'logs'" x-cloak x-data="logViewer()" x-init="start(); return () => stop()"
+             @logs-view-open.window="start()"
+             @visibilitychange.window="!document.hidden && fetchLogs()">
             <div class="workspace"><div class="card panel">
                 <div class="card-header">
                     <h2 class="card-title">Live Logs</h2>
                     <div style="display:flex; gap:8px; align-items:center;">
+                        <select x-model.number="lineCount" @change="fetchLogs()" class="input" style="width:auto; padding:6px 10px;" title="How many recent lines to show">
+                            <option :value="300">Last 300 lines</option>
+                            <option :value="1000">Last 1000 lines</option>
+                            <option :value="2000">Last 2000 lines</option>
+                        </select>
+                        <label class="toggle" @click="$nextTick(() => fetchLogs())">
+                            <input type="checkbox" x-model="hideAccess">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span class="toggle-state" title="Hide HTTP access log lines (page/image requests)">Hide access logs</span>
                         <select x-model="level" @change="fetchLogs()" class="input" style="width:auto; padding:6px 10px;">
                             <option value="">All Levels</option>
                             <option value="DEBUG">DEBUG</option>
@@ -1132,7 +1820,7 @@
                 <div style="margin-bottom:16px;">
                     <label class="label">Plate Number *</label>
                     <input type="text" x-model="$store.ui.modalData.number" required class="input mono"
-                           :readonly="$store.ui.modalMode === 'add' && $store.ui.modalData.number !== ''"
+                           id="plateNumberInput"
                            style="letter-spacing:.12em; font-weight:700;">
                 </div>
                 <div style="margin-bottom:16px;">
@@ -1147,10 +1835,70 @@
                     <label class="label">Vehicle Model</label>
                     <input type="text" x-model="$store.ui.modalData.vehicle_model" class="input">
                 </div>
+                <div style="margin-bottom:16px;">
+                    <div class="toggle-row">
+                        <label class="toggle">
+                            <input type="checkbox" x-model="$store.ui.modalData.is_guest">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span class="toggle-state">Guest plate (temporary)</span>
+                    </div>
+                </div>
+                <div style="margin-bottom:16px;" x-show="$store.ui.modalData.is_guest">
+                    <label class="label">Expires after (hours)</label>
+                    <input type="number" min="1" step="1" x-model.number="$store.ui.modalData.expiry_hours" class="input"
+                           :placeholder="window.PLATEBOOK?.guestExpiryHours || 24">
+                </div>
                 <div class="modal-actions">
                     <button type="button" class="btn" @click="$store.ui.closeModal()">Cancel</button>
                     <button type="submit" class="btn btn-success"
                             x-text="$store.ui.modalMode === 'edit' ? 'Update' : 'Register'"></button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- GUEST ENABLE MODAL -->
+    <div x-show="$store.ui.enableGuest.open" x-cloak @keydown.escape.window="$store.ui.cancelEnableGuest()" @click.self="$store.ui.cancelEnableGuest()" class="modal-overlay">
+        <div class="modal">
+            <h3 class="modal-title">Enable guest plate</h3>
+            <form @submit.prevent="$store.ui.confirmEnableGuest()">
+                <div style="margin-bottom:16px;">
+                    <span class="plate-chip" style="font-size:15px;" x-text="$store.ui.enableGuest.number"></span>
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">Expires after (hours)</label>
+                    <input type="number" min="1" step="1" x-model.number="$store.ui.enableGuest.hours" class="input">
+                </div>
+                <p class="muted" style="margin-bottom:16px;">The countdown restarts from now. Re-enabling without a fresh duration would re-apply the old (already expired) window.</p>
+                <div class="modal-actions">
+                    <button type="button" class="btn" @click="$store.ui.cancelEnableGuest()">Cancel</button>
+                    <button type="submit" class="btn btn-success">Enable</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ADD CAMERA MODAL -->
+    <div x-show="$store.ui.addCameraModal.open" x-cloak
+         @keydown.escape.window="$store.ui.closeAddCamera()"
+         @click.self="$store.ui.closeAddCamera()" class="modal-overlay">
+        <div class="modal">
+            <h3 class="modal-title">Add camera</h3>
+            <form @submit.prevent="$dispatch('settings-add-camera')">
+                <div style="margin-bottom:16px;">
+                    <label class="label">Camera name *</label>
+                    <input type="text" x-model="$store.ui.addCameraModal.name" required class="input"
+                           placeholder="e.g. outside_gate">
+                </div>
+                <div style="margin-bottom:16px;">
+                    <label class="label">RTSP URL *</label>
+                    <input type="text" x-model="$store.ui.addCameraModal.rtsp_url" required class="input mono"
+                           placeholder="rtsp://192.168.1.2:8554/my_camera">
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn" @click="$store.ui.closeAddCamera()">Cancel</button>
+                    <button type="submit" class="btn btn-success">Add camera</button>
                 </div>
             </form>
         </div>
