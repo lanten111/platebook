@@ -627,82 +627,13 @@ def test_priming_misses_do_not_end_the_episode():
     assert mock_update.called
 
 
-def test_car_position_feeds_zone_sequence_and_resolves_direction(caplog):
-    """Direction must resolve as soon as the CAR is seen — the episode's
-    vehicle-detection ticks feed the zone sequence with the car's own
-    anchor, plate reads or not."""
-    from types import SimpleNamespace as NS
-    import logging
-
-    from modules.detection.pipeline import polygon_zone_sequence
-    polygon_zone_sequence.clear()
-
-    config = Mock()
-    config.clips_path = tempfile.mkdtemp()
-    config.snapshots_path = tempfile.mkdtemp()
-    config.frame_skip = 5
-    config.detection_timeout_in_sec = 100
-    config.detection_resize_factor = 1.0
-    config.fuzzy_match = 0.9
-    config.executor = Mock()
-    config.alpr = Mock()
-    config.alpr.predict.return_value = []
-    camera = NS(
-        name="c1", rtsp_url=None, video_file_name="clip.mp4",
-        polygons=[{"name": "Zone 1",
-                   "points": [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]]}],
-        zones=["Zone 1"],
-        # zones run from the house outwards: the car sits in the street-side
-        # marker (last_zone) -> seen only there = entering
-        first_zone="Gate", last_zone="Zone 1",
-    )
-    ev = Mock()
-    ev.vehicle_in_detection_zone = 1
-
-    class WideOpenController:
-        def __init__(self):
-            self.frames_seen = 0
-
-        def observe(self, frame):
-            self.frames_seen += 1
-
-        def should_continue(self):
-            return self.frames_seen < 300
-
-    capture = FakeCapture(300, 20)  # car_interval = 10 -> ticks at frames 10, 20, ...
-    gate = Mock()
-    # car box in full-frame pixels; anchor lands at normalized (0.5, 0.5)
-    gate.detect.return_value = [NS(label="car", confidence=0.9,
-                                   bounding_box=NS(x1=1, y1=1, x2=3, y2=2))]
-
-    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
-         patch("modules.detection.pipeline.get_event", return_value=ev), \
-         patch("modules.detection.pipeline._load_plate_event_groups"), \
-         patch("modules.detection.pipeline.get_plates", return_value=[]), \
-         patch("modules.detection.pipeline.process_results", return_value=False), \
-         patch("modules.detection.pipeline.update_event"), \
-         patch("modules.detection.pipeline.plate_event_groups", {}), \
-         patch("modules.detection.pipeline.logger") as log_mock:
-        process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
-                       capture=capture, episode_controller=WideOpenController(),
-                       vehicle_gate=gate, finalize_event=False)
-
-    assert polygon_zone_sequence.get("continuous-c1") == ["Zone 1"]
-    info_texts = [str(c.args[0]) for c in log_mock.info.call_args_list]
-    assert any("travel direction resolved to entering from the car position" in t
-               for t in info_texts), info_texts
-    polygon_zone_sequence.clear()
-
-
-def test_box_size_trend_resolves_direction_without_zones():
-    """Direction from the car box area across detection ticks — no zones, no
-    polygons needed. Growing box = entering (approaching this camera),
-    shrinking = exiting, ~constant = no verdict. First verdict wins."""
+def test_box_size_trend_resolves_direction_without_zones_and_logs_it():
+    """Direction from the car box area across detection ticks — no zones,
+    no polygons needed. Growing box = entering, shrinking = exiting."""
     from types import SimpleNamespace as NS
 
-    from modules.detection.pipeline import CAR_BOX_GROWTH_RATIO, polygon_zone_sequence
+    from modules.detection.pipeline import CAR_BOX_GROWTH_RATIO
     assert CAR_BOX_GROWTH_RATIO == 0.15
-    polygon_zone_sequence.clear()
 
     config = Mock()
     config.clips_path = tempfile.mkdtemp()
@@ -716,7 +647,7 @@ def test_box_size_trend_resolves_direction_without_zones():
     config.alpr = Mock()
     config.alpr.predict.return_value = []
     camera = NS(name="c1", rtsp_url=None, video_file_name="clip.mp4",
-                polygons=[], zones=[], first_zone="", last_zone="")
+                polygons=[], zones=[], direction_invert=False)
     ev = Mock()
     ev.vehicle_in_detection_zone = 1
 
@@ -766,7 +697,6 @@ def test_box_size_trend_resolves_direction_without_zones():
 
     steady = run([2, 2, 2])       # ~0% growth: under the 15% floor
     assert not any("direction:" in t for t in steady), steady
-    polygon_zone_sequence.clear()
 
 
 def test_direction_growth_knob_and_invert():
@@ -800,8 +730,7 @@ def test_direction_growth_knob_and_invert():
 
     def run(areas, invert):
         camera = NS(name="c1", rtsp_url=None, video_file_name="clip.mp4",
-                    polygons=[], zones=[], first_zone="", last_zone="",
-                    direction_invert=invert)
+                    polygons=[], zones=[], direction_invert=invert)
         calls = {"n": 0}
 
         def detect(frame):
@@ -853,8 +782,7 @@ def test_direction_updates_continuously_as_car_approaches_then_recedes():
     config.alpr = Mock()
     config.alpr.predict.return_value = []
     camera = NS(name="c1", rtsp_url=None, video_file_name="clip.mp4",
-                polygons=[], zones=[], first_zone="", last_zone="",
-                direction_invert=False)
+                polygons=[], zones=[], direction_invert=False)
     ev = Mock()
     ev.vehicle_in_detection_zone = 1
 

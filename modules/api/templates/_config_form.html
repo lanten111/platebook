@@ -12,7 +12,7 @@
             <div class="card-header"><h2 class="card-title">Connections</h2></div>
             <div class="card-body">
                 <div class="form-grid">
-                    <div title="Frigate server the app subscribes to for detection events." class="span-2" x-show="cfg.detection_mode === 'frigate'">
+                    <div title="Frigate server the app subscribes to for detection events." x-show="cfg.detection_mode === 'frigate'">
                         <div class="host-port-row">
                             <div style="flex:1;">
                                 <label class="label">Host</label>
@@ -24,7 +24,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="toggle-row" style="grid-column: 1 / -1;" x-show="cfg.detection_mode === 'frigate'">
+                    <div class="toggle-row" x-show="cfg.detection_mode === 'frigate'">
                         <label class="toggle">
                             <input type="checkbox" x-model="cfg.frigate_auth_enabled">
                             <span class="toggle-slider"></span>
@@ -45,7 +45,7 @@
                             </div>
                         </div>
                     </template>
-                    <div title="MQTT broker used for Frigate events (and for published results when 'Same MQTT as Frigate' is enabled)." class="span-2">
+                    <div title="MQTT broker used for Frigate events (and for published results when 'Same MQTT as Frigate' is enabled).">
                         <div class="host-port-row">
                             <div style="flex:1;">
                                 <label class="label">Frigate MQTT Host</label>
@@ -57,7 +57,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="toggle-row" style="grid-column: 1 / -1;">
+                    <div class="toggle-row">
                         <label class="toggle">
                             <input type="checkbox" x-model="cfg.mqtt_auth_enabled">
                             <span class="toggle-slider"></span>
@@ -94,7 +94,7 @@
                             <option value="webhook">Webhook</option>
                         </select>
                     </div>
-                    <div class="span-2" title="Comma-separated zone names. Leave empty to notify for every zone.">
+                    <div title="Comma-separated zone names. Leave empty to notify for every zone.">
                         <label class="label">Notify only from zones</label>
                         <input type="text" x-model="cfg.notification_zones" class="input" placeholder="driveway, gate">
                         <div class="help">Leave empty to notify for all zones. Zone names come from camera polygons.</div>
@@ -102,7 +102,7 @@
                 </div>
                 <template x-if="cfg.destination_type === 'webhook'">
                     <div class="form-grid" style="margin-top:12px;">
-                        <div class="span-2" title="URL that receives a JSON POST for each matched enabled plate.">
+                        <div title="URL that receives a JSON POST for each matched enabled plate.">
                             <label class="label">Webhook URL</label>
                             <input type="url" x-model="cfg.webhook_url" class="input mono" placeholder="https://example.com/webhook">
                         </div>
@@ -110,7 +110,7 @@
                 </template>
                 <template x-if="cfg.destination_type === 'mqtt'">
                     <div class="form-grid" style="margin-top:12px;">
-                        <div class="toggle-row" style="grid-column: 1 / -1;">
+                        <div class="toggle-row" >
                             <label class="toggle">
                                 <input type="checkbox" x-model="cfg.mqtt_use_frigate">
                                 <span class="toggle-slider"></span>
@@ -343,7 +343,6 @@
                             <label class="label">Motion Threshold <span class="req-restart" title="Requires restart" x-show="changed('continuous_motion_threshold')">*</span></label>
                             <input type="number" x-model.number="cfg.continuous_motion_threshold" class="input">
                         </div>
-                        <div class="triple-row">
                         <div title="Minimum vehicle-detector confidence to confirm motion was a car. Lower it if cars drive by unconfirmed (e.g. at night).">
                             <label class="label">Vehicle confidence <span class="req-restart" title="Requires restart" x-show="changed('continuous_vehicle_confidence')">*</span></label>
                             <input type="number" step="0.05" min="0.05" max="1" x-model.number="cfg.continuous_vehicle_confidence" class="input">
@@ -355,7 +354,6 @@
                         <div title="After a plate is identified, this camera won't start a new episode for this long — stops a parked car from spamming events. The same car parked in the same spot stays filtered afterwards.">
                             <label class="label">Re-trigger block (sec)</label>
                             <input type="number" min="0" x-model.number="cfg.continuous_retrigger_sec" class="input">
-                        </div>
                         </div>
                         <div title="Car box must grow or shrink by at least this percentage across two vehicle-detection ticks before direction is decided. Works with no zones drawn.">
                             <label class="label">Direction size change (%)</label>
@@ -386,57 +384,45 @@
                                 </label>
                                 <span class="toggle-state" x-text="cam.enabled ? 'Enabled' : 'Disabled'"></span>
                             </div>
+                            <button type="button" class="cam-remove" title="Remove camera" aria-label="Remove camera" @click="removeCamera(i)">
+                                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14zM10 11v6M14 11v6"/>
+                                </svg>
+                            </button>
                         </div>
-                        <div class="form-grid" style="margin-top:14px;">
-                            <div title="Must match the camera name in Frigate.">
-                                <label class="label">Name</label>
-                                <input type="text" x-model="cam.name" class="input">
-                            </div>
-                            <div title="Stream used by this camera in live mode." class="span-2">
-                                <label class="label">RTSP URL</label>
-                                <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
-                            </div>
-                            <div title="Zones defining this camera&#x27;s detection area. Drawn zones filter what continuous mode detects.">
-                                <label class="label">Zones</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.zones" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'zones', cam.zones ? 'edit' : 'add')"
-                                            x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
+                        <div class="cam-fields">
+                            <div class="cam-row cam-row-identity">
+                                <div title="Must match the camera name in Frigate.">
+                                    <label class="label">Name</label>
+                                    <input type="text" x-model="cam.name" class="input">
+                                </div>
+                                <div title="Stream used by this camera in live mode.">
+                                    <label class="label">RTSP URL</label>
+                                    <input type="text" x-model="cam.rtsp_url" class="input mono" placeholder="rtsp://...">
                                 </div>
                             </div>
-                            <div>
-                                <label class="label">First Zone</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.first_zone" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'first_zone', cam.first_zone ? 'edit' : 'add')"
-                                            x-text="cam.first_zone ? 'Edit zone' : 'Add zone'"></button>
+                            <div class="cam-row cam-row-zones">
+                                <div title="Zones defining this camera&#x27;s detection area. Drawn zones filter what continuous mode detects.">
+                                    <label class="label">Zones</label>
+                                    <div class="cam-zones-row">
+                                        <input type="text" x-model="cam.zones" class="input">
+                                        <button type="button" class="btn btn-ghost btn-sm"
+                                                x-show="cfg.detection_mode === 'continuous'"
+                                                @click="openPolygonEditor(i, 'zones', cam.zones ? 'edit' : 'add')"
+                                                x-text="cam.zones ? 'Edit zone' : 'Add zone'"></button>
+                                    </div>
                                 </div>
-                            </div>
-                            <div>
-                                <label class="label">Last Zone</label>
-                                <div style="display:flex; gap:6px;">
-                                    <input type="text" x-model="cam.last_zone" class="input">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;"
-                                            x-show="cfg.detection_mode === 'continuous'"
-                                            @click="openPolygonEditor(i, 'last_zone', cam.last_zone ? 'edit' : 'add')"
-                                            x-text="cam.last_zone ? 'Edit zone' : 'Add zone'"></button>
+                                <div class="cam-invert" title="Street-side camera: approaching cars shrink, so direction flips."
+                                     x-show="cfg.detection_mode === 'continuous'">
+                                    <span class="label">Invert direction</span>
+                                    <div class="toggle-row">
+                                        <label class="toggle" @click.stop>
+                                            <input type="checkbox" x-model="cam.direction_invert">
+                                            <span class="toggle-slider"></span>
+                                        </label>
+                                        <span class="toggle-state" x-text="cam.direction_invert ? 'On' : 'Off'"></span>
+                                    </div>
                                 </div>
-                            </div>
-                            <div title="For a camera at the street instead of the gate: approaching cars get SMALLER, so the box-size direction is flipped (growing = exiting, shrinking = entering)."
-                                 x-show="cfg.detection_mode === 'continuous'">
-                                <label class="label">Invert direction</label>
-                                <label class="toggle" @click.stop>
-                                    <input type="checkbox" x-model="cam.direction_invert">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span class="toggle-state" x-text="cam.direction_invert ? 'Inverted (street)' : 'Normal (gate)'"></span>
-                            </div>
-                            <div class="span-2" style="display:flex; justify-content:flex-end;">
-                                <button type="button" class="btn btn-danger btn-sm" @click="removeCamera(i)">Remove Camera</button>
                             </div>
                         </div>
                     </div>
@@ -450,7 +436,7 @@
         <template x-if="polygonCameraIndex !== null">
             <div class="modal-overlay" @keydown.escape.window="closePolygonEditor()" @click.self="closePolygonEditor()">
                 <div class="modal polygon-modal"
-                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField, polygonMode)">
+                     x-data="polygonEditor(cfg.cameras[polygonCameraIndex], () => closePolygonEditor(), polygonField, polygonMode, () => save(true))">
                     <h3 class="modal-title">
                         <span x-text="fieldLabel()"></span> — <span x-text="camera.name || 'Camera'"></span>
                     </h3>
@@ -501,7 +487,7 @@
                         </template>
                         <div style="display:flex; gap:10px;">
                             <button type="button" class="btn" @click="cancel()">Cancel</button>
-                            <button type="button" class="btn btn-success" @click="finish()">Done</button>
+                            <button type="button" class="btn btn-success" @click="finish()">Save</button>
                         </div>
                     </div>
                 </div>

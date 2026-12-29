@@ -97,7 +97,7 @@ body {
 .sidebar-collapsed .sidebar-footer span:not(.version-badge) { display: none; }
 .sidebar-collapsed .sidebar-toggle .nav-ico { transform: rotate(180deg); }
 .sidebar-collapsed .sidebar-footer { flex-direction: column; gap: 4px; justify-content: center; padding: 10px 0; }
-.sidebar-collapsed .version-badge { margin-left: 0; font-size: 9px; padding: 1px 4px; }
+.sidebar-collapsed .version-badge { margin-left: 0; font-size: 7px; padding: 1px 4px; }
 @media (max-width: 900px) {
   .sidebar-collapsed .topbar { left: 0; }
   .sidebar-collapsed .main { margin-left: 0; }
@@ -160,9 +160,33 @@ body {
 .settings-workspace .span-2 { grid-column: 1 / -1; min-width: 0; }
 .settings-workspace .triple-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; }
 @media (max-width: 720px) { .settings-workspace .triple-row { grid-template-columns: 1fr; } }.settings-workspace .help { white-space: normal; overflow: visible; }
-.settings-workspace .cameras-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.settings-workspace .cam-card { margin: 0; }
-@media (max-width: 760px) { .settings-workspace .cameras-grid { grid-template-columns: 1fr; } }
+/* Camera cards: one full-width card per camera, two aligned field rows */
+.settings-workspace .cameras-grid { display: flex; flex-direction: column; gap: 10px; }
+.settings-workspace .cam-card { margin: 0; padding: 12px 14px; }
+.settings-workspace .cam-head {
+  margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+}
+.settings-workspace .cam-remove {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; flex: 0 0 auto;
+  border: 1px solid var(--border-2); border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.settings-workspace .cam-remove:hover { color: #fff; background: var(--red); border-color: var(--red); }
+.settings-workspace .cam-fields { display: flex; flex-direction: column; gap: 10px; }
+.settings-workspace .cam-row { display: grid; gap: 12px 20px; align-items: start; }
+.settings-workspace .cam-row-identity { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.settings-workspace .cam-row-zones { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.settings-workspace .cam-zones-row { display: flex; gap: 6px; align-items: stretch; }
+.settings-workspace .cam-zones-row .input { flex: 1 1 auto; min-width: 0; }
+.settings-workspace .cam-zones-row .btn { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; white-space: nowrap; }
+.settings-workspace .cam-invert .toggle-row { margin-top: 3px; }
+.settings-workspace .cam-card .help { min-height: 27px; }
+@media (max-width: 760px) {
+  .settings-workspace .cam-row-identity,
+  .settings-workspace .cam-row-zones { grid-template-columns: 1fr; }
+  .settings-workspace .cam-card .help { min-height: 0; }
+}
 .settings-workspace .btn { padding: 7px 14px; font-size: 12px; }
 .settings-workspace .host-port-row { gap: 8px; }
 .settings-workspace .host-port-row > div:first-child { flex: 0 1 220px !important; }
@@ -447,7 +471,7 @@ textarea.input { resize: vertical; }
 
 /* ---------- Plates grid ---------- */
 .plates-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
-.plate-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; transition: border-color .15s, transform .15s; }
+.plate-card { display: flex; flex-direction: column; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; transition: border-color .15s, transform .15s; }
 .plate-card:hover { border-color: var(--accent); transform: translateY(-2px); }
 
 /* Registered Plates — muted palette, pure-black container (matches Events) */
@@ -472,7 +496,7 @@ textarea.input { resize: vertical; }
 .kv-row:last-child { border-bottom: none; }
 .kv-key { color: var(--muted); font-weight: 600; }
 .kv-val { color: #d4d4d4; text-align: right; word-break: break-word; }
-.card-actions { display: flex; gap: 8px; margin-top: 12px; }
+.card-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 12px; }
 .card-actions .btn { flex: 1; }
 
 /* ---------- Sub-cards (plates inside event) ---------- */

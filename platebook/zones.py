@@ -42,8 +42,7 @@ def zone_functions(camera):
 
     A drawn zone means nothing on its own — where its name is referenced in
     the camera configuration decides what it does: ``zones`` makes it part of
-    the detection area, and ``first_zone``/``last_zone`` define the entry/exit
-    markers used for travel direction.
+    the detection area.
     """
     functions = {}
 
@@ -54,8 +53,6 @@ def zone_functions(camera):
 
     for name in _as_list(getattr(camera, "zones", None)):
         add(name, "include")
-    add(getattr(camera, "first_zone", None), "first")
-    add(getattr(camera, "last_zone", None), "last")
     return functions
 
 
@@ -64,7 +61,6 @@ def zone_flags(x, y, polygons, camera=None):
     functions = zone_functions(camera) if camera is not None else {}
     included = False
     has_include = False
-    first, last = [], []
     for zone in _as_list(polygons):
         name = str(zone.get("name") or "").strip()
         if not name:
@@ -76,16 +72,10 @@ def zone_flags(x, y, polygons, camera=None):
             continue
         if "include" in roles:
             included = True
-        if "first" in roles:
-            first.append(name)
-        if "last" in roles:
-            last.append(name)
     return {
         "included": included,
         "has_include": has_include,
         "excluded": False,
-        "first": first,
-        "last": last,
     }
 
 
@@ -173,51 +163,3 @@ def filter_plate_results(results, polygons, width, height, camera=None):
         if anchor is None or _point_allowed(anchor[0], anchor[1], polygons, camera):
             kept.append(result)
     return kept
-
-
-def update_zone_sequence(sequence, x, y, polygons):
-    """Append newly entered zone names to an event's crossing sequence."""
-    sequence = list(sequence or [])
-    names = zones_at(x, y, polygons)
-    for name in names:
-        normalized = name.lower()
-        if not sequence or str(sequence[-1]).lower() != normalized:
-            sequence.append(name)
-    return sequence[-20:]
-
-
-def direction_names(camera):
-    """Entry/exit zone names for travel direction, straight from the camera fields."""
-    first = str(getattr(camera, "first_zone", None) or "").strip().lower()
-    last = str(getattr(camera, "last_zone", None) or "").strip().lower()
-    return first, last
-
-
-def resolve_direction_from_sequence(sequence, first_zone, last_zone):
-    """Infer travel direction from the order of polygon crossings.
-
-    Called on every plate read, so direction is available as soon as the car
-    is seen. Zones run from the house outwards: the first zone sits at the
-    gate, the last zone at the street. A car ENTERING travels street → gate,
-    so last_zone crossed before first_zone is entering; the reverse is
-    exiting. With only one marker seen, the marker's role decides: being
-    seen at the street marker means the car is on the way in; being seen
-    only at the gate marker means it is heading back out."""
-    first_zone = str(first_zone or "").strip().lower()
-    last_zone = str(last_zone or "").strip().lower()
-    if not first_zone or not last_zone:
-        return None
-    names = [str(name).strip().lower() for name in (sequence or [])]
-    if not names:
-        return None
-    first_idx = max((i for i, name in enumerate(names) if name == first_zone), default=None)
-    last_idx = max((i for i, name in enumerate(names) if name == last_zone), default=None)
-    if first_idx is not None and last_idx is not None:
-        if first_idx == last_idx:
-            return None
-        return "entering" if last_idx < first_idx else "exiting"
-    if last_idx is not None:
-        return "entering"   # the street marker — the car is on the way in
-    if first_idx is not None:
-        return "exiting"    # only the gate marker — the car is heading out
-    return None

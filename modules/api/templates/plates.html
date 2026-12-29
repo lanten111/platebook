@@ -140,7 +140,7 @@
                         }
                         return false;
                     },
-                    async save() {
+                    async save(forceRestart) {
                         this.saving = true;
                         Alpine.store('ui').savingConfig = true;
                         const out = JSON.parse(JSON.stringify(this.cfg));
@@ -160,7 +160,7 @@
                                 body: JSON.stringify({ plate_recogniser: out }),
                             });
                             if (resp.ok) {
-                                const restart = this.needsRestart(out);
+                                const restart = forceRestart === true || this.needsRestart(out);
                                 this.savedCfg = JSON.parse(JSON.stringify(out));
                                 this.saving = false;
                                 Alpine.store('ui').savingConfig = false;
@@ -208,7 +208,7 @@
                         // where the user is looking
                         this.cfg.cameras.unshift({
                             name: '', rtsp_url: '', video_file_name: '', enabled: true,
-                            zones: '', first_zone: '', last_zone: '', polygons: [],
+                            zones: '', polygons: [],
                         });
                     },
                     async saveCamerasLive() {
@@ -239,7 +239,7 @@
                         if (!Array.isArray(this.cfg.cameras)) this.cfg.cameras = [];
                         this.cfg.cameras.unshift({
                             name, rtsp_url: url, video_file_name: '', enabled: true,
-                            zones: '', first_zone: '', last_zone: '', polygons: [],
+                            zones: '', polygons: [],
                         });
                         const ok = await this.saveCamerasLive();
                         if (ok) {
@@ -279,17 +279,14 @@
                 }
             };
 
-            window.polygonEditor = function (camera, close, targetField, mode) {                // single-zone editor: one polygon per zone setting; what the
+            window.polygonEditor = function (camera, close, targetField, mode, saveOnFinish) {                // single-zone editor: one polygon per zone setting; what the
                 // zone *does* comes from which camera field references its
                 // name. Adding fixes the name; only editing may retype it.
                 const DEFAULT_NAMES = {
                     zones: n => 'Zone ' + n,
-                    first_zone: () => 'First zone',
-                    last_zone: () => 'Last zone',
                 };
                 const FIELD_LABELS = {
                     zones: 'Zones',
-                    first_zone: 'First zone', last_zone: 'Last zone',
                 };
                 const lower = s => String(s || '').trim().toLowerCase();
                 return {
@@ -302,7 +299,6 @@
                     originalPolygons: JSON.parse(JSON.stringify(camera.polygons || [])),
                     originalFields: {
                         zones: camera.zones,
-                        first_zone: camera.first_zone, last_zone: camera.last_zone,
                     },
                     dragging: -1,
                     streamError: false,
@@ -313,6 +309,7 @@
                     ctx: null,
                     observer: null,
                     close,
+                    saveOnFinish,
                     fieldLabel() { return FIELD_LABELS[this.field] || 'Zone'; },
                     fieldNames(field) {
                         return String(this.camera[field] || '')
@@ -324,7 +321,7 @@
                         this.camera[field] = names.join(', ');
                     },
                     fieldReplace(oldName, newName) {
-                        ['zones', 'first_zone', 'last_zone'].forEach(field => {
+                        ['zones'].forEach(field => {
                             const names = this.fieldNames(field);
                             const i = names.findIndex(n => lower(n) === lower(oldName));
                             if (i >= 0) {
@@ -335,7 +332,7 @@
                         });
                     },
                     fieldRemove(name) {
-                        ['zones', 'first_zone', 'last_zone'].forEach(field => {
+                        ['zones'].forEach(field => {
                             const names = this.fieldNames(field);
                             const i = names.findIndex(n => lower(n) === lower(name));
                             if (i >= 0) {
@@ -450,7 +447,7 @@
                         this.destroy();
                         this.close();
                     },
-                    finish() {
+                    async finish() {
                         const valid = this.zone && (this.zone.points || []).length >= 3;
                         if (valid) {
                             // keep the polygon; sync the name into the fields
@@ -465,6 +462,7 @@
                         }
                         this.destroy();
                         this.close();
+                        if (this.saveOnFinish) await this.saveOnFinish();
                     },
                     cancel() {
                         this.camera.polygons = this.originalPolygons;
@@ -708,7 +706,7 @@
                         set('runDetector', (cfg.fast_alpr || {}).plate_detector_model);
                         set('runOcr', (cfg.fast_alpr || {}).ocr_model);
                         set('runVehicle', cfg.continuous_vehicle_model);
-                        this.testUploadMode = 'alpr';
+                        this.testUploadMode = 'car';
                     } catch (e) { /* keep current values on transient errors */ }
                 },
                 switchTab(t) {
@@ -865,7 +863,7 @@
                 debugPageSize: 20,
                 debugSelectedId: null,
                 debugSelectedPlateId: null,
-                testUploadMode: 'alpr',
+                testUploadMode: 'car',
                 processing: false,
                 testLogs: [],
                 progressPct: null,
@@ -984,7 +982,7 @@
                             settings: metrics.settings || {},
                             assessment: metrics.assessment || {},
                             plates: plates || [],
-                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'alpr',
+                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'car',
                             reads: {
                                 prediction_frames: (metrics.timings || {}).frames_processed || 0,
                                 frames_with_read: (plates || []).length,
@@ -1898,7 +1896,6 @@
                     <input type="text" x-model="$store.ui.addCameraModal.rtsp_url" required class="input mono"
                            placeholder="rtsp://192.168.1.2:8554/my_camera">
                 </div>
-                <p class="muted" style="margin-bottom:16px;">The camera is added on top and detection starts within a few seconds — no restart needed.</p>
                 <div class="modal-actions">
                     <button type="button" class="btn" @click="$store.ui.closeAddCamera()">Cancel</button>
                     <button type="submit" class="btn btn-success">Add camera</button>

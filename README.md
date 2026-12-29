@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.0.0**
+Version: **1.12.5**
 
 ## Why I built it
 
@@ -13,7 +13,9 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
 - **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings. If you run Frigate, prefer Frigate mode.
 
-> **Warning:** Continuous mode keeps decoding your cameras and runs the vehicle detector, which uses a noticeable amount of CPU — especially with more than one camera. It is best used with **one camera** on a **low-resolution stream** (for example a substream at 720p or lower). If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+> **Warning:** Continuous mode watches RTSP cameras directly — a MotionGate spots movement, and the vehicle detector runs at about one pass per second while motion is fresh (not on every frame); ALPR runs only after a vehicle is confirmed, exactly like Frigate-driven events but without Frigate. It keeps decoding your cameras, which uses noticeable CPU, especially with more than one camera. Use **one camera** on a **low-resolution stream** (e.g. a 720p substream). Direction comes from the car-box size trend (growing box = entering, shrinking = exiting) using the `continuous_direction_growth` percentage (default 15%); flip it per camera with `direction_invert` if the camera is on the street side where approaching cars get smaller. If you already run Frigate, use Frigate mode unless you specifically need the standalone setup.
+
+> **Frigate mode timing:** Frigate mode only starts processing once Frigate reports an event over MQTT. If Frigate is slow to emit the `new` event (for example because its own detection pipeline is busy or the camera stream delivers frames late), PlateBook can miss the early part of an approach — the car may already be at or past the gate before processing begins, so plate reads can be missed entirely. This is a Frigate-side delay, not a PlateBook processing delay.
 
 ## Features
 
@@ -23,7 +25,7 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 - [x] Continuous mode — watch RTSP cameras directly without Frigate, gated by motion and vehicle detection
 - [x] Registered plates — manage owners, brands and models from the web UI
 - [x] Guest plates — temporary registrations that disable or delete themselves when they expire
-- [x] Polygon zones (continuous mode) — draw detection, trigger and entry/exit zones on a still frame
+- [x] Polygon zones (continuous mode) — draw detection zones on a still frame
 - [x] Detection destination — publish to MQTT or POST to a webhook
 - [x] Replay with plate overlays burned onto saved clips
 - [x] Benchmark screen — per-run timing graphs, models and settings snapshots
@@ -217,6 +219,8 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
 | `continuous_event_window_sec` | `30` | MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame). The next trigger starts a new event. |
 | `continuous_retrigger_sec` | `60` | After an identified plate, this camera won't start a new episode for this long (stops a parked car from spamming events). The same car parked in the same spot stays filtered afterwards. |
+| `continuous_direction_growth` | `15` | Percent the car box must grow or shrink across two vehicle-detection ticks before direction is decided (`entering`/``exiting``). |
+| `direction_invert` | `false` | Per camera. For a street-side camera where approaching cars get smaller, flips the direction verdict (growing = exiting, shrinking = entering). |
 
 ### Frigate and MQTT
 
@@ -260,7 +264,6 @@ Each camera entry supports:
 | `rtsp_url` | Stream used by this camera in continuous mode. Prefer an RTSP relay such as go2rtc over a direct camera stream. |
 | `enabled` | Enable or disable the camera. |
 | `zones` | In Frigate mode: Frigate zone names to monitor (empty means whole frame). In continuous mode: the detection area — polygon zones drawn here filter what gets detected. |
-| `first_zone` / `last_zone` | Travel-direction markers. Zones run from the house outwards: `first_zone` is the zone at the gate, `last_zone` the one at the street. |
 
 ### Polygon zones (continuous mode)
 
@@ -271,52 +274,31 @@ field references its name:
 | Referenced in | Zone function |
 | --- | --- |
 | `zones` | Detection area — vehicles and plate reads whose box anchor falls outside these polygons are ignored. |
-| `first_zone` | Gate-side marker (house end) for travel direction. |
-| `last_zone` | Street-side marker for travel direction. |
 
 A zone referenced by no field is inert.
 
 Drawing a zone:
 
 1. Set the **Detection mode** to *Continuous*.
-2. In **Settings → Cameras**, press **Add zone** next to the field you want to wire. The editor opens on a still frame — click to add points, drag to move them, right-click to remove (3+ points needed).
-3. The name is fixed when adding (`Zone 1`, `Trigger zone`, `First zone`, `Last zone`) and written into the field for you. Press **Edit zone** later to retype the name — renaming updates the field automatically, and **Delete** removes the polygon and clears the field.
+2. In **Settings → Cameras**, press **Add zone** next to **Zones**. The editor opens on a still frame — click to add points, drag to move them, right-click to remove (3+ points needed).
+3. The name is fixed when adding (`Zone 1`, `Trigger zone`) and written into the field for you. Press **Edit zone** later to retype the name — renaming updates the field automatically, and **Delete** removes the polygon and clears the field.
 4. Save the configuration. Polygons are stored per camera and survive restarts.
 
 Behaviour:
 
 - Vehicle detections and plate reads are filtered by the box **anchor** (bottom-centre of the bounding box) sitting inside the include zones.
-- Every crossing of a named polygon is recorded per event in a zone sequence.
-- Travel direction in continuous mode comes from the order of the `first_zone`/`last_zone` crossings in that sequence — see [Direction detection](#direction-detection).
 
 ### Direction detection
 
-Zones run **from the house outwards** — the first zone is at the gate, the last
-zone at the street. Direction is derived from the camera's first/last zones:
+Direction is derived from the **car-box size trend** — how the vehicle's bounding box grows as it approaches the camera and shrinks as it recedes. It works in both Frigate and continuous mode, with **no zones required**:
 
-| Field | Description |
-| --- | --- |
-| `first_zone` | Zone at the gate — where an arriving vehicle ends up (house end). |
-| `last_zone` | Zone at the street — where an arriving vehicle comes from. |
+- Growing box → `entering` (car is approaching the camera)
+- Shrinking box → `exiting` (car is moving away)
+- ~Constant box → no direction verdict
 
-How it resolves:
+Direction uses 5 vehicle-detection ticks (~2.5s): the mean of the oldest two box areas vs the newest two, compared against the `continuous_direction_growth` percentage (default 15%). Per-camera `direction_invert` flips entering/exiting for street-side cameras where an approaching car gets smaller.
 
-- Continuous mode: the crossing **order** decides — street (`last_zone`) crossed before gate (`first_zone`) → `entering`; the reverse → `exiting`.
-- Frigate mode: the street zone (`last_zone`) in the event's entered zones → `entering`; the gate zone (`first_zone`) → `exiting`.
-- Only the street zone seen → `entering`; only the gate zone seen → `exiting`.
-- both zones configured but neither entered → `unknown`
-- neither zone configured → no direction is stored or published
-
-Setup:
-
-1. In Frigate, create the zones you want to use for direction.
-2. In **Settings → Cameras**, set `first_zone` and `last_zone` to those exact zone names (case-sensitive).
-3. The resolved direction is stored on the plate event, shown in **Event Details → Direction**, and published to Home Assistant as a sensor.
-
-Direction source per mode:
-
-- **Frigate mode** — direction comes from Frigate's `entered_zones` compared against `first_zone`/`last_zone`.
-- **Continuous mode** — Frigate zone metadata does not exist, so direction comes from the order of polygon crossings: the camera's `first_zone`/`last_zone` polygons (see [Polygon zones](#polygon-zones-continuous-mode)) are matched against the sequence of zones a vehicle was seen in.
+The resolved direction is stored on each plate event, shown in **Event Details → Direction**, and published to Home Assistant as part of the detection payload.
 
 ### Retention, logging and server
 
