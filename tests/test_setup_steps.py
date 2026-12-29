@@ -1,7 +1,7 @@
 """First-run setup checklist on the Events landing page."""
 from types import SimpleNamespace
 
-from modules.api.server import _setup_steps
+from modules.api.server import _setup_data, _setup_steps
 
 
 def _config(**overrides):
@@ -44,3 +44,18 @@ def test_configured_frigate_steps_are_done(monkeypatch):
     )
     steps = _setup_steps(cfg)
     assert all(s["done"] for s in steps)
+    assert all(s["done"] for s in _setup_steps(cfg, "continuous"))
+
+
+def test_setup_data_switches_steps_by_mode():
+    cfg = _config(
+        detection_mode="frigate",
+        frigate_host="192.168.1.2",
+        mqtt_server="192.168.1.2",
+        cameras=[SimpleNamespace(enabled=True, rtsp_url="rtsp://192.168.1.2:8554/gate")],
+    )
+    data = _setup_data(cfg)
+    assert data["mode"] == "frigate"
+    assert [s["title"] for s in data["modes"]["frigate"]][0] == "Frigate host"
+    assert [s["title"] for s in data["modes"]["continuous"]] == ["Camera stream", "Register a plate"]
+    assert data["needsSetup"] is True   # no registered plates yet

@@ -187,8 +187,8 @@ def get_events_partial():
     return render_template("_events_card.html", rows=_prepare_events())
 
 
-def _setup_steps(config):
-    """First-run checklist for the Events landing page.
+def _setup_steps(config, mode=None):
+    """First-run checklist steps for one detection mode.
 
     A fresh config points Frigate/MQTT at 'localhost' and has no cameras,
     so the landing page shows exactly what still needs configuring. Each
@@ -198,7 +198,7 @@ def _setup_steps(config):
         text = str(value or "").strip().lower()
         return bool(text) and text not in ("localhost", "127.0.0.1", "none")
 
-    mode = str(getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
+    mode = str(mode or getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
     has_camera = any(
         getattr(cam, "enabled", False) and getattr(cam, "rtsp_url", None)
         for cam in (getattr(config, "cameras", None) or [])
@@ -247,6 +247,20 @@ def _setup_steps(config):
     ]
 
 
+def _setup_data(config):
+    """Setup state for both modes so switching mode updates the checklist
+    immediately without a reload."""
+    mode = str(getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
+    if mode not in ("frigate", "continuous"):
+        mode = "frigate"
+    modes = {m: _setup_steps(config, m) for m in ("frigate", "continuous")}
+    return {
+        "mode": mode,
+        "modes": modes,
+        "needsSetup": any(not s["done"] for s in modes[mode]),
+    }
+
+
 @app.route("/", methods=["GET"])
 def get_events_api():
     events = _prepare_events()
@@ -256,7 +270,7 @@ def get_events_api():
         "plates.html",
         version=APP_VERSION,
         rows=events,
-        setup_steps=_setup_steps(config),
+        setup=_setup_data(config),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
         vehicle_detector_models=VEHICLE_DETECTOR_MODELS,
