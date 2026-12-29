@@ -282,6 +282,12 @@ def get_events_api():
     )
 
 
+@app.route("/api/setup", methods=["GET"])
+def setup_status_api():
+    """Current first-run checklist state (used after settings saves)."""
+    return jsonify(_setup_data(config))
+
+
 @app.route("/api/metrics", methods=["GET"])
 def metrics_list_api():
     event_type = request.args.get("event_type") or None

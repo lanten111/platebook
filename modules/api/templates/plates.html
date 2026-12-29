@@ -165,6 +165,7 @@
                                 this.savedCfg = JSON.parse(JSON.stringify(out));
                                 this.saving = false;
                                 Alpine.store('ui').savingConfig = false;
+                                await Alpine.store('ui').syncSetup(true);
                                 if (restart) {
                                     Alpine.store('ui').notify('Saved — restarting to apply');
                                     Alpine.store('ui').restartApp();
@@ -194,6 +195,7 @@
                         try {
                             if (await this.saveCamerasLive()) {
                                 Alpine.store('ui').notify('Setting updated');
+                                await Alpine.store('ui').syncSetup(false);
                             } else {
                                 Alpine.store('ui').notify('Failed to update camera', 'error');
                                 cam.enabled = !cam.enabled;  // revert on failure
@@ -565,6 +567,7 @@
                             body: JSON.stringify({ plate_recogniser: { detection_mode: mode } }),
                         });
                     } catch (e) { /* checklist still switches locally */ }
+                    await Alpine.store('ui').syncSetup(false);
                 },
                 dismissSetup() {
                     this.showSetup = false;
@@ -574,6 +577,22 @@
                     this.showSetup = !this.showSetup;
                     if (this.showSetup) localStorage.removeItem('platebook.setupHidden');
                     else localStorage.setItem('platebook.setupHidden', '1');
+                },
+                async syncSetup(redirectToSetup = false) {
+                    try {
+                        const resp = await fetch('/api/setup', { cache: 'no-store' });
+                        if (!resp.ok) return false;
+                        const data = await resp.json();
+                        this.setup = data;
+                        this.setupMode = data.mode;
+                        if (data.needsSetup) {
+                            this.showSetup = true;
+                            localStorage.removeItem('platebook.setupHidden');
+                            if (redirectToSetup) this.switchTab('events');
+                            return true;
+                        }
+                        return false;
+                    } catch (e) { return false; }
                 },
                 openSetupStep(step) {
                     if (step.settingsTab) this.settingsTab = step.settingsTab;
@@ -848,6 +867,7 @@
                             this.notify(isEdit ? 'Plate updated successfully!' : 'Plate registered successfully!');
                             this.closeModal();
                             htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                            await Alpine.store('ui').syncSetup(false);
                         } else {
                             const err = await resp.json().catch(() => ({}));
                             this.notify(err.error || 'Failed to save plate', 'error');
