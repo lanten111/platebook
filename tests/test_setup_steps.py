@@ -1,0 +1,46 @@
+"""First-run setup checklist on the Events landing page."""
+from types import SimpleNamespace
+
+from modules.api.server import _setup_steps
+
+
+def _config(**overrides):
+    base = dict(
+        detection_mode="frigate",
+        frigate_host="localhost",
+        mqtt_server="localhost",
+        cameras=[],
+    )
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_fresh_frigate_config_lists_required_steps():
+    steps = _setup_steps(_config())
+    assert len(steps) == 4
+    assert [s["title"] for s in steps] == [
+        "Frigate host", "Camera stream", "MQTT broker", "Register a plate"
+    ]
+    assert [s["done"] for s in steps] == [False, False, False, False]
+    assert [s["required"] for s in steps] == [True, True, True, False]
+    assert steps[0]["settingsTab"] == "connections"
+    assert steps[1]["settingsTab"] == "cameras"
+
+
+def test_fresh_continuous_config_only_requires_a_camera():
+    steps = _setup_steps(_config(detection_mode="continuous"))
+    assert [s["title"] for s in steps] == ["Camera stream", "Register a plate"]
+    assert [s["required"] for s in steps] == [True, False]
+
+
+def test_configured_frigate_steps_are_done(monkeypatch):
+    import modules.api.server as server
+
+    monkeypatch.setattr(server, "get_plates", lambda config: [{"plate_id": "p1"}])
+    cfg = _config(
+        frigate_host="192.168.1.2",
+        mqtt_server="192.168.1.2",
+        cameras=[SimpleNamespace(enabled=True, rtsp_url="rtsp://192.168.1.2:8554/gate")],
+    )
+    steps = _setup_steps(cfg)
+    assert all(s["done"] for s in steps)

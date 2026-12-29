@@ -19,6 +19,7 @@
             currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
             guestExpiryHours: {{ guest_expiry_hours|default(24)|tojson }},
             guestExpiryAction: {{ guest_expiry_action|default('disable')|tojson }},
+            setupSteps: {{ setup_steps|default([])|tojson }},
         };
         document.addEventListener('alpine:init', () => {
             window.configForm = function (data, vehicleObjects) {
@@ -546,6 +547,16 @@
                 toggleSidebar() {
                     this.sidebarCollapsed = !this.sidebarCollapsed;
                     localStorage.setItem('platebook.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0');
+                },
+                setupSteps: window.PLATEBOOK?.setupSteps || [],
+                showSetup: localStorage.getItem('platebook.setupHidden') !== '1',
+                dismissSetup() {
+                    this.showSetup = false;
+                    localStorage.setItem('platebook.setupHidden', '1');
+                },
+                openSetupStep(step) {
+                    if (step.settingsTab) this.settingsTab = step.settingsTab;
+                    this.switchTab(step.tab || 'settings');
                 },
                 markOpen(id, isOpen) {
                     if (isOpen) this.openEventIds.add(id);
@@ -1344,6 +1355,30 @@
     <main class="main" :class="$store.ui.tab === 'test' ? 'main-test' : ''">
         <!-- EVENTS VIEW -->
         <div x-show="$store.ui.tab === 'events'" class="view-events">
+            <template x-if="$store.ui.showSetup && $store.ui.setupSteps.length && $store.ui.setupSteps.some(s => !s.done)">
+                <div class="setup-banner">
+                    <div class="setup-banner-head">
+                        <div>
+                            <h2>Get started with PlateBook</h2>
+                            <p>Complete these to start detecting and matching plates.</p>
+                        </div>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
+                    </div>
+                    <div class="setup-steps">
+                        <template x-for="(step, i) in $store.ui.setupSteps" :key="i">
+                            <button type="button" class="setup-step" :class="step.done ? 'done' : ''"
+                                    @click="$store.ui.openSetupStep(step)">
+                                <span class="setup-mark" x-text="step.done ? '✓' : '○'"></span>
+                                <span class="setup-text">
+                                    <b x-text="step.title"></b>
+                                    <small x-text="step.detail"></small>
+                                </span>
+                                <span class="setup-go" x-show="!step.done">→</span>
+                            </button>
+                        </template>
+                    </div>
+                </div>
+            </template>
             <div class="card debug-outer events-outer workspace">
                 <div class="workspace-top">
                     <span id="detectionStatusBadge" class="badge"

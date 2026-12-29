@@ -187,6 +187,66 @@ def get_events_partial():
     return render_template("_events_card.html", rows=_prepare_events())
 
 
+def _setup_steps(config):
+    """First-run checklist for the Events landing page.
+
+    A fresh config points Frigate/MQTT at 'localhost' and has no cameras,
+    so the landing page shows exactly what still needs configuring. Each
+    step carries the Settings tab it links to.
+    """
+    def configured(value):
+        text = str(value or "").strip().lower()
+        return bool(text) and text not in ("localhost", "127.0.0.1", "none")
+
+    mode = str(getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
+    has_camera = any(
+        getattr(cam, "enabled", False) and getattr(cam, "rtsp_url", None)
+        for cam in (getattr(config, "cameras", None) or [])
+    )
+    try:
+        has_plates = bool(get_plates(config))
+    except Exception:
+        has_plates = False
+    plate_step = {
+        "title": "Register a plate",
+        "detail": "Add new plates → get alerts for your own car",
+        "done": has_plates,
+        "tab": "plates",
+        "settingsTab": None,
+        "required": False,
+    }
+    camera_step = {
+        "title": "Camera stream",
+        "detail": "Settings → Cameras → enabled camera with an RTSP URL",
+        "done": has_camera,
+        "tab": "settings",
+        "settingsTab": "cameras",
+        "required": True,
+    }
+    if mode == "continuous":
+        return [camera_step, plate_step]
+    return [
+        {
+            "title": "Frigate host",
+            "detail": "Settings → Connections → Frigate Host",
+            "done": configured(getattr(config, "frigate_host", None)),
+            "tab": "settings",
+            "settingsTab": "connections",
+            "required": True,
+        },
+        camera_step,
+        {
+            "title": "MQTT broker",
+            "detail": "Settings → Connections → Frigate MQTT Host",
+            "done": configured(getattr(config, "mqtt_server", None)),
+            "tab": "settings",
+            "settingsTab": "connections",
+            "required": True,
+        },
+        plate_step,
+    ]
+
+
 @app.route("/", methods=["GET"])
 def get_events_api():
     events = _prepare_events()
@@ -196,6 +256,7 @@ def get_events_api():
         "plates.html",
         version=APP_VERSION,
         rows=events,
+        setup_steps=_setup_steps(config),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
         vehicle_detector_models=VEHICLE_DETECTOR_MODELS,
