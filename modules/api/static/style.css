@@ -791,6 +791,7 @@ textarea.input { resize: vertical; }
 /* Event Details (1.9.x): B layout — two fixed columns of stacked rows,
    collapsing to one column only when the container is very narrow */
 .ed-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; container-type: inline-size; padding-right: 6px; }
+.ed-empty { flex: 1 1 auto; display: flex; align-items: flex-start; justify-content: center; text-align: center; padding: 48px 24px; font-size: 12.5px; color: var(--muted); }
 .events-outer > .bench-card > div:first-child { flex: 0 0 auto; }
 .ed-cols { display: flex; gap: 24px; }
 .ed-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }

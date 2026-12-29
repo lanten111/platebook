@@ -248,6 +248,7 @@
                         if (ok) {
                             Alpine.store('ui').closeAddCamera();
                             Alpine.store('ui').notify('Setting updated');
+                            await Alpine.store('ui').syncSetup(true);
                         } else {
                             this.cfg.cameras.shift();  // revert on failure
                             Alpine.store('ui').notify('Failed to add camera', 'error');
@@ -527,6 +528,8 @@
                 },
                 selectedType: null,
                 selected: null,
+                eventCount: {{ rows|length }},
+                get hasNoEvents() { return this.eventCount === 0; },
                 media: 'snapshot',
                 modalOpen: false,
                 modalMode: 'add',
@@ -573,11 +576,6 @@
                     this.showSetup = false;
                     localStorage.setItem('platebook.setupHidden', '1');
                 },
-                toggleSetup() {
-                    this.showSetup = !this.showSetup;
-                    if (this.showSetup) localStorage.removeItem('platebook.setupHidden');
-                    else localStorage.setItem('platebook.setupHidden', '1');
-                },
                 async syncSetup(redirectToSetup = false) {
                     try {
                         const resp = await fetch('/api/setup', { cache: 'no-store' });
@@ -586,9 +584,11 @@
                         this.setup = data;
                         this.setupMode = data.mode;
                         if (data.needsSetup) {
-                            this.showSetup = true;
-                            localStorage.removeItem('platebook.setupHidden');
-                            if (redirectToSetup) this.switchTab('events');
+                            if (redirectToSetup) {
+                                this.showSetup = true;
+                                localStorage.removeItem('platebook.setupHidden');
+                                this.switchTab('events');
+                            }
                             return true;
                         }
                         return false;
@@ -658,6 +658,7 @@
                         // otherwise land on the newest event in the list
                         const sel = this.selected;
                         const rows = Array.from(document.querySelectorAll('.event-item[data-row]'));
+                        this.eventCount = rows.length;
                         // rows without finished_at are still being recorded —
                         // while any exists, the list polls itself so statuses
                         // (Processing → Done) change without a manual reload
@@ -867,7 +868,7 @@
                             this.notify(isEdit ? 'Plate updated successfully!' : 'Plate registered successfully!');
                             this.closeModal();
                             htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
-                            await Alpine.store('ui').syncSetup(false);
+                            await Alpine.store('ui').syncSetup(true);
                         } else {
                             const err = await resp.json().catch(() => ({}));
                             this.notify(err.error || 'Failed to save plate', 'error');
@@ -1403,6 +1404,7 @@
                             <h2>Get started with PlateBook</h2>
                             <p>Choose how to run detection, then complete the required settings.</p>
                         </div>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
                     </div>
                     <div class="setup-section-label">1 · Choose your mode</div>
                     <div class="setup-modes">
@@ -1439,10 +1441,6 @@
                         <span id="detectionStatusBadge" class="badge"
                               :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
                               x-text="$store.ui.detectionStatusLabel"></span>
-                        <button type="button" class="btn btn-ghost btn-sm"
-                                x-show="$store.ui.setupSteps.some(s => !s.done)"
-                                @click="$store.ui.toggleSetup()"
-                                x-text="$store.ui.showSetup ? 'Hide setup' : 'Setup'"></button>
                     </div>
                     <div class="sys-stats" x-cloak x-show="$store.ui.sys.ram !== null || $store.ui.sys.cpu_pct !== null"
                          :title="($store.ui.sys.scope === 'container' ? 'Container usage' : 'Host usage') + ' (updates every 5s)'">
@@ -1484,7 +1482,8 @@
                               skval(v) { return (v === null || v === undefined || v === '') ? (this.pending ? '' : '—') : v; },
                               skcls(v) { return (v === null || v === undefined || v === '') && this.pending ? 'ed-skel' : ''; },
                               }" class="bench-card">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;"
+                                 x-show="!$store.ui.hasNoEvents">
                                 <h2 class="card-title" style="font-size:14px; margin:0;">Event Details</h2>
                                 <div style="display:flex; gap:6px; align-items:center;">
                                     <span class="badge" :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
@@ -1493,7 +1492,11 @@
                                 </div>
                             </div>
 
-                            <div class="ed-scroll">
+                            <template x-if="$store.ui.hasNoEvents">
+                                <div class="ed-empty">No events recorded yet. Waiting for the first detection...</div>
+                            </template>
+
+                            <div class="ed-scroll" x-show="!$store.ui.hasNoEvents">
                                 <div class="detail-plates">
                                     <h2 class="ed-sec-title">Detected Plates</h2>
                                     <div class="event-list plate-list-scroll">
