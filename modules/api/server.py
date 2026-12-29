@@ -199,8 +199,10 @@ def _setup_steps(config, mode=None):
         return bool(text) and text not in ("localhost", "127.0.0.1", "none")
 
     mode = str(mode or getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
+    # Any camera with an RTSP URL counts as configured, enabled or not —
+    # the user can flip the enabled toggle once the rest of setup is done.
     has_camera = any(
-        getattr(cam, "enabled", False) and getattr(cam, "rtsp_url", None)
+        getattr(cam, "rtsp_url", None)
         for cam in (getattr(config, "cameras", None) or [])
     )
     try:
@@ -217,14 +219,26 @@ def _setup_steps(config, mode=None):
     }
     camera_step = {
         "title": "Camera stream",
-        "detail": "Settings → Cameras → enabled camera with an RTSP URL",
+        "detail": "Settings → Cameras → camera with an RTSP URL",
         "done": has_camera,
         "tab": "settings",
         "settingsTab": "cameras",
         "required": True,
     }
+    mqtt_step = {
+        "title": "MQTT broker",
+        "detail": "Settings → Connections → Detection Destination → MQTT Host",
+        "done": configured(getattr(config, "mqtt_server", None)),
+        "tab": "settings",
+        "settingsTab": "connections",
+        "required": True,
+    }
     if mode == "continuous":
-        return [camera_step, plate_step]
+        steps = [camera_step]
+        if str(getattr(config, "destination_type", "mqtt") or "mqtt").strip().lower() == "mqtt":
+            steps.append(mqtt_step)
+        steps.append(plate_step)
+        return steps
     return [
         {
             "title": "Frigate host",
@@ -235,14 +249,7 @@ def _setup_steps(config, mode=None):
             "required": True,
         },
         camera_step,
-        {
-            "title": "MQTT broker",
-            "detail": "Settings → Connections → Frigate MQTT Host",
-            "done": configured(getattr(config, "mqtt_server", None)),
-            "tab": "settings",
-            "settingsTab": "connections",
-            "required": True,
-        },
+        {**mqtt_step, "detail": "Settings → Connections → Frigate MQTT Host"},
         plate_step,
     ]
 

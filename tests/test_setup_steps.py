@@ -9,6 +9,7 @@ def _config(**overrides):
         detection_mode="frigate",
         frigate_host="localhost",
         mqtt_server="localhost",
+        destination_type="mqtt",
         cameras=[],
     )
     base.update(overrides)
@@ -25,12 +26,20 @@ def test_fresh_frigate_config_lists_required_steps():
     assert [s["required"] for s in steps] == [True, True, True, False]
     assert steps[0]["settingsTab"] == "connections"
     assert steps[1]["settingsTab"] == "cameras"
+    assert "Frigate MQTT Host" in steps[2]["detail"]
 
 
-def test_fresh_continuous_config_only_requires_a_camera():
+def test_continuous_config_requires_camera_and_mqtt_broker():
     steps = _setup_steps(_config(detection_mode="continuous"))
+    assert [s["title"] for s in steps] == ["Camera stream", "MQTT broker", "Register a plate"]
+    assert [s["required"] for s in steps] == [True, True, False]
+    assert "Detection Destination → MQTT Host" in steps[1]["detail"]
+    assert "Frigate" not in steps[1]["detail"]
+
+
+def test_continuous_webhook_destination_skips_mqtt_step():
+    steps = _setup_steps(_config(detection_mode="continuous", destination_type="webhook"))
     assert [s["title"] for s in steps] == ["Camera stream", "Register a plate"]
-    assert [s["required"] for s in steps] == [True, False]
 
 
 def test_configured_frigate_steps_are_done(monkeypatch):
@@ -42,9 +51,25 @@ def test_configured_frigate_steps_are_done(monkeypatch):
         mqtt_server="192.168.1.2",
         cameras=[SimpleNamespace(enabled=True, rtsp_url="rtsp://192.168.1.2:8554/gate")],
     )
-    steps = _setup_steps(cfg)
-    assert all(s["done"] for s in steps)
+    assert all(s["done"] for s in _setup_steps(cfg))
     assert all(s["done"] for s in _setup_steps(cfg, "continuous"))
+
+
+def test_disabled_cameras_still_satisfy_camera_step():
+    """Any camera with an RTSP URL counts as configured, enabled or not."""
+    cfg = _config(
+        detection_mode="continuous",
+        cameras=[
+            SimpleNamespace(enabled=False, rtsp_url="rtsp://192.168.1.2:8554/gate"),
+            SimpleNamespace(enabled="false", rtsp_url="rtsp://192.168.1.2:8554/other"),
+        ],
+    )
+    steps = _setup_steps(cfg, "continuous")
+    assert steps[0]["title"] == "Camera stream"
+    assert steps[0]["done"] is True
+
+    cfg.cameras = []
+    assert _setup_steps(cfg, "continuous")[0]["done"] is False
 
 
 def test_setup_data_switches_steps_by_mode():
@@ -57,5 +82,7 @@ def test_setup_data_switches_steps_by_mode():
     data = _setup_data(cfg)
     assert data["mode"] == "frigate"
     assert [s["title"] for s in data["modes"]["frigate"]][0] == "Frigate host"
-    assert [s["title"] for s in data["modes"]["continuous"]] == ["Camera stream", "Register a plate"]
+    assert [s["title"] for s in data["modes"]["continuous"]] == [
+        "Camera stream", "MQTT broker", "Register a plate"
+    ]
     assert data["needsSetup"] is True   # no registered plates yet
