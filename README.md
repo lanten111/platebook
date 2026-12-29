@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.12.12**
+Version: **1.13.0**
 
 ## Why I built it
 
@@ -349,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.12.12
+    image: ghcr.io/lanten111/platebook:1.13.0
     container_name: platebook
     ports:
       - "5556:5556"
