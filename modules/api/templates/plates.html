@@ -570,9 +570,10 @@
                     this.showSetup = false;
                     localStorage.setItem('platebook.setupHidden', '1');
                 },
-                reopenSetup() {
-                    this.showSetup = true;
-                    localStorage.removeItem('platebook.setupHidden');
+                toggleSetup() {
+                    this.showSetup = !this.showSetup;
+                    if (this.showSetup) localStorage.removeItem('platebook.setupHidden');
+                    else localStorage.setItem('platebook.setupHidden', '1');
                 },
                 openSetupStep(step) {
                     if (step.settingsTab) this.settingsTab = step.settingsTab;
@@ -1382,9 +1383,6 @@
                             <h2>Get started with PlateBook</h2>
                             <p>Choose how to run detection, then complete the required settings.</p>
                         </div>
-                        <div style="display:flex; gap:8px;">
-                            <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Go to Events</button>
-                        </div>
                     </div>
                     <div class="setup-section-label">1 · Choose your mode</div>
                     <div class="setup-modes">
@@ -1422,8 +1420,9 @@
                               :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
                               x-text="$store.ui.detectionStatusLabel"></span>
                         <button type="button" class="btn btn-ghost btn-sm"
-                                x-show="$store.ui.showSetup && $store.ui.setupSteps.some(s => !s.done)"
-                                @click="$store.ui.reopenSetup()">Setup</button>
+                                x-show="$store.ui.setupSteps.some(s => !s.done)"
+                                @click="$store.ui.toggleSetup()"
+                                x-text="$store.ui.showSetup ? 'Hide setup' : 'Setup'"></button>
                     </div>
                     <div class="sys-stats" x-cloak x-show="$store.ui.sys.ram !== null || $store.ui.sys.cpu_pct !== null"
                          :title="($store.ui.sys.scope === 'container' ? 'Container usage' : 'Host usage') + ' (updates every 5s)'">
