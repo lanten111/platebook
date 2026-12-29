@@ -36,6 +36,15 @@ class FakeCapture:
         pass
 
 
+class BigFrameCapture(FakeCapture):
+    """FakeCapture with a roomy frame so centered synthetic car boxes are
+    never edge-clipped (the direction-trend tests isolate size, not clipping)."""
+
+    def read(self):
+        ok, frame = super().read()
+        return (ok, np.zeros((100, 100, 3), np.uint8)) if ok else (False, None)
+
+
 def _run(event_id, frames=20, fps=10):
     config = Mock()
     config.clips_path = tempfile.mkdtemp()
@@ -721,7 +730,7 @@ def test_box_size_trend_resolves_direction_without_zones():
         def should_continue(self):
             return self.frames_seen < 60
 
-    capture = FakeCapture(60, 20)  # car_interval = 10 -> ticks at 10, 20, 30, ...
+    capture = BigFrameCapture(60, 20)  # car_interval = 10 -> ticks at 10, 20, 30, ...
 
     def run(areas):
         """areas: per-tick box sizes (full-frame px, square boxes)."""
@@ -731,7 +740,8 @@ def test_box_size_trend_resolves_direction_without_zones():
             size = areas[min(calls["n"], len(areas) - 1)]
             calls["n"] += 1
             return [NS(label="car", confidence=0.9,
-                       bounding_box=NS(x1=0, y1=0, x2=size, y2=size))]
+                       bounding_box=NS(x1=(100 - size) / 2, y1=(100 - size) / 2,
+                                       x2=(100 + size) / 2, y2=(100 + size) / 2))]
         gate = Mock()
         gate.detect.side_effect = detect
         log_mock = Mock()
@@ -744,7 +754,7 @@ def test_box_size_trend_resolves_direction_without_zones():
              patch("modules.detection.pipeline.plate_event_groups", {}), \
              patch("modules.detection.pipeline.logger") as logger:
             process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
-                           capture=FakeCapture(60, 20), episode_controller=WideOpenController(),
+                           capture=BigFrameCapture(60, 20), episode_controller=WideOpenController(),
                            vehicle_gate=gate, finalize_event=False)
         return [str(c.args[0]) for c in logger.info.call_args_list]
 
@@ -798,7 +808,8 @@ def test_direction_growth_knob_and_invert():
             size = areas[min(calls["n"], len(areas) - 1)]
             calls["n"] += 1
             return [NS(label="car", confidence=0.9,
-                       bounding_box=NS(x1=0, y1=0, x2=size, y2=size))]
+                       bounding_box=NS(x1=(100 - size) / 2, y1=(100 - size) / 2,
+                                       x2=(100 + size) / 2, y2=(100 + size) / 2))]
         gate = Mock()
         gate.detect.side_effect = detect
         with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
@@ -810,7 +821,7 @@ def test_direction_growth_knob_and_invert():
              patch("modules.detection.pipeline.plate_event_groups", {}), \
              patch("modules.detection.pipeline.logger") as logger:
             process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
-                           capture=FakeCapture(60, 20), episode_controller=WideOpenController(),
+                           capture=BigFrameCapture(60, 20), episode_controller=WideOpenController(),
                            vehicle_gate=gate, finalize_event=False)
         return [str(c.args[0]) for c in logger.info.call_args_list]
 
@@ -864,7 +875,8 @@ def test_direction_updates_continuously_as_car_approaches_then_recedes():
         size = sizes[min(calls["n"], len(sizes) - 1)]
         calls["n"] += 1
         return [NS(label="car", confidence=0.9,
-                   bounding_box=NS(x1=0, y1=0, x2=size, y2=size))]
+                   bounding_box=NS(x1=(100 - size) / 2, y1=(100 - size) / 2,
+                                       x2=(100 + size) / 2, y2=(100 + size) / 2))]
     gate = Mock()
     gate.detect.side_effect = detect
 
@@ -877,7 +889,7 @@ def test_direction_updates_continuously_as_car_approaches_then_recedes():
          patch("modules.detection.pipeline.plate_event_groups", {}), \
          patch("modules.detection.pipeline.logger") as logger:
         process_stream(config, "continuous-c1", camera, "test", Mock(), 0.0, None,
-                       capture=FakeCapture(90, 20), episode_controller=WideOpenController(),
+                       capture=BigFrameCapture(90, 20), episode_controller=WideOpenController(),
                        vehicle_gate=gate, finalize_event=False)
 
     verdicts = [str(c.args[0]) for c in logger.info.call_args_list if "direction:" in str(c.args[0])]

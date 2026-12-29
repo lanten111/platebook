@@ -227,6 +227,23 @@ def test_box_trend_invert_for_street_cameras():
     assert car_box_direction([100, 100, 100, 110, 110], invert=True)[0] is None
 
 
+def test_car_box_clipped_flags_partial_vehicles():
+    """A box touching or overflowing a frame edge is a partially visible car;
+    its visible box size cannot drive the direction trend."""
+    from modules.detection.pipeline import car_box_clipped
+    res = (640, 360)
+    # (top, right, bottom, left, label) in pixels
+    assert car_box_clipped((100, 400, 250, 150, "car 0.9"), res) is False
+    assert car_box_clipped((100, 640, 250, 150, "car 0.9"), res) is True      # right edge
+    assert car_box_clipped((100, 700, 250, 150, "car 0.9"), res) is True      # overflows right
+    assert car_box_clipped((100, 500, 250, 0, "car 0.9"), res) is True        # left edge
+    assert car_box_clipped((0, 500, 250, 150, "car 0.9"), res) is True        # top edge
+    assert car_box_clipped((100, 500, 360, 150, "car 0.9"), res) is True      # bottom edge
+    # within 1% of an edge counts as clipped; 2% inside does not
+    assert car_box_clipped((100, 636, 250, 150, "car 0.9"), res) is True
+    assert car_box_clipped((100, 625, 250, 150, "car 0.9"), res) is False
+
+
 def test_box_trend_custom_growth_knob():
     from modules.detection.pipeline import car_box_direction
     assert car_box_direction([16, 16, 16, 25, 25], growth_ratio=0.6)[0] is None   # +56%
@@ -256,7 +273,8 @@ def _frigate_trend_run(sizes, invert=False, growth=15.0):
         def isOpened(self): return True
         def read(self):
             self.i += 1
-            return (True, np.zeros((4, 4, 3), np.uint8)) if self.i <= 90 else (False, None)
+            # roomy frame so centered synthetic car boxes are never edge-clipped
+            return (True, np.zeros((100, 100, 3), np.uint8)) if self.i <= 90 else (False, None)
         def get(self, prop): return 20.0
         def set(self, prop, v): pass
         def release(self): pass
@@ -292,8 +310,10 @@ def _frigate_trend_run(sizes, invert=False, growth=15.0):
     def detect(frame):
         size = sizes[min(calls["n"], len(sizes) - 1)]
         calls["n"] += 1
+        centered = (100 - size) / 2.0
         return [SimpleNamespace(label="car", confidence=0.9,
-                                bounding_box=SimpleNamespace(x1=0, y1=0, x2=size, y2=size))]
+                                bounding_box=SimpleNamespace(x1=centered, y1=centered,
+                                                             x2=centered + size, y2=centered + size))]
     gate_cls = Mock()
     gate_cls.return_value.detect.side_effect = detect
 

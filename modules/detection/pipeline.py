@@ -36,6 +36,7 @@ from modules.services.event_service import get_event, update_event
 
 CAR_BOX_GROWTH_RATIO = 0.15  # box area must change ±15% across the tick window before the direction verdict is trusted
 CAR_BOX_TREND_TICKS = 5      # ~2.5s of car-box areas — more data, more confidence
+CAR_EDGE_TOL = 0.01          # a car box within 1% of a frame edge counts as partially visible
 
 
 def car_box_direction(areas, growth_ratio=CAR_BOX_GROWTH_RATIO, invert=False):
@@ -63,6 +64,22 @@ def car_box_direction(areas, growth_ratio=CAR_BOX_GROWTH_RATIO, invert=False):
     if verdict and invert:
         verdict = "exiting" if verdict == "entering" else "entering"
     return verdict, ratio
+
+
+def car_box_clipped(box, frame_resolution, edge_tol=CAR_EDGE_TOL):
+    """True when a car box touches or overflows a frame edge (partial car).
+
+    ``box`` is a ``_car_boxes`` tuple ``(top, right, bottom, left, label)``
+    in ``frame_resolution`` pixels. A clipped car's *visible* box grows or
+    shrinks from the crop alone as it slides in or out of frame, so those
+    ticks must be excluded from the size-trend direction window.
+    """
+    top, right, bottom, left = box[:4]
+    width, height = frame_resolution
+    if width <= 0 or height <= 0:
+        return False
+    return (left <= edge_tol * width or right >= (1 - edge_tol) * width
+            or top <= edge_tol * height or bottom >= (1 - edge_tol) * height)
 from modules.services.plate_event_service import (
     create_plate_event,
     get_plate_event,
@@ -362,15 +379,19 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     # mattered), this keeps updating as the car comes closer
                     # or recedes — a plate sent later carries the latest
                     # confident direction.
-                    top, right, bottom, left, _ = current_car_boxes[0]
-                    car_area_history.append(max(1, (right - left) * (bottom - top)))
-                    verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
-                    if verdict and verdict != size_direction:
-                        size_direction = verdict
-                        logger.info(
-                            f"[{event_id}] frame {frame_count}: car box "
-                            f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
-                            f"{' (inverted)' if direction_invert else ''}")
+                    # A car cut off by the frame edge changes its visible box
+                    # size as it slides in/out, which would fake an entering or
+                    # exiting verdict. Only full-car ticks feed the trend.
+                    if not car_box_clipped(current_car_boxes[0], processing_resolution):
+                        top, right, bottom, left, _ = current_car_boxes[0]
+                        car_area_history.append(max(1, (right - left) * (bottom - top)))
+                        verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
+                        if verdict and verdict != size_direction:
+                            size_direction = verdict
+                            logger.info(
+                                f"[{event_id}] frame {frame_count}: car box "
+                                f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
+                                f"{' (inverted)' if direction_invert else ''}")
                 if episode_controller is not None and camera_polygons and current_car_boxes:
                     # the CAR's own position feeds the zone sequence — direction
                     # resolves as soon as the car is seen, regardless of whether
