@@ -95,7 +95,7 @@ class ContinuousWatcher:
         logger.info(
             "[continuous] tuning: motion_threshold=%s, vehicle_conf=%s, "
             "event_window=%s, retrigger_sec=%s, detect_interval=%ss",
-            getattr(cfg, "continuous_motion_threshold", 100),
+            getattr(cfg, "continuous_motion_threshold", 20),
             getattr(cfg, "continuous_vehicle_confidence", 0.5),
             getattr(cfg, "continuous_event_window_sec", 30),
             getattr(cfg, "continuous_retrigger_sec", 60),
@@ -292,7 +292,7 @@ class ContinuousWatcher:
         """Resilient outer loop: open the stream, run the read loop, and
         recover from crashes instead of letting the thread die silently."""
         gate = MotionGate(
-            threshold=getattr(self.config, "continuous_motion_threshold", 100),
+            threshold=getattr(self.config, "continuous_motion_threshold", 20),
             session_window_sec=getattr(self.config, "continuous_event_window_sec", 30),
         )
         session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)

@@ -187,6 +187,87 @@ def get_events_partial():
     return render_template("_events_card.html", rows=_prepare_events())
 
 
+def _setup_steps(config, mode=None):
+    """First-run checklist steps for one detection mode.
+
+    A fresh config points Frigate/MQTT at 'localhost' and has no cameras,
+    so the landing page shows exactly what still needs configuring. Each
+    step carries the Settings tab it links to.
+    """
+    def configured(value):
+        text = str(value or "").strip().lower()
+        return bool(text) and text not in ("localhost", "127.0.0.1", "none")
+
+    mode = str(mode or getattr(config, "detection_mode", "continuous") or "continuous").strip().lower()
+    # Any camera with an RTSP URL counts as configured, enabled or not —
+    # the user can flip the enabled toggle once the rest of setup is done.
+    has_camera = any(
+        getattr(cam, "rtsp_url", None)
+        for cam in (getattr(config, "cameras", None) or [])
+    )
+    try:
+        has_plates = bool(get_plates(config))
+    except Exception:
+        has_plates = False
+    plate_step = {
+        "title": "Register a plate",
+        "detail": "Add new plates → get alerts for your own car",
+        "done": has_plates,
+        "tab": "plates",
+        "settingsTab": None,
+        "required": False,
+    }
+    camera_step = {
+        "title": "Camera stream",
+        "detail": "Settings → Cameras → camera with an RTSP URL",
+        "done": has_camera,
+        "tab": "settings",
+        "settingsTab": "cameras",
+        "required": True,
+    }
+    mqtt_step = {
+        "title": "Destination" if mode == "continuous" else "MQTT broker",
+        "detail": "Settings → Connections → Detection Destination → MQTT Host",
+        "done": configured(getattr(config, "mqtt_server", None)),
+        "tab": "settings",
+        "settingsTab": "connections",
+        "required": True,
+    }
+    if mode == "continuous":
+        steps = [camera_step]
+        if str(getattr(config, "destination_type", "mqtt") or "mqtt").strip().lower() == "mqtt":
+            steps.append(mqtt_step)
+        steps.append(plate_step)
+        return steps
+    return [
+        {
+            "title": "Frigate host",
+            "detail": "Settings → Connections → Frigate Host",
+            "done": configured(getattr(config, "frigate_host", None)),
+            "tab": "settings",
+            "settingsTab": "connections",
+            "required": True,
+        },
+        camera_step,
+        {**mqtt_step, "detail": "Settings → Connections → Frigate MQTT Host"},
+        plate_step,
+    ]
+
+
+def _setup_data(config):
+    """Setup state for both modes so switching mode updates the checklist
+    immediately without a reload."""
+    mode = str(getattr(config, "detection_mode", "continuous") or "continuous").strip().lower()
+    if mode not in ("frigate", "continuous"):
+        mode = "continuous"
+    modes = {m: _setup_steps(config, m) for m in ("frigate", "continuous")}
+    return {
+        "mode": mode,
+        "modes": modes,
+        "needsSetup": any(not s["done"] for s in modes[mode]),
+    }
+
+
 @app.route("/", methods=["GET"])
 def get_events_api():
     events = _prepare_events()
@@ -196,6 +277,7 @@ def get_events_api():
         "plates.html",
         version=APP_VERSION,
         rows=events,
+        setup=_setup_data(config),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
         vehicle_detector_models=VEHICLE_DETECTOR_MODELS,
@@ -205,6 +287,12 @@ def get_events_api():
         guest_expiry_hours=getattr(config, "guest_plate_expiry_hours", 24) or 24,
         guest_expiry_action=getattr(config, "guest_plate_expiry_action", "disable") or "disable",
     )
+
+
+@app.route("/api/setup", methods=["GET"])
+def setup_status_api():
+    """Current first-run checklist state (used after settings saves)."""
+    return jsonify(_setup_data(config))
 
 
 @app.route("/api/metrics", methods=["GET"])

@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.12.12**
+Version: **1.13.5**
 
 ## Why I built it
 
@@ -10,8 +10,8 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 
 ## Modes
 
-- **Frigate mode** (default): subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
-- **Continuous mode**: for setups **without Frigate**. It watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings.
+- **Continuous mode** (default): watches RTSP cameras directly, gated by motion and a vehicle detector — no Frigate required. Configure `continuous_*` settings in Settings.
+- **Frigate mode**: subscribes to Frigate events over MQTT and processes only while an event is active. Zones come from Frigate event metadata.
 
 | Category | Frigate mode | Continuous mode |
 |----------|-------------|-----------------|
@@ -21,7 +21,7 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 | **Early approach** | May be missed if Frigate is slow to emit the `new` event | Captured from motion — sees the car as soon as it moves |
 | **Best for** | Setups that already run Frigate | Standalone setups without Frigate |
 
-Continuous mode can also be used **alongside Frigate** — it is the recommended way to run PlateBook because it detects cars much earlier and reads the full-resolution stream. Frigate typically detects at ~5 fps on a lower-resolution stream, which isn't enough detail for reliable license plate recognition; by the time Frigate emits an MQTT `new` message, the car may already be at or past the gate. Continuous mode watches the RTSP stream directly at full resolution and starts as soon as motion and the vehicle detector confirm a car, giving plate reads the full approach. CPU/RAM cost is the trade-off — this is why PlateBook exists.
+Continuous mode can also be used **alongside Frigate** — it is the recommended way to run PlateBook because it starts as soon as motion and the vehicle detector confirm a car, rather than waiting for Frigate's MQTT `new` event (by which time the car may already be at or past the gate). **In both modes, the processing resolution is whatever `rtsp_url` you configure for the camera** (optionally scaled by `detection_resize_factor`) — PlateBook decodes that stream directly, independent of the resolution Frigate uses internally. CPU/RAM cost is the trade-off — this is why PlateBook exists.
 
 ### Camera stream and resolution
 
@@ -226,7 +226,7 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 
 | Setting | Default | Description |
 | --- | ---: | --- |
-| `continuous_motion_threshold` | `150` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
+| `continuous_motion_threshold` | `20` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
 | `continuous_event_window_sec` | `30` | MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame). The next trigger starts a new event. |
@@ -349,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.12.12
+    image: ghcr.io/lanten111/platebook:1.13.5
     container_name: platebook
     ports:
       - "5556:5556"
