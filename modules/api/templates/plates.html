@@ -17,6 +17,8 @@
             currentDetector: {{ current_detector|tojson }},
             currentOcr: {{ current_ocr|tojson }},
             currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
+            frameSkip: {{ current_frame_skip|default(None)|tojson }},
+            resizeFactor: {{ current_resize_factor|default(None)|tojson }},
             guestExpiryHours: {{ guest_expiry_hours|default(24)|tojson }},
             guestExpiryAction: {{ guest_expiry_action|default('disable')|tojson }},
             setup: {{ setup|default({})|tojson }},
@@ -922,6 +924,10 @@
                 debugRunsLoading: false,
                 debugActiveRunId: null,
                 debugLastClip: '',
+                debugFrameSkipOverride: '',
+                debugResizeFactorOverride: '',
+                get debugFrameSkip() { return this.debugFrameSkipOverride || window.PLATEBOOK?.frameSkip ?? '—'; },
+                get debugResizeFactor() { return this.debugResizeFactorOverride || window.PLATEBOOK?.resizeFactor ?? '—'; },
                 debugZoomSrc: null,
                 debugRuns: [],
                 debugRunsTotal: 0,
@@ -1135,6 +1141,9 @@
                     const input = document.getElementById('testVideoFile');
                     const file = input && input.files && input.files[0];
                     if (!file) { this.notify('Select a video file first', 'error'); return; }
+                    // close the modal only AFTER the File object is captured —
+                    // x-if tears down the file input when the modal closes
+                    this.debugModalOpen = false;
                     this.debugLastClip = file.name;
                     this.testResult = null;
                     this.processing = true;
@@ -1758,9 +1767,11 @@
                         <div class="debug-rail-block">
                             <div class="card-header">
                                 <h2 class="card-title">Debug Runs</h2>
-                                <span style="display:flex; align-items:center; gap:6px;">
+                                <span style="display:flex; align-items:center; gap:8px; margin-left:auto;">
                                     <span class="row-spinner" x-show="$store.ui.debugRunsLoading" title="Loading runs"></span>
                                     <span class="muted" style="font-size:11px;" x-text="$store.ui.debugRunsTotal + ' run' + ($store.ui.debugRunsTotal === 1 ? '' : 's')"></span>
+                                    <button type="button" class="btn btn-ghost btn-sm" title="Refresh debug runs"
+                                            @click="$store.ui.refreshDebugRun(); $store.ui.loadDebugRuns(1)">Refresh</button>
                                 </span>
                             </div>
                             <div class="event-list scroll-slim debug-run-wrap">
@@ -1845,8 +1856,8 @@
                                 <div class="debug-run-info">
                                     <span>Mode <b x-text="$store.ui.testUploadMode === 'car' ? 'Car detection' : 'License plate recognition'"></b></span>
                                     <span>Clip <b x-text="$store.ui.debugLastClip || '—'"></b></span>
-                                    <span>Frame skip <b x-text="(document.getElementById('runFrameSkip')?.value || 'current')"></b></span>
-                                    <span>Resize <b x-text="(document.getElementById('runResizeFactor')?.value || 'current')"></b></span>
+                                    <span>Frame skip <b x-text="$store.ui.debugFrameSkip"></b></span>
+                                    <span>Resize <b x-text="$store.ui.debugResizeFactor"></b></span>
                                 </div>
                                 <div class="loader-bar" x-show="$store.ui.processing && $store.ui.progressPct !== null">
                                     <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
@@ -1953,8 +1964,8 @@
                         <div class="debug-form-section">
                             <div class="setup-section-label">3 · Overrides <span class="faint">(leave blank to use current settings)</span></div>
                             <div class="form-grid">
-                                <div><label class="label">Frame Skip</label><input type="number" id="runFrameSkip" class="input" min="1" placeholder="current"></div>
-                                <div><label class="label">Resize Factor</label><input type="number" id="runResizeFactor" class="input" step="0.05" min="0.1" max="1" placeholder="current"></div>
+                                <div><label class="label">Frame Skip</label><input type="number" id="runFrameSkip" class="input" min="1" :placeholder="$store.ui.debugFrameSkip" @input="$store.ui.debugFrameSkipOverride = $event.target.value"></div>
+                                <div><label class="label">Resize Factor</label><input type="number" id="runResizeFactor" class="input" step="0.05" min="0.1" max="1" :placeholder="$store.ui.debugResizeFactor" @input="$store.ui.debugResizeFactorOverride = $event.target.value"></div>
                                 <div><label class="label">Detector</label><select id="runDetector" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.detectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentDetector"></option></template></select></div>
                                 <div><label class="label">OCR</label><select id="runOcr" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.ocrModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentOcr"></option></template></select></div>
                                 <div><label class="label">Vehicle Model</label><select id="runVehicle" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template></select></div>
@@ -1963,7 +1974,7 @@
                         </div>
                         <div class="modal-actions" style="justify-content:flex-end;">
                             <button type="button" class="btn" @click="$store.ui.debugModalOpen = false">Cancel</button>
-                            <button type="button" class="btn btn-add" @click="$store.ui.debugModalOpen = false; $store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
+                            <button type="button" class="btn btn-add" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
                         </div>
                         <div class="help" style="margin-top:8px;">Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
                     </div>

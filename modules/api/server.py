@@ -208,6 +208,8 @@ def get_events_api():
         current_detector=getattr(fast_alpr, "plate_detector_model", None),
         current_ocr=getattr(fast_alpr, "ocr_model", None),
         current_vehicle_model=getattr(config, "continuous_vehicle_model", None),
+        current_frame_skip=getattr(config, "frame_skip", None),
+        current_resize_factor=getattr(config, "detection_resize_factor", None),
         guest_expiry_hours=getattr(config, "guest_plate_expiry_hours", 24) or 24,
         guest_expiry_action=getattr(config, "guest_plate_expiry_action", "disable") or "disable",
     )
