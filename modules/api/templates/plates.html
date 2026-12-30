@@ -920,6 +920,7 @@
                 debugModalOpen: false,
                 debugLoading: false,
                 debugRunsLoading: false,
+                debugActiveRunId: null,
                 debugLastClip: '',
                 debugZoomSrc: null,
                 debugRuns: [],
@@ -934,6 +935,39 @@
                 progressPct: null,
                 progressText: null,
                 testLogTimer: null,
+                syncDebugProgress(p) {
+                    if (!p || !p.running) {
+                        if (this.processing) {
+                            this.processing = false;
+                            this.stopTestLogs();
+                            this.loadDebugRuns(1);
+                        }
+                        return;
+                    }
+                    this.processing = true;
+                    this.debugActiveRunId = p.event_id || null;
+                    if (p.event_id && !this.debugRuns.some(r => r.event_id === p.event_id)) {
+                        this.debugRuns.unshift({
+                            event_id: p.event_id, status: 'running',
+                            settings: { debug_mode: this.testUploadMode },
+                            detected_at: new Date().toISOString().replace('T', ' ').slice(0, 23),
+                        });
+                        this.debugRunsTotal += 1;
+                    }
+                    if (p.total > 0) {
+                        this.progressPct = Math.min(100, Math.round((p.frames || 0) / p.total * 100));
+                        this.progressText = `Processing — ${this.progressPct}% (${p.frames || 0}/${p.total} frames)`;
+                    } else if ((p.frames || 0) > 0) {
+                        this.progressPct = null;
+                        this.progressText = `Processing — ${p.frames} frames`;
+                    }
+                },
+                async refreshDebugRun() {
+                    try {
+                        const resp = await fetch('/test-video/progress', { cache: 'no-store' });
+                        if (resp.ok) this.syncDebugProgress(await resp.json());
+                    } catch (e) { /* ignore transient errors */ }
+                },
                 startTestLogs() {
                     this.stopTestLogs();
                     this.testLogs = [];
@@ -946,17 +980,8 @@
                                 const el = document.getElementById('testLogBox');
                                 if (el) el.scrollTop = el.scrollHeight;
                             }
-                            const progressResp = await fetch('/test-video/progress');
-                            if (progressResp.ok) {
-                                const p = await progressResp.json();
-                                if (p.total > 0) {
-                                    this.progressPct = Math.min(100, Math.round((p.frames || 0) / p.total * 100));
-                                    this.progressText = `Processing — ${this.progressPct}% (${p.frames || 0}/${p.total} frames)`;
-                                } else if ((p.frames || 0) > 0) {
-                                    this.progressPct = null;
-                                    this.progressText = `Processing — ${p.frames} frames`;
-                                }
-                            }
+                            const progressResp = await fetch('/test-video/progress', { cache: 'no-store' });
+                            if (progressResp.ok) this.syncDebugProgress(await progressResp.json());
                         } catch (e) { /* keep polling on transient errors */ }
                     }, 1500);
                 },
@@ -964,6 +989,7 @@
                     if (this.testLogTimer) { clearInterval(this.testLogTimer); this.testLogTimer = null; }
                     this.progressPct = null;
                     this.progressText = null;
+                    this.debugActiveRunId = null;
                 },
                 backToTestUpload() {
                     this.testResult = null;
@@ -1362,7 +1388,7 @@
         });
     </script>
 </head>
-<body x-data x-init="$store.ui.startStatusPolling(); $store.ui.startStatsPolling(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
+<body x-data x-init="$store.ui.startStatusPolling(); $store.ui.startStatsPolling(); $store.ui.refreshDebugRun(); if ($store.ui.tab === 'events') $store.ui.refreshEvents(); document.body.addEventListener('htmx:afterSettle', (e) => { if (e.target.id === 'configPanel' || e.target.closest && e.target.closest('#configPanel')) window.showSettingHelp && window.showSettingHelp(); })" :class="$store.ui.sidebarCollapsed ? 'sidebar-collapsed' : ''">
     <script>
         // apply the stored sidebar state BEFORE first paint — no collapse/expand jump on reload
         if (localStorage.getItem('platebook.sidebarCollapsed') === '1') document.body.classList.add('sidebar-collapsed');
@@ -1740,9 +1766,9 @@
                             <div class="event-list scroll-slim debug-run-wrap">
                                 <template x-for="run in $store.ui.debugRuns" :key="run.event_id">
                                     <div class="event-item" :class="$store.ui.debugSelectedId === run.event_id ? 'row-selected' : ''" @click="$store.ui.selectDebugRun(run)">
-                                        <div class="event-item-title"><b class="mono" :title="run.event_id" x-text="run.event_id.replace('test-upload-', '').replace('test-', '')"></b><span class="row-spinner" x-show="run.status === 'running'" title="Running"></span></div>
+                                        <div class="event-item-title"><b class="mono" :title="run.event_id" x-text="run.event_id.replace('test-upload-', '').replace('test-', '')"></b><span class="row-spinner" x-show="$store.ui.processing && $store.ui.debugActiveRunId === run.event_id" title="Running"></span></div>
                                         <div class="event-item-meta">
-                                            <span class="badge badge-amber" x-show="run.status === 'running'">Running</span>
+                                            <span class="badge badge-amber" x-show="$store.ui.processing && $store.ui.debugActiveRunId === run.event_id">Running</span>
                                             <span class="badge" :class="(run.settings && run.settings.debug_mode === 'car') ? 'badge-amber' : 'badge-green'"
                                                   x-text="(run.settings && run.settings.debug_mode === 'car') ? 'Car' : 'ALPR'"></span>
                                             <span class="faint" x-text="(run.detected_at || '').split('.')[0].slice(5)"></span>

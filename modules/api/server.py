@@ -689,8 +689,9 @@ def cancel_test_video_api():
 
 @app.route("/test-video/progress", methods=["GET"])
 def test_video_progress_api():
-    """Live frame progress for the running debug upload."""
-    return jsonify(progress.current() or {})
+    """Live frame progress for the running debug upload (survives page reload)."""
+    current = progress.current()
+    return jsonify({"running": True, **current} if current else {"running": False})
 
 
 @app.route("/status", methods=["GET"])

@@ -782,6 +782,27 @@ def test_rerun_car_mode_accepts_vehicle_model():
     assert kwargs["debug_mode"] == "car"
 
 
+def test_test_video_progress_reports_running_flag():
+    from platebook.runtime import progress
+
+    progress.unregister("test-upload-progress-check")
+    resp = server.app.test_client().get("/test-video/progress")
+    assert resp.status_code == 200
+    assert resp.get_json() == {"running": False}
+
+    progress.register("test-upload-progress-check", total=100)
+    progress.update("test-upload-progress-check", 42)
+    try:
+        resp = server.app.test_client().get("/test-video/progress")
+        data = resp.get_json()
+        assert data["running"] is True
+        assert data["event_id"] == "test-upload-progress-check"
+        assert data["frames"] == 42
+        assert data["total"] == 100
+    finally:
+        progress.unregister("test-upload-progress-check")
+
+
 def test_status_route_returns_detection_status():
     from modules.status.detection import set_detection_status
     set_detection_status("continuous", True, "car detection running")

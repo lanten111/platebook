@@ -29,7 +29,7 @@ from platebook.runtime import cancel
 from platebook.runtime import progress
 
 from modules.configuration.settings import Config, Camera
-from modules.services.event_service import create_event
+from modules.services.event_service import create_event, update_event
 from modules.services.plate_event_service import get_plate_events_by_event
 from modules.detection.pipeline import process_stream
 
@@ -172,6 +172,9 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
             "type": "test", "camera": "test-upload", "id": event_id,
             "debug_ocr": bool(debug_ocr), "debug_mode": debug_mode,
         }))
+        # Mark the backing event as in progress from the start so a reload
+        # during a debug run can recover its state from the server.
+        update_event(config, event_id, event_processing=1)
 
         stats = {}
         wall_start = time.time()
@@ -185,6 +188,7 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         finally:
             cancel.unregister(event_id)
             progress.unregister(event_id)
+            update_event(config, event_id, event_processing=2, finished_at=datetime.now())
         if cancel.is_requested(event_id):
             stats["cancelled"] = True
             logger.info(f"[{event_id}] run cancelled by user — returning partial results")
