@@ -917,6 +917,11 @@
                     } catch (e) { this.hideLoader(); this.notify('Network error', 'error'); }
                 },
                 testResult: null,
+                debugModalOpen: false,
+                debugLoading: false,
+                debugRunsLoading: false,
+                debugLastClip: '',
+                debugZoomSrc: null,
                 debugRuns: [],
                 debugRunsTotal: 0,
                 debugPage: 1,
@@ -968,6 +973,7 @@
                 async loadDebugRuns(page) {
                     const target = page || this.debugPage || 1;
                     const offset = (target - 1) * this.debugPageSize;
+                    this.debugRunsLoading = true;
                     try {
                         const resp = await fetch(`/api/metrics?event_type=debug&limit=${this.debugPageSize}&offset=${offset}`);
                         if (!resp.ok) return;
@@ -980,6 +986,7 @@
                             await this.selectDebugRun(this.debugRuns[0]);
                         }
                     } catch (e) { /* keep the current list on transient errors */ }
+                    finally { this.debugRunsLoading = false; }
                 },
                 plateReadCount(text) {
                     const entry = ((this.testResult && this.testResult.reads && this.testResult.reads.per_plate) || [])
@@ -1000,7 +1007,9 @@
                 async selectDebugRun(row) {
                     const id = row && row.event_id;
                     if (!id) return;
-                    this.showLoader('Loading debug run...');
+                    this.debugLoading = true;
+                    this.debugSelectedId = id;
+                    this.testResult = null;
                     try {
                         const [metricsResp, platesResp] = await Promise.all([
                             fetch('/api/metrics/' + encodeURIComponent(id)),
@@ -1070,7 +1079,7 @@
                     } catch (e) {
                         this.notify('Network error', 'error');
                     } finally {
-                        this.hideLoader();
+                        this.debugLoading = false;
                     }
                 },
                 async fetchDebugPlates(eventId) {
@@ -1100,6 +1109,7 @@
                     const input = document.getElementById('testVideoFile');
                     const file = input && input.files && input.files[0];
                     if (!file) { this.notify('Select a video file first', 'error'); return; }
+                    this.debugLastClip = file.name;
                     this.testResult = null;
                     this.processing = true;
                     this.startTestLogs();
@@ -1705,186 +1715,247 @@
 
         <!-- TEST VIDEO VIEW -->
         <div x-show="$store.ui.tab === 'test'" x-cloak class="view-test">
-            <div class="card debug-outer events-outer workspace debug-workspace">
-                <div class="debug-workspace-loader" x-show="$store.ui.processing" x-cloak>
-                    <div class="loader-spinner"></div>
-                    <div class="loader-text" x-text="$store.ui.progressText || 'Processing — the run stops automatically when the clip ends'"></div>
-                    <div class="loader-bar" x-show="$store.ui.progressPct !== null">
-                        <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
-                    </div>
-                    <button class="btn btn-danger btn-sm" style="margin-top:10px;"
-                            @click="$store.ui.cancelTestVideo()">Stop</button>
-                </div>
+            <div class="card debug-outer debug-workspace">
                 <div class="workspace-top debug-top">
-                    <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>
-                    <h2 class="card-title">Debugging</h2>
+                    <div class="debug-top-left">
+                        <button class="btn btn-ghost btn-sm" @click="$store.ui.backToTestUpload()">← Back</button>
+                        <h2 class="card-title" style="margin:0;">Debugging</h2>
+                        <span class="badge" :class="$store.ui.processing ? 'badge-amber' : 'badge-green'"
+                              x-text="$store.ui.processing ? 'Processing' : 'Done'"></span>
+                    </div>
+                    <button type="button" class="btn btn-add" @click="$store.ui.debugModalOpen = true">Run Debug</button>
                 </div>
-                <div class="debug-layout workspace-grid cols-debug">
-                    <div class="debug-left-col">
-                        <div class="debug-runs-panel panel">
-                            <div class="debug-half">
-                                <div class="card-header">
-                                    <h2 class="card-title">Debug Runs</h2>
-                                    <span class="muted" style="font-size:12px;" x-text="$store.ui.debugRunsTotal + ' run' + ($store.ui.debugRunsTotal === 1 ? '' : 's')"></span>
-                                </div>
-                                <div class="event-list scroll-slim debug-run-wrap">
-                                    <template x-for="run in $store.ui.debugRuns" :key="run.event_id">
-                                        <div class="event-item" :class="$store.ui.debugSelectedId === run.event_id ? 'row-selected' : ''" @click="$store.ui.selectDebugRun(run)">
-                                            <div class="event-item-title"><b class="mono" :title="run.event_id" x-text="run.event_id"></b></div>
-                                            <div class="event-item-meta">
-                                                <span class="badge badge-blue">Debug</span>
-                                                <span class="badge" :class="(run.settings && run.settings.debug_mode === 'car') ? 'badge-amber' : 'badge-green'" x-text="(run.settings && run.settings.debug_mode === 'car') ? 'Car' : 'ALPR'"></span>
-                                                <span class="faint" x-text="(run.detected_at || '').split('.')[0]"></span>
-                                            </div>
-                                        </div>
-                                    </template>
-                                    <p x-show="!$store.ui.debugRuns.length" class="empty">No debug runs yet — run a clip below.</p>
-                                </div>
-                                <div class="debug-pager" x-show="$store.ui.debugRunsTotal > $store.ui.debugPageSize">
-                                    <button class="btn btn-ghost btn-sm" @click="$store.ui.loadDebugRuns($store.ui.debugPage - 1)" :disabled="$store.ui.debugPage &lt;= 1">Prev</button>
-                                    <span class="muted" x-text="$store.ui.debugPage + ' / ' + Math.ceil($store.ui.debugRunsTotal / $store.ui.debugPageSize)"></span>
-                                    <button class="btn btn-ghost btn-sm" @click="$store.ui.loadDebugRuns($store.ui.debugPage + 1)" :disabled="$store.ui.debugPage * $store.ui.debugPageSize &gt;= $store.ui.debugRunsTotal">Next</button>
-                                </div>
+
+                <div class="debug-layout">
+                    <!-- LEFT RAIL -->
+                    <div class="debug-rail">
+                        <div class="debug-rail-block">
+                            <div class="card-header">
+                                <h2 class="card-title">Debug Runs</h2>
+                                <span style="display:flex; align-items:center; gap:6px;">
+                                    <span class="row-spinner" x-show="$store.ui.debugRunsLoading" title="Loading runs"></span>
+                                    <span class="muted" style="font-size:11px;" x-text="$store.ui.debugRunsTotal + ' run' + ($store.ui.debugRunsTotal === 1 ? '' : 's')"></span>
+                                </span>
                             </div>
-                            <div class="debug-half debug-plates-half">
-                                <div class="card-header"><h2 class="card-title">Detected Plates (<span x-text="$store.ui.testResult ? ($store.ui.testResult.plates || []).length : 0"></span>)</h2></div>
-                                <div class="event-list debug-plate-wrap">
-                                    <template x-for="pl in ($store.ui.testResult ? $store.ui.testResult.plates : [])" :key="pl.plate_event_id">
-                                        <div class="event-item plate-row" :class="$store.ui.debugSelectedPlateId === pl.plate_event_id ? 'plate-selected' : ''" @click="$store.ui.debugSelectedPlateId = pl.plate_event_id">
-                                            <b x-text="pl.detected_plate || '—'"></b>
-                                            <span class="badge badge-green" x-text="pl.confidence || ''"></span>
-                                            <span class="faint" x-text="(pl.detected_at || '').split('.')[0]"></span>
+                            <div class="event-list scroll-slim debug-run-wrap">
+                                <template x-for="run in $store.ui.debugRuns" :key="run.event_id">
+                                    <div class="event-item" :class="$store.ui.debugSelectedId === run.event_id ? 'row-selected' : ''" @click="$store.ui.selectDebugRun(run)">
+                                        <div class="event-item-title"><b class="mono" :title="run.event_id" x-text="run.event_id.replace('test-upload-', '').replace('test-', '')"></b><span class="row-spinner" x-show="run.status === 'running'" title="Running"></span></div>
+                                        <div class="event-item-meta">
+                                            <span class="badge badge-amber" x-show="run.status === 'running'">Running</span>
+                                            <span class="badge" :class="(run.settings && run.settings.debug_mode === 'car') ? 'badge-amber' : 'badge-green'"
+                                                  x-text="(run.settings && run.settings.debug_mode === 'car') ? 'Car' : 'ALPR'"></span>
+                                            <span class="faint" x-text="(run.detected_at || '').split('.')[0].slice(5)"></span>
                                         </div>
-                                    </template>
-                                    <p x-show="!($store.ui.testResult && ($store.ui.testResult.plates || []).length)" class="muted">No plates found in this run</p>
-                                </div>
+                                    </div>
+                                </template>
+                                <p x-show="!$store.ui.debugRuns.length" class="empty">No debug runs yet — use Run Debug above.</p>
+                            </div>
+                            <div class="debug-pager" x-show="$store.ui.debugRunsTotal > $store.ui.debugPageSize">
+                                <button class="btn btn-ghost btn-sm" @click="$store.ui.loadDebugRuns($store.ui.debugPage - 1)" :disabled="$store.ui.debugPage &lt;= 1">Prev</button>
+                                <span class="muted" x-text="$store.ui.debugPage + ' / ' + Math.ceil($store.ui.debugRunsTotal / $store.ui.debugPageSize)"></span>
+                                <button class="btn btn-ghost btn-sm" @click="$store.ui.loadDebugRuns($store.ui.debugPage + 1)" :disabled="$store.ui.debugPage * $store.ui.debugPageSize &gt;= $store.ui.debugRunsTotal">Next</button>
+                            </div>
+                        </div>
+                        <div class="debug-rail-block">
+                            <div class="card-header"><h2 class="card-title">Detected Plates (<span x-text="$store.ui.testResult ? ($store.ui.testResult.plates || []).length : 0"></span>)</h2></div>
+                            <div class="event-list debug-plate-wrap">
+                                <template x-if="$store.ui.debugLoading">
+                                    <div style="display:flex; flex-direction:column; gap:6px; padding:4px 0;">
+                                        <div class="skel-row" style="animation-delay:0s"></div>
+                                        <div class="skel-row" style="animation-delay:.15s"></div>
+                                        <div class="skel-row" style="animation-delay:.3s"></div>
+                                    </div>
+                                </template>
+                                <template x-for="pl in ($store.ui.testResult ? $store.ui.testResult.plates : [])" :key="pl.plate_event_id">
+                                    <div class="event-item plate-row" :class="$store.ui.debugSelectedPlateId === pl.plate_event_id ? 'plate-selected' : ''" @click="$store.ui.debugSelectedPlateId = pl.plate_event_id">
+                                        <b x-text="pl.detected_plate || '—'"></b>
+                                        <span class="badge badge-green" x-text="pl.confidence || ''"></span>
+                                        <span class="faint" x-text="(pl.detected_at || '').split('.')[0].slice(11)"></span>
+                                    </div>
+                                </template>
+                                <p x-show="!($store.ui.testResult && ($store.ui.testResult.plates || []).length)" class="muted">No plates found in this run</p>
                             </div>
                         </div>
                     </div>
-                    <div class="debug-result-col">
-                        <template x-if="!$store.ui.testResult">
-                            <div class="panel"><div class="card-body"><p class="media-placeholder">No debug run selected — choose one from Debug Runs or use Run below.</p></div></div>
-                        </template>
-                        <template x-if="$store.ui.testResult">
-                            <div class="bench-card">
-                                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                                            <h2 class="card-title" style="font-size:15px;">Benchmark</h2>
-                                            <span class="badge" :class="$store.ui.testResult.timings.headroom >= 1.5 ? 'badge-green' : ($store.ui.testResult.timings.headroom >= 1 ? 'badge-amber' : 'badge-red')" x-text="$store.ui.testResult.timings.headroom ? $store.ui.testResult.timings.headroom + 'x realtime' : '—'"></span>
-                                        </div>
-                                        <div class="section">
-                                            <h3 class="section-title">Models</h3>
-                                            <div class="bench-stats">
-                                                <div><span class="muted">Plate detector</span><b class="mono" x-text="$store.ui.testResult.models?.plate_detector_model || '—'"></b></div>
-                                                <div><span class="muted">OCR model</span><b class="mono" x-text="$store.ui.testResult.models?.ocr_model || '—'"></b></div>
-                                                <div><span class="muted">Vehicle model</span><b class="mono" x-text="$store.ui.testResult.models?.vehicle_model || '—'"></b></div>
-                                            </div>
-                                        </div>
-                                        <div class="section">
-                                            <h3 class="section-title">Settings Snapshot</h3>
-                                            <div class="bench-stats">
-                                                <div><span class="muted">Frame skip</span><b x-text="$store.ui.testResult.settings?.frame_skip ?? '—'"></b></div>
-                                                <div><span class="muted">Resize factor</span><b x-text="$store.ui.testResult.settings?.resize_factor ?? '—'"></b></div>
-                                                <div><span class="muted">Fuzzy match</span><b x-text="$store.ui.testResult.settings?.fuzzy_match ?? '—'"></b></div>
-                                                <div><span class="muted">Timeout</span><b x-text="$store.ui.testResult.settings?.detection_timeout_in_sec ?? '—'"></b></div>
-                                                <div><span class="muted">Mode</span><b x-text="$store.ui.testResult.settings?.detection_mode ?? '—'"></b></div>
-                                                <div><span class="muted">Event window</span><b x-text="$store.ui.testResult.settings?.continuous_event_window_sec ?? '—'"></b></div>
-                                            </div>
-                                        </div>
-                                        <div class="bench-stats" style="margin-top:12px;">
-                                            <div><span class="muted">Realtime budget</span><b x-text="$store.ui.testResult.timings.realtime_budget_ms ? $store.ui.testResult.timings.realtime_budget_ms + ' ms/frame' : '—'"></b></div>
-                                            <div><span class="muted">Measured</span><b x-text="$store.ui.testResult.timings.per_frame_ms + ' ms/frame'"></b></div>
-                                            <div><span class="muted">Read/decode</span><b x-text="$store.ui.testResult.timings.read_ms + ' ms/frame'"></b></div>
-                                            <div><span class="muted">Predict</span><b x-text="$store.ui.testResult.timings.predict_ms_per_frame + ' ms/frame'"></b></div>
-                                            <div><span class="muted">Plate detector</span><b x-text="$store.ui.testResult.timings.detector_ms_per_prediction + ' ms/read'"></b></div>
-                                            <div><span class="muted">OCR</span><b x-text="$store.ui.testResult.timings.ocr_ms_per_prediction + ' ms/read'"></b></div>
-                                        </div>
-                                        <div class="bench-bars" style="margin-top:14px;">
-                                            <template x-for="bar in [
-                                                {label:'Frame budget', value:$store.ui.testResult.timings.realtime_budget_ms, cls:'ok'},
-                                                {label:'Measured total', value:$store.ui.testResult.timings.per_frame_ms, cls:'warn'},
-                                                {label:'Read/decode', value:$store.ui.testResult.timings.read_ms, cls:'dim'},
-                                                {label:'Predict', value:$store.ui.testResult.timings.predict_ms_per_frame, cls:'dim'},
-                                                {label:'Plate detect', value:$store.ui.testResult.timings.detector_ms_per_prediction, cls:'dim'},
-                                                {label:'OCR', value:$store.ui.testResult.timings.ocr_ms_per_prediction, cls:'dim'}
-                                            ]" :key="bar.label">
-                                                <div class="bench-bar-row">
-                                                    <span class="bench-bar-label" x-text="bar.label"></span>
-                                                    <div class="bench-bar"><div class="bench-bar-fill" :class="bar.cls" :style="'width:' + Math.min(100, (bar.value || 0) / ($store.ui.testResult.timings.realtime_budget_ms || 1) * 100) + '%'"></div></div>
-                                                    <span class="mono" style="width:64px; text-align:right;" x-text="bar.value ? bar.value + 'ms' : '—'"></span>
-                                                </div>
-                                            </template>
-                                        </div>
-                                        <div class="section" style="margin-top:14px;">
-                                            <h3 class="section-title">Recognition Quality</h3>
-                                            <div class="bench-stats">
-                                                <div><span class="muted">OCR accuracy</span><b x-text="$store.ui.testResult.reads?.accuracy_pct + '%'"></b></div>
-                                                <div><span class="muted">Matched registered</span><b x-text="$store.ui.testResult.reads?.frames_matched_registered + '/' + $store.ui.testResult.reads?.frames_with_read + ' frames'"></b></div>
-                                                <div><span class="muted">Distinct reads</span><b x-text="$store.ui.testResult.reads?.distinct_texts"></b></div>
-                                                <div><span class="muted">Predicted frames</span><b x-text="$store.ui.testResult.reads?.prediction_frames"></b></div>
-                                                <div><span class="muted">Frames with read</span><b x-text="$store.ui.testResult.reads?.frames_with_read"></b></div>
-                                            </div>
-                                        </div>
-                            </div>
-                        </template>
-                    </div>
-                    <div class="debug-replay-col">
-                        <template x-if="$store.ui.testResult">
-                            <div class="card debug-replay-card events-replay">
-                                <div class="panel-header"><h2 class="card-title">Replay</h2></div>
-                                <div class="card-body"><video :src="'/events/clip/' + $store.ui.testResult.event_id" controls style="width:100%;"></video></div>
-                                <template x-if="$store.ui.debugSelectedPlateId">
-                                    <div>
-                                        <div class="panel-header"><h2 class="card-title" x-text="(($store.ui.testResult.plates || []).find(p => p.plate_event_id === $store.ui.debugSelectedPlateId) || {}).detected_plate + ' - Snapshot'"></h2></div>
-                                        <div class="media-box media-16x9"><img :src="'/plate-events/snapshot/' + $store.ui.debugSelectedPlateId" alt="Selected plate"></div>
+
+                    <!-- MAIN PANE -->
+                    <div class="debug-main">
+                        <div class="debug-main-scroll">
+                            <div class="debug-replay-pane">
+                                <div class="panel-header">
+                                    <h2 class="card-title">Replay</h2>
+                                    <template x-if="$store.ui.testResult">
+                                        <span class="badge" :class="$store.ui.testResult.timings.headroom >= 1.5 ? 'badge-green' : ($store.ui.testResult.timings.headroom >= 1 ? 'badge-amber' : 'badge-red')"
+                                              x-text="$store.ui.testResult.timings.headroom ? $store.ui.testResult.timings.headroom + 'x realtime' : '—'"></span>
+                                    </template>
+                                </div>
+                                <div class="debug-video-wrap">
+                                    <template x-if="$store.ui.testResult">
+                                        <video :src="'/events/clip/' + $store.ui.testResult.event_id" controls></video>
+                                    </template>
+                                    <template x-if="!$store.ui.testResult">
+                                        <div class="debug-replay-empty" x-text="$store.ui.debugLoading ? 'Loading replay…' : ($store.ui.processing ? 'Running in background — replay will appear when the run finishes' : 'No replay selected')"></div>
+                                    </template>
+                                </div>
+                                <template x-if="$store.ui.testResult && $store.ui.debugSelectedPlateId">
+                                    <div class="debug-snapshot-row">
+                                        <b x-text="(($store.ui.testResult.plates || []).find(p => p.plate_event_id === $store.ui.debugSelectedPlateId) || {}).detected_plate + ' — Snapshot'"></b>
+                                        <img :src="'/plate-events/snapshot/' + $store.ui.debugSelectedPlateId" alt="Selected plate"
+                                             title="Click to zoom"
+                                             @click="$store.ui.debugZoomSrc = '/plate-events/snapshot/' + $store.ui.debugSelectedPlateId">
                                     </div>
                                 </template>
                             </div>
-                        </template>
+
+                            <div class="debug-run-status" :class="$store.ui.processing ? 'running' : ''">
+                                <div class="debug-run-status-head">
+                                    <span class="badge" :class="$store.ui.processing ? 'badge-amber' : 'badge-green'"
+                                          x-text="$store.ui.processing ? 'Running' : 'Done'"></span>
+                                    <span class="muted" x-text="$store.ui.progressText || ($store.ui.testResult ? $store.ui.testResult.event_id : 'Idle — no debug run in progress')"></span>
+                                    <button type="button" class="btn btn-danger btn-sm" x-show="$store.ui.processing"
+                                            @click="$store.ui.cancelTestVideo()">Stop</button>
+                                </div>
+                                <div class="debug-run-info">
+                                    <span>Mode <b x-text="$store.ui.testUploadMode === 'car' ? 'Car detection' : 'License plate recognition'"></b></span>
+                                    <span>Clip <b x-text="$store.ui.debugLastClip || '—'"></b></span>
+                                    <span>Frame skip <b x-text="(document.getElementById('runFrameSkip')?.value || 'current')"></b></span>
+                                    <span>Resize <b x-text="(document.getElementById('runResizeFactor')?.value || 'current')"></b></span>
+                                </div>
+                                <div class="loader-bar" x-show="$store.ui.processing && $store.ui.progressPct !== null">
+                                    <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
+                                </div>
+                                <pre id="testLogBox" class="logbox scroll-slim debug-log-tail"
+                                     x-show="$store.ui.processing && $store.ui.testLogs.length"
+                                     x-text="$store.ui.testLogs.join('\n')"></pre>
+                            </div>
+
+                            <div class="debug-benchmark">
+                                <template x-if="$store.ui.debugLoading">
+                                    <div class="debug-skel-block">
+                                        <div class="ed-skel" style="width:140px;"></div>
+                                        <div class="skel-row" style="max-height:44px; animation-delay:0s"></div>
+                                        <div class="skel-row" style="max-height:44px; animation-delay:.15s"></div>
+                                        <div class="skel-row" style="max-height:80px; animation-delay:.3s"></div>
+                                    </div>
+                                </template>
+                                <template x-if="!$store.ui.debugLoading && $store.ui.testResult">
+                                    <div>
+                                        <div class="debug-section">
+                                            <h3 class="ed-sec-title">Verdict</h3>
+                                            <div class="debug-verdict">
+                                                <div class="ed-row"><span class="muted">Realtime budget</span><b x-text="$store.ui.testResult.timings.realtime_budget_ms ? $store.ui.testResult.timings.realtime_budget_ms + ' ms/frame' : '—'"></b></div>
+                                                <div class="ed-row"><span class="muted">Measured</span><b x-text="$store.ui.testResult.timings.per_frame_ms != null ? $store.ui.testResult.timings.per_frame_ms + ' ms/frame' : '—'"></b></div>
+                                                <template x-for="(a, i) in ($store.ui.testResult.assessment?.rows || [])" :key="i">
+                                                    <div class="ed-row"><span class="muted" x-text="a.label"></span><b x-text="a.value"></b></div>
+                                                </template>
+                                            </div>
+                                        </div>
+                                        <div class="debug-section">
+                                            <h3 class="ed-sec-title">Timing</h3>
+                                            <div class="bench-bars">
+                                                <template x-for="bar in [
+                                                    {label:'Budget', value:$store.ui.testResult.timings.realtime_budget_ms, cls:'ok'},
+                                                    {label:'Measured total', value:$store.ui.testResult.timings.per_frame_ms, cls:$store.ui.testResult.timings.per_frame_ms > ($store.ui.testResult.timings.realtime_budget_ms || 1) ? 'bad' : ($store.ui.testResult.timings.per_frame_ms > ($store.ui.testResult.timings.realtime_budget_ms || 1) * 0.8 ? 'warn' : 'ok')},
+                                                    {label:'Read / decode', value:$store.ui.testResult.timings.read_ms, cls:'dim'},
+                                                    {label:'Predict', value:$store.ui.testResult.timings.predict_ms_per_frame, cls:'dim'},
+                                                    {label:'Plate detector', value:$store.ui.testResult.timings.detector_ms_per_prediction, cls:'dim'},
+                                                    {label:'OCR', value:$store.ui.testResult.timings.ocr_ms_per_prediction, cls:'dim'}
+                                                ]" :key="bar.label">
+                                                    <div class="bench-bar-row">
+                                                        <span class="bench-bar-label" x-text="bar.label"></span>
+                                                        <div class="bench-bar"><div class="bench-bar-fill" :class="bar.cls" :style="'width:' + Math.min(100, (bar.value || 0) / ($store.ui.testResult.timings.realtime_budget_ms || 1) * 100) + '%'"></div></div>
+                                                        <span class="mono" style="width:64px; text-align:right;" x-text="bar.value ? bar.value + 'ms' : '—'"></span>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </div>
+                                        <div class="debug-section">
+                                            <h3 class="ed-sec-title">Models &amp; Settings</h3>
+                                            <div class="debug-fields">
+                                                <div class="debug-field"><span>Plate detector</span><b class="mono" x-text="$store.ui.testResult.models?.plate_detector_model || '—'"></b></div>
+                                                <div class="debug-field"><span>OCR model</span><b class="mono" x-text="$store.ui.testResult.models?.ocr_model || '—'"></b></div>
+                                                <div class="debug-field"><span>Vehicle model</span><b class="mono" x-text="$store.ui.testResult.models?.vehicle_model || '—'"></b></div>
+                                                <div class="debug-field"><span>Frame skip</span><b x-text="$store.ui.testResult.settings?.frame_skip ?? '—'"></b></div>
+                                                <div class="debug-field"><span>Resize factor</span><b x-text="$store.ui.testResult.settings?.resize_factor ?? '—'"></b></div>
+                                                <div class="debug-field"><span>Fuzzy match</span><b x-text="$store.ui.testResult.settings?.fuzzy_match ?? '—'"></b></div>
+                                                <div class="debug-field"><span>Timeout</span><b x-text="$store.ui.testResult.settings?.detection_timeout_in_sec ?? '—'"></b></div>
+                                                <div class="debug-field"><span>Mode</span><b x-text="$store.ui.testResult.settings?.detection_mode ?? '—'"></b></div>
+                                                <div class="debug-field"><span>Event window</span><b x-text="$store.ui.testResult.settings?.continuous_event_window_sec ?? '—'"></b></div>
+                                            </div>
+                                        </div>
+                                        <div class="debug-section">
+                                            <h3 class="ed-sec-title">Recognition Quality</h3>
+                                            <div class="debug-fields">
+                                                <div class="debug-field"><span>OCR accuracy</span><b x-text="$store.ui.testResult.reads?.accuracy_pct != null ? $store.ui.testResult.reads.accuracy_pct + '%' : '—'"></b></div>
+                                                <div class="debug-field"><span>Matched registered</span><b x-text="($store.ui.testResult.reads?.frames_matched_registered != null && $store.ui.testResult.reads?.frames_with_read != null) ? $store.ui.testResult.reads.frames_matched_registered + '/' + $store.ui.testResult.reads.frames_with_read + ' frames' : '—'"></b></div>
+                                                <div class="debug-field"><span>Distinct reads</span><b x-text="$store.ui.testResult.reads?.distinct_texts ?? '—'"></b></div>
+                                                <div class="debug-field"><span>Predicted / with read</span><b x-text="($store.ui.testResult.reads?.prediction_frames != null && $store.ui.testResult.reads?.frames_with_read != null) ? $store.ui.testResult.reads.prediction_frames + ' / ' + $store.ui.testResult.reads.frames_with_read : '—'"></b></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
 
-            <!-- RUN TOOLBAR -->
-            <div class="debug-run-toolbar panel">
-                <div class="card-header"><h2 class="card-title">Run Debug</h2></div>
-                <div class="card-body">
-                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-                        <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input" style="flex:0 0 300px; min-width:200px; padding:6px 8px;">
-                        <label style="display:flex; align-items:center; gap:6px; font-size:13px;">Mode
-                            <select id="debugMode" x-model="$store.ui.testUploadMode" class="input" style="width:auto; padding:8px 10px;">
-                                <option value="alpr">License plate recognition</option>
-                                <option value="car">Car detection</option>
-                            </select>
-                        </label>
-                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Frame Skip
-                            <input type="number" id="runFrameSkip" class="input" style="width:90px; padding:6px 8px;" min="1" value="1">
-                        </label>
-                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Resize Factor
-                            <input type="number" id="runResizeFactor" class="input" style="width:90px; padding:6px 8px;" step="0.05" min="0.1" max="1" value="1">
-                        </label>
-                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Detector
-                            <select id="runDetector" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
-                                <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.detectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentDetector"></option></template>
-                            </select>
-                        </label>
-                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">OCR
-                            <select id="runOcr" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
-                                <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.ocrModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentOcr"></option></template>
-                            </select>
-                        </label>
-                        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px;">Vehicle Model
-                            <select id="runVehicle" class="input" style="width:auto; padding:6px 8px; font-size:12px;">
-                                <template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template>
-                            </select>
-                        </label>
-                        <button class="btn btn-primary" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
+            <!-- RUN DEBUG MODAL -->
+            <template x-if="$store.ui.debugModalOpen">
+                <div class="modal-overlay" @keydown.escape.window="$store.ui.debugModalOpen = false" @click.self="$store.ui.debugModalOpen = false">
+                    <div class="modal debug-run-modal">
+                        <div class="modal-title" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                            <span>Run Debug</span>
+                            <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.debugModalOpen = false">Close</button>
+                        </div>
+                        <div class="debug-form-section">
+                            <div class="setup-section-label">1 · Clip</div>
+                            <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input">
+                        </div>
+                        <div class="debug-form-section">
+                            <div class="setup-section-label">2 · Mode</div>
+                            <div class="setup-modes">
+                                <button type="button" class="setup-mode" :class="$store.ui.testUploadMode === 'alpr' ? 'active' : ''" @click="$store.ui.testUploadMode = 'alpr'">
+                                    <b>License plate recognition</b><small>Run plate detector + OCR on every prediction frame.</small>
+                                </button>
+                                <button type="button" class="setup-mode" :class="$store.ui.testUploadMode === 'car' ? 'active' : ''" @click="$store.ui.testUploadMode = 'car'">
+                                    <b>Car detection</b><small>Run only the vehicle detector to tune motion/threshold.</small>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="debug-form-section">
+                            <div class="setup-section-label">3 · Overrides <span class="faint">(leave blank to use current settings)</span></div>
+                            <div class="form-grid">
+                                <div><label class="label">Frame Skip</label><input type="number" id="runFrameSkip" class="input" min="1" placeholder="current"></div>
+                                <div><label class="label">Resize Factor</label><input type="number" id="runResizeFactor" class="input" step="0.05" min="0.1" max="1" placeholder="current"></div>
+                                <div><label class="label">Detector</label><select id="runDetector" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.detectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentDetector"></option></template></select></div>
+                                <div><label class="label">OCR</label><select id="runOcr" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.ocrModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentOcr"></option></template></select></div>
+                                <div><label class="label">Vehicle Model</label><select id="runVehicle" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template></select></div>
+                                <div><label class="label">Timeout (sec)</label><input type="number" id="runTimeout" class="input" min="1" placeholder="current"></div>
+                            </div>
+                        </div>
+                        <div class="modal-actions" style="justify-content:flex-end;">
+                            <button type="button" class="btn" @click="$store.ui.debugModalOpen = false">Cancel</button>
+                            <button type="button" class="btn btn-add" @click="$store.ui.debugModalOpen = false; $store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
+                        </div>
+                        <div class="help" style="margin-top:8px;">Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
                     </div>
-                    <div class="help" style="margin-top:8px;">Settings above apply to the next run. Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
-                    <template x-if="$store.ui.processing">
-                        <div style="margin-top:8px;"><div class="event-drop-title">Processing — live logs</div><pre id="testLogBox" class="logbox scroll-slim" style="max-height:220px; min-height:120px;" x-text="$store.ui.testLogs.join('\n')"></pre></div>
-                    </template>
                 </div>
-            </div>
+            </template>
+
+            <!-- IMAGE ZOOM LIGHTBOX -->
+            <template x-if="$store.ui.debugZoomSrc">
+                <div class="zoom-overlay" @keydown.escape.window="$store.ui.debugZoomSrc = null" @click.self="$store.ui.debugZoomSrc = null">
+                    <div class="zoom-modal">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                            <span class="muted">Snapshot</span>
+                            <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.debugZoomSrc = null">Close</button>
+                        </div>
+                        <img :src="$store.ui.debugZoomSrc" alt="Zoomed snapshot">
+                    </div>
+                </div>
+            </template>
         </div>
 
         <!-- LOGS VIEW -->
