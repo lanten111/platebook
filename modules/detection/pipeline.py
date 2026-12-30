@@ -620,7 +620,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     event_type = "frigate"
                 save_event_metrics(
                     config, event_id,
-                    getattr(config, "detection_mode", "frigate") or "frigate",
+                    getattr(config, "detection_mode", "continuous") or "continuous",
                     camera_name, detected_at, bench_timings, bench_assessment,
                     event_type=event_type,
                     models=getattr(config, "metrics_models_override", None) or {

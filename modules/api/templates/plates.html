@@ -19,6 +19,7 @@
             currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
             guestExpiryHours: {{ guest_expiry_hours|default(24)|tojson }},
             guestExpiryAction: {{ guest_expiry_action|default('disable')|tojson }},
+            setup: {{ setup|default({})|tojson }},
         };
         document.addEventListener('alpine:init', () => {
             window.configForm = function (data, vehicleObjects) {
@@ -164,6 +165,7 @@
                                 this.savedCfg = JSON.parse(JSON.stringify(out));
                                 this.saving = false;
                                 Alpine.store('ui').savingConfig = false;
+                                await Alpine.store('ui').syncSetup(true);
                                 if (restart) {
                                     Alpine.store('ui').notify('Saved — restarting to apply');
                                     Alpine.store('ui').restartApp();
@@ -193,6 +195,7 @@
                         try {
                             if (await this.saveCamerasLive()) {
                                 Alpine.store('ui').notify('Setting updated');
+                                await Alpine.store('ui').syncSetup(false);
                             } else {
                                 Alpine.store('ui').notify('Failed to update camera', 'error');
                                 cam.enabled = !cam.enabled;  // revert on failure
@@ -245,6 +248,7 @@
                         if (ok) {
                             Alpine.store('ui').closeAddCamera();
                             Alpine.store('ui').notify('Setting updated');
+                            await Alpine.store('ui').syncSetup(true);
                         } else {
                             this.cfg.cameras.shift();  // revert on failure
                             Alpine.store('ui').notify('Failed to add camera', 'error');
@@ -524,6 +528,8 @@
                 },
                 selectedType: null,
                 selected: null,
+                eventCount: {{ rows|length }},
+                get hasNoEvents() { return this.eventCount === 0; },
                 media: 'snapshot',
                 modalOpen: false,
                 modalMode: 'add',
@@ -546,6 +552,53 @@
                 toggleSidebar() {
                     this.sidebarCollapsed = !this.sidebarCollapsed;
                     localStorage.setItem('platebook.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0');
+                },
+                setup: window.PLATEBOOK?.setup || { mode: 'continuous', modes: { frigate: [], continuous: [] }, needsSetup: false },
+                setupMode: window.PLATEBOOK?.setup?.mode || 'continuous',
+                showSetup: localStorage.getItem('platebook.setupHidden') !== '1',
+                get setupSteps() { return this.setup.modes?.[this.setupMode] || []; },
+                get setupNeeded() {
+                    return this.showSetup && (this.setup.needsSetup || this.setupSteps.some(s => !s.done));
+                },
+                async chooseSetupMode(mode) {
+                    this.setupMode = mode;
+                    try {
+                        await fetch('/config', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ plate_recogniser: { detection_mode: mode } }),
+                        });
+                    } catch (e) { /* checklist still switches locally */ }
+                    await Alpine.store('ui').syncSetup(false);
+                },
+                dismissSetup() {
+                    this.showSetup = false;
+                    localStorage.setItem('platebook.setupHidden', '1');
+                },
+                async syncSetup(redirectToSetup = false) {
+                    try {
+                        const resp = await fetch('/api/setup', { cache: 'no-store' });
+                        if (!resp.ok) return false;
+                        const data = await resp.json();
+                        this.setup = data;
+                        this.setupMode = data.mode;
+                        if (data.needsSetup) {
+                            if (redirectToSetup) {
+                                this.showSetup = true;
+                                localStorage.removeItem('platebook.setupHidden');
+                                this.switchTab('events');
+                            }
+                            return true;
+                        }
+                        return false;
+                    } catch (e) { return false; }
+                },
+                async openSetupStep(step) {
+                    // persist the preselected mode before opening Settings so
+                    // Frigate-specific sections don't appear in Continuous mode
+                    await this.chooseSetupMode(this.setupMode);
+                    if (step.settingsTab) this.settingsTab = step.settingsTab;
+                    this.switchTab(step.tab || 'settings');
                 },
                 markOpen(id, isOpen) {
                     if (isOpen) this.openEventIds.add(id);
@@ -607,6 +660,7 @@
                         // otherwise land on the newest event in the list
                         const sel = this.selected;
                         const rows = Array.from(document.querySelectorAll('.event-item[data-row]'));
+                        this.eventCount = rows.length;
                         // rows without finished_at are still being recorded —
                         // while any exists, the list polls itself so statuses
                         // (Processing → Done) change without a manual reload
@@ -816,6 +870,7 @@
                             this.notify(isEdit ? 'Plate updated successfully!' : 'Plate registered successfully!');
                             this.closeModal();
                             htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
+                            await Alpine.store('ui').syncSetup(true);
                         } else {
                             const err = await resp.json().catch(() => ({}));
                             this.notify(err.error || 'Failed to save plate', 'error');
@@ -1308,8 +1363,8 @@
                         @click="$dispatch('settings-save-restart')"
                         x-text="$store.ui.savingConfig ? 'Saving...' : 'Save'"></button>
             </template>
-            <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
-            <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events'" @click="$store.ui.refreshEvents()">Refresh</button>
+            <button class="btn btn-ghost btn-sm" x-show="!$store.ui.setupNeeded" @click="$store.ui.switchTab('events')">← Events</button>
+            <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events' && !$store.ui.setupNeeded" @click="$store.ui.refreshEvents()">Refresh</button>
         </div>
     </header>
 
@@ -1344,11 +1399,62 @@
     <main class="main" :class="$store.ui.tab === 'test' ? 'main-test' : ''">
         <!-- EVENTS VIEW -->
         <div x-show="$store.ui.tab === 'events'" class="view-events">
-            <div class="card debug-outer events-outer workspace">
+            <template x-if="$store.ui.setupNeeded">
+                <div class="setup-card">
+                    <div class="setup-card-head">
+                        <div>
+                            <h2>Get started with PlateBook</h2>
+                            <p>Choose how to run detection, then complete the required settings.</p>
+                        </div>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
+                    </div>
+                    <div class="setup-section-label">1 · Choose your mode</div>
+                    <div class="setup-modes">
+                        <button type="button" class="setup-mode" :class="$store.ui.setupMode === 'continuous' ? 'active' : ''"
+                                @click="$store.ui.chooseSetupMode('continuous')">
+                            <b>Continuous mode <span class="badge badge-green" style="margin-left:6px;">Recommended</span></b>
+                            <small>Read an RTSP camera stream directly — no Frigate needed, earlier plate reads.</small>
+                        </button>
+                        <button type="button" class="setup-mode" :class="$store.ui.setupMode === 'frigate' ? 'active' : ''"
+                                @click="$store.ui.chooseSetupMode('frigate')">
+                            <b>Frigate mode</b>
+                            <small>Use your existing Frigate server for events and recordings. Needs Frigate + MQTT.</small>
+                        </button>
+                    </div>
+                    <div class="setup-compare">
+                        <table>
+                            <thead><tr><th></th><th>Continuous mode</th><th>Frigate mode</th></tr></thead>
+                            <tbody>
+                                <tr><td>Setup</td><td>RTSP camera only — no Frigate</td><td>Frigate + MQTT broker</td></tr>
+                                <tr><td>Early approach</td><td>Captured from motion — sees the car as soon as it moves</td><td>May be missed until Frigate emits a <span class="mono">new</span> event</td></tr>
+                                <tr><td>CPU / RAM</td><td>~50% of one core; ~0.5–1 GB on a 1080p/4K stream</td><td>Low — processes only during active Frigate events</td></tr>
+                                <tr><td>Best for</td><td>Standalone setups, or running alongside Frigate for earlier reads</td><td>Already running Frigate and want minimal load</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="setup-section-label">2 · Required setup <span class="faint" x-text="'(' + $store.ui.setupMode + ' mode)'"></span></div>
+                    <div class="setup-steps">
+                        <template x-for="(step, i) in $store.ui.setupSteps" :key="$store.ui.setupMode + '-' + i">
+                            <button type="button" class="setup-step" :class="step.done ? 'done' : ''"
+                                    @click="$store.ui.openSetupStep(step)">
+                                <span class="setup-mark" x-text="step.done ? '✓' : '○'"></span>
+                                <span class="setup-text">
+                                    <b x-text="step.title"></b>
+                                    <small x-text="step.detail"></small>
+                                </span>
+                                <span class="setup-go" x-show="!step.done">→</span>
+                            </button>
+                        </template>
+                    </div>
+                </div>
+            </template>
+            <div class="card debug-outer events-outer workspace" x-show="!$store.ui.setupNeeded">
                 <div class="workspace-top">
-                    <span id="detectionStatusBadge" class="badge"
-                          :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
-                          x-text="$store.ui.detectionStatusLabel"></span>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span id="detectionStatusBadge" class="badge"
+                              :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
+                              x-text="$store.ui.detectionStatusLabel"></span>
+                    </div>
                     <div class="sys-stats" x-cloak x-show="$store.ui.sys.ram !== null || $store.ui.sys.cpu_pct !== null"
                          :title="($store.ui.sys.scope === 'container' ? 'Container usage' : 'Host usage') + ' (updates every 5s)'">
                         <span class="sys-stat">CPU <b x-text="$store.ui.sys.cpu_pct == null ? '—' : $store.ui.sys.cpu_pct + '%'"></b></span>
@@ -1389,7 +1495,8 @@
                               skval(v) { return (v === null || v === undefined || v === '') ? (this.pending ? '' : '—') : v; },
                               skcls(v) { return (v === null || v === undefined || v === '') && this.pending ? 'ed-skel' : ''; },
                               }" class="bench-card">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;"
+                                 x-show="!$store.ui.hasNoEvents">
                                 <h2 class="card-title" style="font-size:14px; margin:0;">Event Details</h2>
                                 <div style="display:flex; gap:6px; align-items:center;">
                                     <span class="badge" :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
@@ -1398,7 +1505,11 @@
                                 </div>
                             </div>
 
-                            <div class="ed-scroll">
+                            <template x-if="$store.ui.hasNoEvents">
+                                <div class="ed-empty">No events recorded yet. Waiting for the first detection...</div>
+                            </template>
+
+                            <div class="ed-scroll" x-show="!$store.ui.hasNoEvents">
                                 <div class="detail-plates">
                                     <h2 class="ed-sec-title">Detected Plates</h2>
                                     <div class="event-list plate-list-scroll">
@@ -1570,7 +1681,7 @@
             <div class="card panel">
                 <div class="card-header">
                     <h2 class="card-title">Registered Plates</h2>
-                    <button class="btn btn-primary btn-sm" @click="$store.ui.openModal('add')">Register New Plate</button>
+                    <button class="btn btn-add" @click="$store.ui.openModal('add')">Add new plates</button>
                 </div>
                 <div class="card-body">
                     <div id="platesGrid" hx-get="/partials/plates" hx-trigger="load" hx-swap="innerHTML"></div>

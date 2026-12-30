@@ -4,7 +4,7 @@ from datetime import datetime
 
 _lock = threading.Lock()
 _status = {
-    "mode": "frigate",
+    "mode": "continuous",
     "running": False,
     "status": "starting",
     "since": None,
