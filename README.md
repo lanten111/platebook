@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.13.2**
+Version: **1.13.3**
 
 ## Why I built it
 
@@ -226,7 +226,7 @@ These are the settings exposed in the web UI under **Settings**; they are saved 
 
 | Setting | Default | Description |
 | --- | ---: | --- |
-| `continuous_motion_threshold` | `150` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
+| `continuous_motion_threshold` | `20` | Changed pixels on a 160x90 motion frame needed to arm detection. Keep it just above the camera's noise floor; higher is less sensitive. |
 | `continuous_vehicle_confidence` | `0.5` | Minimum detector confidence to confirm motion was a vehicle. Lower it (e.g. `0.3`) when cars drive by unconfirmed. |
 | `continuous_vehicle_model` | `rf-detr-nano-384-coco` | Vehicle detector used for confirmation. |
 | `continuous_event_window_sec` | `30` | MAXIMUM episode length. The episode also ends early when the vehicle model stops seeing the car (e.g. it left the frame). The next trigger starts a new event. |
@@ -349,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.13.2
+    image: ghcr.io/lanten111/platebook:1.13.3
     container_name: platebook
     ports:
       - "5556:5556"

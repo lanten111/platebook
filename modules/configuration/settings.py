@@ -76,7 +76,7 @@ class Config:
     detection_resize_factor: Optional[float] = 1.0
     frame_skip: Optional[int] = None
     detection_mode: str = "frigate"
-    continuous_motion_threshold: int = 150
+    continuous_motion_threshold: int = 20
     continuous_event_window_sec: int = 30
     continuous_vehicle_model: str = "rf-detr-nano-384-coco"
     continuous_vehicle_confidence: float = 0.5
@@ -127,7 +127,7 @@ DEFAULT_CONFIG = {
         "detection_timeout_in_sec": 120,
         "frame_skip": 5,
         "detection_mode": "frigate",
-        "continuous_motion_threshold": 150,
+        "continuous_motion_threshold": 20,
         "continuous_event_window_sec": 30,
         "continuous_vehicle_model": "rf-detr-nano-384-coco",
         "continuous_retrigger_sec": 60,
@@ -372,7 +372,7 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         replay_executor=replay_executor,
         frame_skip=data.get("plate_recogniser", {}).get("frame_skip", 5),
         detection_mode=data.get("plate_recogniser", {}).get("detection_mode", "frigate") or "frigate",
-        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 150)),
+        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 20)),
         continuous_event_window_sec=int(data.get("plate_recogniser", {}).get("continuous_event_window_sec", 30)),
         continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
         continuous_retrigger_sec=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_retrigger_sec", 60) or 0))),

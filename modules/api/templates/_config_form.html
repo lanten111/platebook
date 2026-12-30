@@ -7,8 +7,8 @@
             <button type="button" :class="$store.ui.settingsTab === 'server' ? 'active' : ''" @click="$store.ui.settingsTab = 'server'">Server</button>
         </div>
         <div class="settings-cols">
-        <!-- CONNECTION -->
-        <div class="card panel" x-show="$store.ui.settingsTab === 'connections'">
+        <!-- CONNECTION (Frigate mode only) -->
+        <div class="card panel" x-show="$store.ui.settingsTab === 'connections' && cfg.detection_mode !== 'continuous'">
             <div class="card-header"><h2 class="card-title">Connections</h2></div>
             <div class="card-body">
                 <div class="form-grid">
@@ -81,7 +81,6 @@
                         </template>
                     </template>
                 </div>
-                <p class="muted" x-show="cfg.detection_mode === 'continuous'" style="margin:0;">MQTT broker settings are under Detection Destination in Continuous mode.</p>
             </div>
         </div>
 
@@ -113,11 +112,7 @@
                 </template>
                 <template x-if="cfg.destination_type === 'mqtt' && cfg.detection_mode === 'continuous'">
                     <div class="form-grid" style="margin-top:12px;">
-                        <div title="Base topic for published detection results, e.g. homeassistant.">
-                            <label class="label">Result topic</label>
-                            <input type="text" x-model="cfg.discovery_topic" class="input mono">
-                        </div>
-                        <div title="MQTT broker used to publish detection results.">
+                        <div class="mqtt-full-row" title="MQTT broker used to publish detection results.">
                             <div class="host-port-row">
                                 <div style="flex:1;">
                                     <label class="label">MQTT Host</label>
@@ -128,6 +123,10 @@
                                     <input type="number" x-model.number="cfg.mqtt_port" class="input" style="width:120px;">
                                 </div>
                             </div>
+                        </div>
+                        <div title="Base topic for published detection results, e.g. homeassistant.">
+                            <label class="label">Result topic</label>
+                            <input type="text" x-model="cfg.discovery_topic" class="input mono">
                         </div>
                         <div class="toggle-row">
                             <label class="toggle">

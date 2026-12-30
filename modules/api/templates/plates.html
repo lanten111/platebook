@@ -554,13 +554,15 @@
                     localStorage.setItem('platebook.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0');
                 },
                 setup: window.PLATEBOOK?.setup || { mode: 'frigate', modes: { frigate: [], continuous: [] }, needsSetup: false },
-                setupMode: window.PLATEBOOK?.setup?.mode || 'frigate',
+                setupMode: window.PLATEBOOK?.setup?.needsSetup ? 'continuous' : (window.PLATEBOOK?.setup?.mode || 'continuous'),
+                showModeCompare: false,
                 showSetup: localStorage.getItem('platebook.setupHidden') !== '1',
                 get setupSteps() { return this.setup.modes?.[this.setupMode] || []; },
                 get setupNeeded() {
                     return this.showSetup && (this.setup.needsSetup || this.setupSteps.some(s => !s.done));
                 },
                 async chooseSetupMode(mode) {
+                    this._setupModeChosen = true;
                     if (this.setupMode === mode) return;
                     this.setupMode = mode;
                     try {
@@ -582,7 +584,7 @@
                         if (!resp.ok) return false;
                         const data = await resp.json();
                         this.setup = data;
-                        this.setupMode = data.mode;
+                        if (!data.needsSetup || this._setupModeChosen) this.setupMode = data.mode;
                         if (data.needsSetup) {
                             if (redirectToSetup) {
                                 this.showSetup = true;
@@ -1361,8 +1363,8 @@
                         @click="$dispatch('settings-save-restart')"
                         x-text="$store.ui.savingConfig ? 'Saving...' : 'Save'"></button>
             </template>
-            <button class="btn btn-ghost btn-sm" @click="$store.ui.switchTab('events')">← Events</button>
-            <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events'" @click="$store.ui.refreshEvents()">Refresh</button>
+            <button class="btn btn-ghost btn-sm" x-show="!$store.ui.setupNeeded" @click="$store.ui.switchTab('events')">← Events</button>
+            <button class="btn btn-ghost btn-sm" x-show="$store.ui.tab === 'events' && !$store.ui.setupNeeded" @click="$store.ui.refreshEvents()">Refresh</button>
         </div>
     </header>
 
@@ -1404,21 +1406,41 @@
                             <h2>Get started with PlateBook</h2>
                             <p>Choose how to run detection, then complete the required settings.</p>
                         </div>
-                        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
+                        <div style="display:flex; gap:8px;">
+                            <button type="button" class="btn btn-ghost btn-sm"
+                                    @click="$store.ui.showModeCompare = !$store.ui.showModeCompare"
+                                    x-text="$store.ui.showModeCompare ? 'Hide comparison' : 'Compare modes'"></button>
+                            <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
+                        </div>
                     </div>
                     <div class="setup-section-label">1 · Choose your mode</div>
                     <div class="setup-modes">
+                        <button type="button" class="setup-mode" :class="$store.ui.setupMode === 'continuous' ? 'active' : ''"
+                                @click="$store.ui.chooseSetupMode('continuous')">
+                            <b>Continuous mode <span class="badge badge-green" style="margin-left:6px;">Recommended</span></b>
+                            <small>Read an RTSP camera stream directly — no Frigate needed, earlier plate reads.</small>
+                        </button>
                         <button type="button" class="setup-mode" :class="$store.ui.setupMode === 'frigate' ? 'active' : ''"
                                 @click="$store.ui.chooseSetupMode('frigate')">
                             <b>Frigate mode</b>
                             <small>Use your existing Frigate server for events and recordings. Needs Frigate + MQTT.</small>
                         </button>
-                        <button type="button" class="setup-mode" :class="$store.ui.setupMode === 'continuous' ? 'active' : ''"
-                                @click="$store.ui.chooseSetupMode('continuous')">
-                            <b>Continuous mode</b>
-                            <small>Read an RTSP camera stream directly — no Frigate needed, earlier plate reads.</small>
-                        </button>
                     </div>
+                    <template x-if="$store.ui.showModeCompare">
+                        <div class="setup-compare">
+                            <table>
+                                <thead><tr><th></th><th>Continuous mode</th><th>Frigate mode</th></tr></thead>
+                                <tbody>
+                                    <tr><td>Setup</td><td>RTSP camera only — no Frigate</td><td>Frigate + MQTT broker</td></tr>
+                                    <tr><td>Early approach</td><td>Captured from motion — sees the car as soon as it moves</td><td>May be missed until Frigate emits a <span class="mono">new</span> event</td></tr>
+                                    <tr><td>Plate detail</td><td>Full-resolution stream</td><td>Frigate's lower-fps, lower-res stream</td></tr>
+                                    <tr><td>CPU / RAM</td><td>~50% of one core; ~0.5–1 GB on a 1080p/4K stream</td><td>Low — processes only during active Frigate events</td></tr>
+                                    <tr><td>Best for</td><td>Standalone setups, or running alongside Frigate for earlier reads</td><td>Already running Frigate and want minimal load</td></tr>
+                                </tbody>
+                            </table>
+                            <p class="muted">Continuous mode is recommended: it reads plates earlier and at full resolution. CPU/RAM is the trade-off — use a go2rtc sub stream if memory is tight.</p>
+                        </div>
+                    </template>
                     <div class="setup-section-label">2 · Required setup <span class="faint" x-text="'(' + $store.ui.setupMode + ' mode)'"></span></div>
                     <div class="setup-steps">
                         <template x-for="(step, i) in $store.ui.setupSteps" :key="$store.ui.setupMode + '-' + i">
