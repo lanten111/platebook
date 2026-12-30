@@ -555,7 +555,6 @@
                 },
                 setup: window.PLATEBOOK?.setup || { mode: 'frigate', modes: { frigate: [], continuous: [] }, needsSetup: false },
                 setupMode: window.PLATEBOOK?.setup?.needsSetup ? 'continuous' : (window.PLATEBOOK?.setup?.mode || 'continuous'),
-                showModeCompare: false,
                 showSetup: localStorage.getItem('platebook.setupHidden') !== '1',
                 get setupSteps() { return this.setup.modes?.[this.setupMode] || []; },
                 get setupNeeded() {
@@ -1406,12 +1405,7 @@
                             <h2>Get started with PlateBook</h2>
                             <p>Choose how to run detection, then complete the required settings.</p>
                         </div>
-                        <div style="display:flex; gap:8px;">
-                            <button type="button" class="btn btn-ghost btn-sm"
-                                    @click="$store.ui.showModeCompare = !$store.ui.showModeCompare"
-                                    x-text="$store.ui.showModeCompare ? 'Hide comparison' : 'Compare modes'"></button>
-                            <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
-                        </div>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.dismissSetup()">Hide</button>
                     </div>
                     <div class="setup-section-label">1 · Choose your mode</div>
                     <div class="setup-modes">
@@ -1426,21 +1420,17 @@
                             <small>Use your existing Frigate server for events and recordings. Needs Frigate + MQTT.</small>
                         </button>
                     </div>
-                    <template x-if="$store.ui.showModeCompare">
-                        <div class="setup-compare">
-                            <table>
-                                <thead><tr><th></th><th>Continuous mode</th><th>Frigate mode</th></tr></thead>
-                                <tbody>
-                                    <tr><td>Setup</td><td>RTSP camera only — no Frigate</td><td>Frigate + MQTT broker</td></tr>
-                                    <tr><td>Early approach</td><td>Captured from motion — sees the car as soon as it moves</td><td>May be missed until Frigate emits a <span class="mono">new</span> event</td></tr>
-                                    <tr><td>Plate detail</td><td>Full-resolution stream</td><td>Frigate's lower-fps, lower-res stream</td></tr>
-                                    <tr><td>CPU / RAM</td><td>~50% of one core; ~0.5–1 GB on a 1080p/4K stream</td><td>Low — processes only during active Frigate events</td></tr>
-                                    <tr><td>Best for</td><td>Standalone setups, or running alongside Frigate for earlier reads</td><td>Already running Frigate and want minimal load</td></tr>
-                                </tbody>
-                            </table>
-                            <p class="muted">Continuous mode is recommended: it reads plates earlier and at full resolution. CPU/RAM is the trade-off — use a go2rtc sub stream if memory is tight.</p>
-                        </div>
-                    </template>
+                    <div class="setup-compare">
+                        <table>
+                            <thead><tr><th></th><th>Continuous mode</th><th>Frigate mode</th></tr></thead>
+                            <tbody>
+                                <tr><td>Setup</td><td>RTSP camera only — no Frigate</td><td>Frigate + MQTT broker</td></tr>
+                                <tr><td>Early approach</td><td>Captured from motion — sees the car as soon as it moves</td><td>May be missed until Frigate emits a <span class="mono">new</span> event</td></tr>
+                                <tr><td>CPU / RAM</td><td>~50% of one core; ~0.5–1 GB on a 1080p/4K stream</td><td>Low — processes only during active Frigate events</td></tr>
+                                <tr><td>Best for</td><td>Standalone setups, or running alongside Frigate for earlier reads</td><td>Already running Frigate and want minimal load</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                     <div class="setup-section-label">2 · Required setup <span class="faint" x-text="'(' + $store.ui.setupMode + ' mode)'"></span></div>
                     <div class="setup-steps">
                         <template x-for="(step, i) in $store.ui.setupSteps" :key="$store.ui.setupMode + '-' + i">

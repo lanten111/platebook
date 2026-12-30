@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.13.3**
+Version: **1.13.4**
 
 ## Why I built it
 
@@ -21,7 +21,7 @@ I wrote this for myself first. I wanted plate recognition that worked reliably w
 | **Early approach** | May be missed if Frigate is slow to emit the `new` event | Captured from motion — sees the car as soon as it moves |
 | **Best for** | Setups that already run Frigate | Standalone setups without Frigate |
 
-Continuous mode can also be used **alongside Frigate** — it is the recommended way to run PlateBook because it detects cars much earlier and reads the full-resolution stream. Frigate typically detects at ~5 fps on a lower-resolution stream, which isn't enough detail for reliable license plate recognition; by the time Frigate emits an MQTT `new` message, the car may already be at or past the gate. Continuous mode watches the RTSP stream directly at full resolution and starts as soon as motion and the vehicle detector confirm a car, giving plate reads the full approach. CPU/RAM cost is the trade-off — this is why PlateBook exists.
+Continuous mode can also be used **alongside Frigate** — it is the recommended way to run PlateBook because it starts as soon as motion and the vehicle detector confirm a car, rather than waiting for Frigate's MQTT `new` event (by which time the car may already be at or past the gate). **In both modes, the processing resolution is whatever `rtsp_url` you configure for the camera** (optionally scaled by `detection_resize_factor`) — PlateBook decodes that stream directly, independent of the resolution Frigate uses internally. CPU/RAM cost is the trade-off — this is why PlateBook exists.
 
 ### Camera stream and resolution
 
@@ -349,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.13.3
+    image: ghcr.io/lanten111/platebook:1.13.4
     container_name: platebook
     ports:
       - "5556:5556"
