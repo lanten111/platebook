@@ -29,6 +29,7 @@ from platebook.zones import (
     vehicle_anchor,
     zones_at,
 )
+from modules.replay.recorder import DedicatedRecorder
 from modules.services.event_service import get_event, update_event
 
 CAR_BOX_GROWTH_RATIO = 0.15  # box area must change ±15% across the tick window before the direction verdict is trusted
@@ -217,6 +218,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     rec_path = os.path.join(config.clips_path, f"{event_id}.mp4")
     recorder = None
     recording = False
+    dedicated_recorder = None  # full-rate passive recorder on its own RTSP connection
+    prime_snapshot = list(prime_frames)
     rec_skip = 25  # skip the first ~1s: RTSP frames decoded mid-GOP are artifacts
     rec_skip_deadline = 1.5  # ...but never skip more than this many seconds of footage
 
@@ -274,14 +277,17 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         resized_frames += 1
         return scaled
 
+    def _rec_resolution():
+        rec_w = min(processing_resolution[0], 960)
+        return (rec_w, int(processing_resolution[1] * rec_w / processing_resolution[0])) \
+            if processing_resolution[0] > rec_w else processing_resolution
+
     def _ensure_recorder():
         """Create the clip writer on the first frame worth recording."""
         nonlocal recorder, recording, rec_res
         if recorder is not None:
             return
-        rec_w = min(processing_resolution[0], 960)
-        rec_res = (rec_w, int(processing_resolution[1] * rec_w / processing_resolution[0])) \
-            if processing_resolution[0] > rec_w else processing_resolution
+        rec_res = _rec_resolution()
         recorder = cv2.VideoWriter(rec_path, cv2.VideoWriter_fourcc(*"mp4v"), app_fps, rec_res)
         recording = recorder.isOpened()
     try:
@@ -347,6 +353,17 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         f"[{event_id}] CAP_PROP reported {cap_w}x{cap_h} but frames are "
                         f"{width}x{height} — using the decoded frame size"
                     )
+                # Record on a dedicated RTSP connection so inference never
+                # steals frames from the replay. Falls back to the inline
+                # recorder for file/test sources with no rtsp_url.
+                rec_res = _rec_resolution()
+                rtsp_url = getattr(current_camera, "rtsp_url", None)
+                if rtsp_url and not event_id.startswith("test-"):
+                    dedicated_recorder = DedicatedRecorder(
+                        rtsp_url, rec_path, rec_res, prime_snapshot, app_fps)
+                    dedicated_recorder.start()
+                    t_first_record = time.time()
+                    rec_first_frame = 1
             # Detection-sized copy is created only for frames that need it.
             detect_frame = None
 
@@ -431,7 +448,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 or (t_first_read is not None
                     and time.time() - t_first_read > rec_skip_deadline)
             )
-            if rec_go:
+            if dedicated_recorder is None and rec_go:
                 # skip the RTSP startup artifacts, but bound the skip by TIME:
                 # 25 frames at a starved capture rate (3-5fps) is 5-8 SECONDS
                 # of real footage dropped at the start of every clip
@@ -563,11 +580,16 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         # which would inflate the rate and time-compress the replay
         real_fps = app_fps
         try:
-            rec_frames = max(0, frame_count - rec_skip)
-            if t_first_record and rec_frames:
-                elapsed = time.time() - t_first_record
+            if dedicated_recorder is not None and dedicated_recorder.frames_written:
+                elapsed = time.time() - (dedicated_recorder.started_at or t_first_record or time.time())
                 if elapsed > 0.5:
-                    real_fps = rec_frames / elapsed
+                    real_fps = dedicated_recorder.frames_written / elapsed
+            else:
+                rec_frames = max(0, frame_count - rec_skip)
+                if t_first_record and rec_frames:
+                    elapsed = time.time() - t_first_record
+                    if elapsed > 0.5:
+                        real_fps = rec_frames / elapsed
         except Exception:
             pass
         # Replay playback uses the source's nominal fps — the rate the clip
@@ -661,6 +683,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 )
             except Exception as exc:
                 logger.warning(f"[{event_id}] could not store event benchmark: {exc}")
+        if dedicated_recorder is not None:
+            dedicated_recorder.stop()
         if recorder is not None:
             recorder.release()
         if finalize_event:
@@ -670,7 +694,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 from modules.replay.overlay import burn_overlay_replay, burn_overlay_replay_local
                 # the clip's first frame is the first frame written by the
                 # recorder — variable now that the artifact skip is time-bounded
-                burn_offset = (rec_first_frame - 1) if rec_first_frame is not None else rec_skip
+                burn_offset = 0 if dedicated_recorder else (
+                    (rec_first_frame - 1) if rec_first_frame is not None else rec_skip)
                 if event_id.startswith("test-"):
                     # synchronous: the debug result screen needs the replay ready
                     burn_overlay_replay_local(
