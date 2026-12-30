@@ -531,6 +531,10 @@
                 selectedType: null,
                 selected: null,
                 eventCount: {{ rows|length }},
+                eventRows: {{ rows|length }},
+                eventsTotal: {{ events_total }},
+                eventsPageSize: 10,
+                eventsLoadingMore: false,
                 get hasNoEvents() { return this.eventCount === 0; },
                 media: 'snapshot',
                 modalOpen: false,
@@ -642,6 +646,30 @@
                     setTimeout(poll, 1200);
                     setInterval(poll, 5000);
                 },
+                async loadMoreEvents() {
+                    if (this.eventsLoadingMore || this.eventRows >= this.eventsTotal) return;
+                    this.eventsLoadingMore = true;
+                    try {
+                        const resp = await fetch(`/partials/events?limit=${this.eventsPageSize}&offset=${this.eventRows}`, { cache: 'no-store' });
+                        if (!resp.ok) return;
+                        const html = await resp.text();
+                        const tmp = document.createElement('div');
+                        tmp.innerHTML = html;
+                        const list = document.querySelector('#eventsCard .event-list');
+                        const added = Array.from(tmp.querySelectorAll('.event-item[data-row]'));
+                        if (list) added.forEach(row => list.appendChild(row));
+                        this.eventRows = document.querySelectorAll('#eventsCard .event-item[data-row]').length;
+                        this.eventCount = this.eventRows;
+                        this.eventsTotal = parseInt((tmp.querySelector('#eventCount')?.textContent || '0').replace(/[^0-9]/g, '')) || this.eventsTotal;
+                        applyEventFilter();
+                        applyEventVisibility();
+                        if (!this.selected && added.length) {
+                            try { this.select('event', JSON.parse(added[0].dataset.row)); } catch (e) { /* ignore */ }
+                        }
+                        await populatePlateFilter();
+                    } catch (e) { /* keep current rows on transient errors */ }
+                    finally { this.eventsLoadingMore = false; }
+                },
                 async refreshEvents() {
                     if (this.refreshingEvents) return;
                     this.refreshingEvents = true;
@@ -649,8 +677,10 @@
                         const prevFilter = document.getElementById('eventFilter')?.value;
                         const listEl = document.querySelector('#eventsCard .event-list');
                         const scrollTop = listEl ? listEl.scrollTop : 0;
-                        // the partial is a bare <div class="card">; innerHTML keeps the wrapper alive for repeated refreshes
-                        await htmx.ajax('GET', '/partials/events', { target: '#eventsCard', swap: 'innerHTML' });
+                        // fetch only the loaded page size (default 10), not all history
+                        const limit = Math.min(Math.max(this.eventRows || 10, 10), 100);
+                        await htmx.ajax('GET', `/partials/events?limit=${limit}&offset=0`,
+                                        { target: '#eventsCard', swap: 'innerHTML' });
                         await this.refreshDetectionStatus();
                         await populatePlateFilter();
                         const select = document.getElementById('eventFilter');
@@ -664,6 +694,8 @@
                         const sel = this.selected;
                         const rows = Array.from(document.querySelectorAll('.event-item[data-row]'));
                         this.eventCount = rows.length;
+                        this.eventRows = rows.length;
+                        this.eventsTotal = parseInt((document.getElementById('eventCount')?.textContent || '0').replace(/[^0-9]/g, '')) || this.eventCount;
                         // rows without finished_at are still being recorded —
                         // while any exists, the list polls itself so statuses
                         // (Processing → Done) change without a manual reload
@@ -924,6 +956,7 @@
                 debugRunsLoading: false,
                 debugActiveRunId: null,
                 debugLastClip: '',
+                debugFile: null,
                 debugFrameSkipOverride: '',
                 debugResizeFactorOverride: '',
                 get debugFrameSkip() { return this.debugFrameSkipOverride || (window.PLATEBOOK?.frameSkip ?? '—'); },
@@ -932,7 +965,7 @@
                 debugRuns: [],
                 debugRunsTotal: 0,
                 debugPage: 1,
-                debugPageSize: 20,
+                debugPageSize: 10,
                 debugSelectedId: null,
                 debugSelectedPlateId: null,
                 testUploadMode: 'car',
@@ -1139,10 +1172,10 @@
                 },
                 async uploadTestVideo() {
                     const input = document.getElementById('testVideoFile');
-                    const file = input && input.files && input.files[0];
+                    const file = (input && input.files && input.files[0]) || this.debugFile;
                     if (!file) { this.notify('Select a video file first', 'error'); return; }
-                    // close the modal only AFTER the File object is captured —
-                    // x-if tears down the file input when the modal closes
+                    // keep the File in the store too — x-if tears down the
+                    // modal's input as soon as it closes
                     this.debugModalOpen = false;
                     this.debugLastClip = file.name;
                     this.testResult = null;
@@ -1198,6 +1231,7 @@
                         this.notify('Network error', 'error');
                     } finally {
                         this.processing = false;
+                        this.debugFile = null;
                         this.stopTestLogs();
                     }
                 },
@@ -1948,7 +1982,8 @@
                         </div>
                         <div class="debug-form-section">
                             <div class="setup-section-label">1 · Clip</div>
-                            <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input">
+                            <input type="file" id="testVideoFile" accept="video/mp4,video/avi,video/x-matroska,video/quicktime,video/webm" class="input"
+                                   @change="$store.ui.debugFile = $event.target.files[0] || null">
                         </div>
                         <div class="debug-form-section">
                             <div class="setup-section-label">2 · Mode</div>

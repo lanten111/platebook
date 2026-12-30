@@ -782,6 +782,31 @@ def test_rerun_car_mode_accepts_vehicle_model():
     assert kwargs["debug_mode"] == "car"
 
 
+@patch("modules.api.server.get_metrics_for_events", return_value={})
+@patch("modules.api.server.get_events")
+def test_events_api_paginates_with_ten_per_page(mock_get_events, mock_metrics):
+    mock_get_events.return_value = [
+        {"created_at": f"2026-01-{i:02d} 00:00:00.000000", "event_id": f"e{i}"}
+        for i in range(25, 0, -1)
+    ]
+    server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
+    client = server.app.test_client()
+
+    resp = client.get("/api/events")
+    data = resp.get_json()
+    assert resp.status_code == 200
+    assert data["total"] == 25
+    assert data["limit"] == 10 and data["offset"] == 0
+    assert [r["event_id"] for r in data["rows"]] == [f"e{i}" for i in range(25, 15, -1)]
+
+    resp2 = client.get("/api/events?limit=10&offset=10")
+    data2 = resp2.get_json()
+    assert [r["event_id"] for r in data2["rows"]] == [f"e{i}" for i in range(15, 5, -1)]
+
+    # metrics are fetched only for the page, not all 25 events
+    assert len(mock_metrics.call_args.args[1]) == 10
+
+
 def test_test_video_progress_reports_running_flag():
     from platebook.runtime import progress
 

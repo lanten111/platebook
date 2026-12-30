@@ -1,7 +1,7 @@
 <div class="card panel">
     <div class="card-header">
         <h2 class="card-title">Events</h2>
-        <span class="muted" style="font-size:12px;" id="eventCount">({{ rows|length }})</span>
+        <span class="muted" style="font-size:12px;" id="eventCount">({{ total }})</span>
         <select id="eventFilter" class="input" style="width:auto; padding:6px 10px; font-size:12.5px; margin-left:10px;"
                 @change="applyEventFilter()">
             <option value="all">All events</option>
@@ -35,6 +35,11 @@
         {% if not rows %}
         <p class="empty">No events recorded yet. Waiting for the first detection...</p>
         {% endif %}
+    </div>
+    <div class="events-load-more" x-show="$store.ui.eventRows < $store.ui.eventsTotal">
+        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.loadMoreEvents()"
+                :disabled="$store.ui.eventsLoadingMore">Load more</button>
+        <span class="muted" x-text="$store.ui.eventRows + ' / ' + $store.ui.eventsTotal"></span>
     </div>
     <div id="pagination" class="pagination"></div>
 </div>

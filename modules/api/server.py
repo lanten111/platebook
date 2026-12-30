@@ -125,14 +125,17 @@ def _sorted_plates():
     )
 
 
-def _prepare_events():
-    """Load, enrich and sort the events shown in the Events view."""
+def _prepare_events(limit=None, offset=0):
+    """Load, enrich and sort a page of events; returns (rows, total)."""
     events = get_events(config)
 
     # synthetic benchmark uploads stay out of the Events view; flow-test
     # (test-trigger) events are real end-to-end runs and remain listed
     events = [e for e in events
               if not str(e.get("event_id") or "").startswith("test-upload-")]
+    events.sort(key=lambda x: datetime.strptime(x["created_at"], "%Y-%m-%d %H:%M:%S.%f"), reverse=True)
+    total = len(events)
+    page = events[offset:offset + limit] if limit is not None else events
 
     # map event_id -> registered plate numbers that matched it (for filtering)
     matched_plates = {}
@@ -146,9 +149,10 @@ def _prepare_events():
     except Exception as e:
         logger.warning(f"Failed to build matched-plate map: {e}")
 
-    metrics_by_event = get_metrics_for_events(config, [e.get("event_id") for e in events])
+    # only load metrics for the page being rendered
+    metrics_by_event = get_metrics_for_events(config, [e.get("event_id") for e in page])
 
-    for event in events:
+    for event in page:
         if event.get("detect_event_id"):
             event["clip"] = f"http://{config.server_host}:{config.server_port}/clip/{event['detect_event_id']}"
         event["matched_plates"] = sorted(matched_plates.get(event.get("event_id"), set()))
@@ -175,32 +179,46 @@ def _prepare_events():
         event.pop("id", None)
         event.pop("message", None)
 
-    return sorted(
-        events,
-        key=lambda x: datetime.strptime(x["created_at"], "%Y-%m-%d %H:%M:%S.%f"),
-        reverse=True,
-    )
+    return page, total
+
+
+def _events_page_args(default_limit=10):
+    try:
+        limit = min(max(int(request.args.get("limit", default_limit)), 1), 100)
+    except (TypeError, ValueError):
+        limit = default_limit
+    try:
+        offset = max(int(request.args.get("offset", 0)), 0)
+    except (TypeError, ValueError):
+        offset = 0
+    return limit, offset
+
+
+@app.route("/api/events", methods=["GET"])
+def events_api():
+    """Paginated event list for the Events view."""
+    limit, offset = _events_page_args()
+    rows, total = _prepare_events(limit=limit, offset=offset)
+    return jsonify({"rows": rows, "total": total, "limit": limit, "offset": offset})
 
 
 @app.route("/partials/events", methods=["GET"])
 def get_events_partial():
-    return render_template("_events_card.html", rows=_prepare_events())
-
-
-# shared with the continuous watcher (setup_needed)
-from platebook.setup_check import setup_data as _setup_data
-from platebook.setup_check import setup_steps as _setup_steps
+    limit, offset = _events_page_args()
+    rows, total = _prepare_events(limit=limit, offset=offset)
+    return render_template("_events_card.html", rows=rows, total=total, limit=limit, offset=offset)
 
 
 @app.route("/", methods=["GET"])
 def get_events_api():
-    events = _prepare_events()
+    rows, events_total = _prepare_events(limit=10)
     fast_alpr = getattr(config, "fast_alpr", None)
     from modules.version import APP_VERSION
     return render_template(
         "plates.html",
         version=APP_VERSION,
-        rows=events,
+        rows=rows,
+        events_total=events_total,
         setup=_setup_data(config),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
@@ -213,6 +231,11 @@ def get_events_api():
         guest_expiry_hours=getattr(config, "guest_plate_expiry_hours", 24) or 24,
         guest_expiry_action=getattr(config, "guest_plate_expiry_action", "disable") or "disable",
     )
+
+
+# shared with the continuous watcher (setup_needed)
+from platebook.setup_check import setup_data as _setup_data
+from platebook.setup_check import setup_steps as _setup_steps
 
 
 @app.route("/api/setup", methods=["GET"])
