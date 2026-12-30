@@ -562,6 +562,7 @@
                 },
                 async chooseSetupMode(mode) {
                     this.setupMode = mode;
+                    this._configDirty = true;
                     try {
                         await fetch('/config', {
                             method: 'PUT',
@@ -771,7 +772,11 @@
                         htmx.ajax('GET', '/partials/plates', { target: '#platesGrid', swap: 'innerHTML' });
                     }
                     if (t === 'settings') {
-                        htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
+                        const panel = document.getElementById('configPanel');
+                        if (this._configDirty || !panel || !panel.children.length) {
+                            this._configDirty = false;
+                            htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
+                        }
                     }
                     if (t === 'test') { this.loadDebugRuns(1); this.resetRunSettings(); }
                 },

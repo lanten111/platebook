@@ -40,6 +40,7 @@ def _banner(text):
     """Loud, easy-to-scan markers for the detection lifecycle in the logs."""
     dashes = "-" * 40
     return f"{dashes} {text} {dashes}"
+MQTT_RETRY_SEC = 30     # backoff between publisher connect attempts
 CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
 PREROLL_FRAMES = 15      # pre-trigger frames primed into the episode (approach ALPR + clip)
@@ -215,15 +216,23 @@ class ContinuousWatcher:
             self._finish_session(camera_name, session)
 
     def _connect_mqtt(self):
-        connection = get_publisher_connection(self.config)
-        server = connection["server"]
-        port = int(connection["port"] or 1883)
+        from platebook.setup_check import setup_needed
         while not self._stop.is_set():
+            if setup_needed(self.config):
+                # Setup mode: don't spam connection attempts while the user is
+                # still entering the broker/camera/plate settings.
+                if self._stop.wait(MQTT_RETRY_SEC):
+                    return
+                continue
+            connection = get_publisher_connection(self.config)
+            server = connection["server"]
+            port = int(connection["port"] or 1883)
             try:
                 client = create_publisher_client(self.config)
             except Exception as e:
-                logger.warning(f"Continuous mode MQTT client setup failed ({e}), retrying in 10 seconds")
-                self._stop.wait(10)
+                logger.warning(f"Continuous mode MQTT client setup failed ({e}), retrying in {MQTT_RETRY_SEC} seconds")
+                if self._stop.wait(MQTT_RETRY_SEC):
+                    return
                 continue
             try:
                 client.connect(server, port)
@@ -232,8 +241,9 @@ class ContinuousWatcher:
                 logger.info(f"Continuous mode MQTT publisher connected to {server}:{port}")
                 return
             except Exception as e:
-                logger.warning(f"Continuous mode MQTT connect failed ({e}), retrying in 10 seconds")
-                self._stop.wait(10)
+                logger.warning(f"Continuous mode MQTT connect failed ({e}), retrying in {MQTT_RETRY_SEC} seconds")
+                if self._stop.wait(MQTT_RETRY_SEC):
+                    return
 
     def _current_camera(self, name):
         """The camera's live config state (edits replace the Camera objects,

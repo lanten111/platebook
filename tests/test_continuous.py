@@ -221,6 +221,27 @@ def test_start_skips_mqtt_connector_for_webhook_destination():
     assert any(target == watcher._watch_camera for target, _ in started)
 
 
+def test_mqtt_connector_defers_while_setup_incomplete_and_retries_in_30s():
+    config = _config()
+    watcher = ContinuousWatcher(config)
+    waits = []
+
+    def stop_wait(sec):
+        waits.append(sec)
+        return True  # signal stop so the loop exits
+
+    watcher._stop = Mock()
+    watcher._stop.is_set.return_value = False
+    watcher._stop.wait.side_effect = stop_wait
+    with patch("platebook.setup_check.setup_needed", return_value=True), \
+         patch("modules.continuous.watcher.create_publisher_client",
+               side_effect=AssertionError("must not connect during setup")):
+        watcher._connect_mqtt()
+
+    assert waits == [30]
+    assert watcher.mqtt_client is None
+
+
 def test_disabled_camera_stands_by_without_opening_stream():
     """A camera disabled in the settings stands down live: the watcher stops
     opening its stream and re-checks periodically until it is re-enabled."""

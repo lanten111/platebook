@@ -49,9 +49,9 @@ def test_continuous_webhook_destination_skips_mqtt_step():
 
 
 def test_configured_frigate_steps_are_done(monkeypatch):
-    import modules.api.server as server
+    import modules.services.plates_service as plates_service
 
-    monkeypatch.setattr(server, "get_plates", lambda config: [{"plate_id": "p1"}])
+    monkeypatch.setattr(plates_service, "get_plates", lambda config: [{"plate_id": "p1"}])
     cfg = _config(
         frigate_host="192.168.1.2",
         mqtt_server="192.168.1.2",
