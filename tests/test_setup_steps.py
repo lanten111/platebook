@@ -16,6 +16,12 @@ def _config(**overrides):
     return SimpleNamespace(**base)
 
 
+def test_default_detection_mode_is_continuous():
+    from modules.configuration.settings import Config
+
+    assert Config().detection_mode == "continuous"
+
+
 def test_fresh_frigate_config_lists_required_steps():
     steps = _setup_steps(_config())
     assert len(steps) == 4
@@ -31,7 +37,7 @@ def test_fresh_frigate_config_lists_required_steps():
 
 def test_continuous_config_requires_camera_and_mqtt_broker():
     steps = _setup_steps(_config(detection_mode="continuous"))
-    assert [s["title"] for s in steps] == ["Camera stream", "MQTT broker", "Register a plate"]
+    assert [s["title"] for s in steps] == ["Camera stream", "Destination", "Register a plate"]
     assert [s["required"] for s in steps] == [True, True, False]
     assert "Detection Destination → MQTT Host" in steps[1]["detail"]
     assert "Frigate" not in steps[1]["detail"]
@@ -83,6 +89,6 @@ def test_setup_data_switches_steps_by_mode():
     assert data["mode"] == "frigate"
     assert [s["title"] for s in data["modes"]["frigate"]][0] == "Frigate host"
     assert [s["title"] for s in data["modes"]["continuous"]] == [
-        "Camera stream", "MQTT broker", "Register a plate"
+        "Camera stream", "Destination", "Register a plate"
     ]
     assert data["needsSetup"] is True   # no registered plates yet

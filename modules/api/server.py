@@ -198,7 +198,7 @@ def _setup_steps(config, mode=None):
         text = str(value or "").strip().lower()
         return bool(text) and text not in ("localhost", "127.0.0.1", "none")
 
-    mode = str(mode or getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
+    mode = str(mode or getattr(config, "detection_mode", "continuous") or "continuous").strip().lower()
     # Any camera with an RTSP URL counts as configured, enabled or not —
     # the user can flip the enabled toggle once the rest of setup is done.
     has_camera = any(
@@ -226,7 +226,7 @@ def _setup_steps(config, mode=None):
         "required": True,
     }
     mqtt_step = {
-        "title": "MQTT broker",
+        "title": "Destination" if mode == "continuous" else "MQTT broker",
         "detail": "Settings → Connections → Detection Destination → MQTT Host",
         "done": configured(getattr(config, "mqtt_server", None)),
         "tab": "settings",
@@ -257,9 +257,9 @@ def _setup_steps(config, mode=None):
 def _setup_data(config):
     """Setup state for both modes so switching mode updates the checklist
     immediately without a reload."""
-    mode = str(getattr(config, "detection_mode", "frigate") or "frigate").strip().lower()
+    mode = str(getattr(config, "detection_mode", "continuous") or "continuous").strip().lower()
     if mode not in ("frigate", "continuous"):
-        mode = "frigate"
+        mode = "continuous"
     modes = {m: _setup_steps(config, m) for m in ("frigate", "continuous")}
     return {
         "mode": mode,

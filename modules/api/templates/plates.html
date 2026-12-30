@@ -553,16 +553,14 @@
                     this.sidebarCollapsed = !this.sidebarCollapsed;
                     localStorage.setItem('platebook.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0');
                 },
-                setup: window.PLATEBOOK?.setup || { mode: 'frigate', modes: { frigate: [], continuous: [] }, needsSetup: false },
-                setupMode: window.PLATEBOOK?.setup?.needsSetup ? 'continuous' : (window.PLATEBOOK?.setup?.mode || 'continuous'),
+                setup: window.PLATEBOOK?.setup || { mode: 'continuous', modes: { frigate: [], continuous: [] }, needsSetup: false },
+                setupMode: window.PLATEBOOK?.setup?.mode || 'continuous',
                 showSetup: localStorage.getItem('platebook.setupHidden') !== '1',
                 get setupSteps() { return this.setup.modes?.[this.setupMode] || []; },
                 get setupNeeded() {
                     return this.showSetup && (this.setup.needsSetup || this.setupSteps.some(s => !s.done));
                 },
                 async chooseSetupMode(mode) {
-                    this._setupModeChosen = true;
-                    if (this.setupMode === mode) return;
                     this.setupMode = mode;
                     try {
                         await fetch('/config', {
@@ -583,7 +581,7 @@
                         if (!resp.ok) return false;
                         const data = await resp.json();
                         this.setup = data;
-                        if (!data.needsSetup || this._setupModeChosen) this.setupMode = data.mode;
+                        this.setupMode = data.mode;
                         if (data.needsSetup) {
                             if (redirectToSetup) {
                                 this.showSetup = true;
@@ -595,7 +593,10 @@
                         return false;
                     } catch (e) { return false; }
                 },
-                openSetupStep(step) {
+                async openSetupStep(step) {
+                    // persist the preselected mode before opening Settings so
+                    // Frigate-specific sections don't appear in Continuous mode
+                    await this.chooseSetupMode(this.setupMode);
                     if (step.settingsTab) this.settingsTab = step.settingsTab;
                     this.switchTab(step.tab || 'settings');
                 },
