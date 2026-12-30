@@ -262,6 +262,7 @@ def update_event(
     event_processing=None,
     vehicle_in_detection_zone=None,
     zone=None,
+    direction=None,
     plate_found=None,
     message=None,
 ):
@@ -275,6 +276,7 @@ def update_event(
         "vehicle_in_detection_zone": vehicle_in_detection_zone,
         "updated_at": datetime.now(),
         "zone": zone,
+        "direction": direction,
         "plate_found": plate_found,
         "message": message,
     }
