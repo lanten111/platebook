@@ -377,6 +377,10 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
                         if verdict and verdict != size_direction:
                             size_direction = verdict
+                            # Store the verdict on the event itself — independent
+                            # of whether a plate has been read yet (5 ticks can
+                            # resolve before the first readable plate).
+                            update_event(config, event_id, direction=verdict)
                             logger.info(
                                 f"[{event_id}] frame {frame_count}: car box "
                                 f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
@@ -550,7 +554,8 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 plate_identified_store.pop(store_key, None)
             # terminal state 2 = processed; never reset to 0, otherwise a later
             # Frigate update/end message for the same id would re-trigger this event
-            update_event(config, event_id, event_processing=2, finished_at=datetime.now(), plate_found=plate_found)
+            update_event(config, event_id, event_processing=2, finished_at=datetime.now(),
+                         plate_found=plate_found, direction=size_direction)
 
         # RTSP sources often misreport CAP_PROP_FPS (the recorded clip's
         # duration then lies); measure the real rate from the RECORDED span —

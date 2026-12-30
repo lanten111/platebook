@@ -4,6 +4,7 @@ import threading
 
 from platebook.video.helpers import delete_old_entries, clean_media_files
 from platebook.logger import setup_logger
+from platebook.migrations.runner import run_migrations
 from platebook.queries.queries import select_from_table
 from platebook.schemas.plate_schema import (
     setup_plate_events_db,
@@ -93,6 +94,7 @@ def setup_db(config: Config):
     setup_events_db(config)
     setup_plate_events_db(config)
     setup_plates_db(config)
+    run_migrations(config)
 
 
 def setup_dir(config: Config):
