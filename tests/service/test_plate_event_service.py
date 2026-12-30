@@ -114,8 +114,8 @@ def test_create_plate_event_calls_insert(mock_append, mock_insert):
     _, kwargs = mock_insert.call_args
     assert kwargs["table"] == config.plate_events_table_name
     assert "plate_event_id" in kwargs["columns"]
-    # values length should match the columns defined in the function (12)
-    assert len(kwargs["values"]) == 13
+    # values length should match the columns defined in the function (14)
+    assert len(kwargs["values"]) == 14
     assert kwargs["values"][0] == "pe1"
 
 

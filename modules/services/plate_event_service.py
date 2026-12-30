@@ -60,6 +60,7 @@ def create_plate_event(
     direction=None,
     identified=None,
     mqtt_message_sent=None,
+    status=None,
     detected_at=None,
     identified_at=None,
 ):
@@ -68,7 +69,7 @@ def create_plate_event(
     now = datetime.now()
     columns = (
         "plate_event_id, event_id, plate_id, detected_plate, fuzzy_score, confidence, direction, "
-        "identified, mqtt_message_sent, detected_at, identified_at, created_at, updated_at"
+        "identified, mqtt_message_sent, status, detected_at, identified_at, created_at, updated_at"
     )
     values = [
         plate_event_id,
@@ -80,6 +81,7 @@ def create_plate_event(
         direction,
         identified,
         mqtt_message_sent,
+        status,
         detected_at,
         identified_at,
         now,
@@ -100,6 +102,7 @@ def update_plate_event(
     direction=None,
     identified=None,
     mqtt_message_sent=None,
+    status=None,
     detected_at=None,
     identified_at=None,
 ):
@@ -116,6 +119,7 @@ def update_plate_event(
         "direction": direction,
         "identified": identified,
         "mqtt_message_sent": mqtt_message_sent,
+        "status": status,
         "detected_at": detected_at,
         "identified_at": identified_at,
     }

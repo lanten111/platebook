@@ -5,7 +5,7 @@ import pytest
 
 from modules.services.event_service import get_event, update_event
 from platebook.migrations.runner import applied_versions, migration_files, run_migrations
-from platebook.schemas.plate_schema import setup_events_db
+from platebook.schemas.plate_schema import setup_events_db, setup_plate_events_db
 
 
 def _columns(db_path, table):
@@ -25,24 +25,28 @@ def test_migration_files_are_ordered():
 
 def test_migration_applies_to_fresh_db_and_is_idempotent(tmp_path):
     db_path = str(tmp_path / "fresh.db")
-    cfg = SimpleNamespace(db_path=db_path, events_table_name="events")
+    cfg = SimpleNamespace(db_path=db_path, events_table_name="events",
+                          plate_events_table_name="plate_events")
     setup_events_db(cfg)
+    setup_plate_events_db(cfg)
     assert "direction" not in _columns(db_path, "events")
 
-    assert run_migrations(cfg) == ["001"]
+    assert run_migrations(cfg) == ["001", "002"]
     assert "direction" in _columns(db_path, "events")
 
     # Re-running on every startup is a no-op.
     assert run_migrations(cfg) == []
     conn = sqlite3.connect(db_path)
     try:
-        assert applied_versions(conn) == {"001"}
+        assert applied_versions(conn) == {"001", "002"}
     finally:
         conn.close()
 
 
 def test_migration_applies_to_legacy_db_without_backfill(tmp_path):
     db_path = str(tmp_path / "legacy.db")
+    cfg = SimpleNamespace(db_path=db_path, events_table_name="events",
+                          plate_events_table_name="plate_events")
     conn = sqlite3.connect(db_path)
     conn.execute("""CREATE TABLE events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE,
@@ -56,17 +60,19 @@ def test_migration_applies_to_legacy_db_without_backfill(tmp_path):
     )
     conn.commit()
     conn.close()
+    setup_plate_events_db(cfg)
 
-    cfg = SimpleNamespace(db_path=db_path, events_table_name="events")
-    assert run_migrations(cfg) == ["001"]
+    assert run_migrations(cfg) == ["001", "002"]
     assert "direction" in _columns(db_path, "events")
     assert get_event(cfg, "old-event")["direction"] is None
 
 
 def test_update_event_persists_direction(tmp_path):
     db_path = str(tmp_path / "events.db")
-    cfg = SimpleNamespace(db_path=db_path, events_table_name="events")
+    cfg = SimpleNamespace(db_path=db_path, events_table_name="events",
+                          plate_events_table_name="plate_events")
     setup_events_db(cfg)
+    setup_plate_events_db(cfg)
     run_migrations(cfg)
 
     conn = sqlite3.connect(db_path)

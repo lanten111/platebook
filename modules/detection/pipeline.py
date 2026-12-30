@@ -570,6 +570,12 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     real_fps = rec_frames / elapsed
         except Exception:
             pass
+        # Replay playback uses the source's nominal fps — the rate the clip
+        # was recorded at — so playback matches the camera's own clock.
+        # real_fps measures how fast the read loop consumed frames in wall
+        # time; when the CPU is loaded that can be half the stream rate, and
+        # encoding at it stretches 10s of footage into 22s of slow motion.
+        playback_fps = app_fps
 
         if stats is not None:
             stats.update({
@@ -668,7 +674,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 if event_id.startswith("test-"):
                     # synchronous: the debug result screen needs the replay ready
                     burn_overlay_replay_local(
-                        config, event_id, overlay_track, real_fps, processing_resolution,
+                        config, event_id, overlay_track, playback_fps, processing_resolution,
                         frame_offset=burn_offset, car_track=car_overlay_track,
                         camera_name=camera_name,
                     )
@@ -676,16 +682,16 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                     pool = getattr(config, "replay_executor", None) or config.executor
                     pool.submit(
                         burn_overlay_replay_local, config, event_id, overlay_track,
-                        real_fps, processing_resolution, frame_offset=burn_offset,
+                        playback_fps, processing_resolution, frame_offset=burn_offset,
                         car_track=car_overlay_track, camera_name=camera_name,
                     )
             elif recording:
                 from modules.replay.overlay import convert_clip_to_webm
                 if event_id.startswith("test-"):
-                    convert_clip_to_webm(rec_path, out_fps=real_fps)
+                    convert_clip_to_webm(rec_path, out_fps=playback_fps)
                 else:
                     pool = getattr(config, "replay_executor", None) or config.executor
-                    pool.submit(convert_clip_to_webm, rec_path, real_fps)
+                    pool.submit(convert_clip_to_webm, rec_path, playback_fps)
 
 
 def process_stream(*args, **kwargs):
@@ -738,7 +744,8 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
         if is_new:
             anchor_id = f"{event_id}-{detected_plate}"
             group = {"anchor_id": anchor_id, "text": detected_plate, "score": score,
-                     "identified": False, "identified_at": None, "plate_id": None, "fuzzy_score": 0}
+                     "identified": False, "identified_at": None, "plate_id": None,
+                     "fuzzy_score": 0, "status": "unmatched"}
             groups.append(group)
         else:
             anchor_id = group["anchor_id"]
@@ -747,53 +754,76 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
 
         plate_snapshot_path = f"{config.snapshots_path}/{anchor_id}.jpg"
         mqtt_message_sent = 0
+        status = group.get("status") or "unmatched"
+        changed = False
 
-        if eligible:
-            identified_any = True
-            group["plate_id"] = matched_plate["plate_id"]
+        # Once a plate is identified, freeze its canonical text/match so later
+        # OCR variants cannot mix fields from two different reads into one row.
+        if was_identified:
+            better = False
+
+        if eligible and not was_identified:
+            # This read becomes canonical: text, confidence, fuzzy_score and
+            # plate_id all come from the SAME read.
+            group["text"] = detected_plate
+            group["score"] = score
             group["fuzzy_score"] = fuzzy_score
-            if not group["identified"]:
+            group["plate_id"] = matched_plate["plate_id"]
+            draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
+            cv2.imwrite(plate_snapshot_path, frame)
+            changed = True
+            better = False
+
+            if matched_plate["enabled"] != 1:
+                # A disabled plate never identifies or publishes, but we record
+                # why so the UI can distinguish it from an unknown plate.
+                status = "disabled"
+                logger.info(
+                    f"[{event_id}] Plate {detected_plate} matched disabled registered plate "
+                    f"{matched_plate['number']} (score {fuzzy_score}) — not published"
+                )
+            else:
+                status = "published" if notification_allowed(config, zone_names) else "zone_filtered"
                 group["identified"] = True
                 group["identified_at"] = datetime.now()
+                identified_any = True
                 logger.info(f"[{event_id}] Plate {detected_plate} matched registered plate {matched_plate['number']} (score {fuzzy_score})")
                 matched_number = matched_plate["number"]
                 # dedupe within THIS event only — every new event publishes again
                 store_key = f"{event_id}|{matched_number}"
                 if store_key not in plate_identified_store:
-                    if matched_plate["enabled"] == 1:
-                        plate_identified_store[store_key] = True
-                        draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
-                        cv2.imwrite(plate_snapshot_path, frame)
-                        if notification_allowed(config, zone_names):
-                            mqtt_message_sent = 1
-                            logger.debug(f"[{event_id}] Sending detection notification for matched plate {matched_number} with score {fuzzy_score}")
-                            config.executor.submit(
-                                send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
-                                detected_plate=detected_plate, matched_plate=matched_plate,
-                                fuzzy_score=fuzzy_score, identified=True,
-                                direction=direction,
-                                entered_zones=zone_names, detected_at=detected_at,
-                                identified_at=group["identified_at"], image_path=plate_snapshot_path)
-                        else:
-                            logger.debug(
-                                f"[{event_id}] Notification for {matched_number} skipped by zone filter "
-                                f"(zones: {zone_names})"
-                            )
+                    plate_identified_store[store_key] = True
+                    if notification_allowed(config, zone_names):
+                        mqtt_message_sent = 1
+                        logger.debug(f"[{event_id}] Sending detection notification for matched plate {matched_number} with score {fuzzy_score}")
+                        config.executor.submit(
+                            send_detection_notification, config, event_id, mqtt_client, camera_name=camera_name,
+                            detected_plate=detected_plate, matched_plate=matched_plate,
+                            fuzzy_score=fuzzy_score, identified=True,
+                            direction=direction,
+                            entered_zones=zone_names, detected_at=detected_at,
+                            identified_at=group["identified_at"], image_path=plate_snapshot_path)
                     else:
-                        logger.debug(f"[{event_id}] Plate {detected_plate} matched but disabled, skipping notification")
+                        logger.debug(
+                            f"[{event_id}] Notification for {matched_number} skipped by zone filter "
+                            f"(zones: {zone_names})"
+                        )
                 else:
                     logger.debug(f"[{event_id}] Notification already sent for plate {matched_number}, skipping...")
-            if better or is_new:
-                group["score"] = score
-                group["text"] = detected_plate
-                draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
-                cv2.imwrite(plate_snapshot_path, frame)
+            group["status"] = status
             config.executor.submit(update_plate, config, plate_id=group["plate_id"], last_seen_at=detected_at)
-        elif (is_new or better) and not group["identified"]:
+        elif (is_new or better) and not was_identified:
+            # Canonical read changed — use this read's own fuzzy match so the
+            # stored fuzzy_score/plate_id/status describe the stored text.
             group["score"] = score
             group["text"] = detected_plate
+            group["fuzzy_score"] = fuzzy_score or 0
+            group["plate_id"] = None
+            status = "unmatched"
+            group["status"] = status
             draw_annotations(frame, top, right, bottom, left, label, processing_resolution, original_resolution)
             cv2.imwrite(plate_snapshot_path, frame)
+            changed = True
             logger.info(f"[{event_id}] Unknown plate {detected_plate} (confidence: {confidence})")
 
         if is_new:
@@ -804,7 +834,7 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                     confidence=f"{group['score'] * 100:.0f}%",
                     identified=1 if group["identified"] else 0,
                     identified_at=group["identified_at"], detected_at=detected_at,
-                    mqtt_message_sent=mqtt_message_sent,
+                    mqtt_message_sent=mqtt_message_sent, status=status,
                     direction=direction,
                 )
             except sqlite3.IntegrityError:
@@ -814,15 +844,15 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
                     config, anchor_id, plate_id=group["plate_id"], detected_plate=group["text"],
                     fuzzy_score=group["fuzzy_score"], confidence=f"{group['score'] * 100:.0f}%",
                     identified=1 if group["identified"] else 0, identified_at=group["identified_at"],
-                    mqtt_message_sent=mqtt_message_sent or None,
+                    mqtt_message_sent=mqtt_message_sent or None, status=status,
                     direction=direction,
                 )
-        elif better or (eligible and not was_identified):
+        elif changed:
             update_plate_event(
                 config, anchor_id, plate_id=group["plate_id"], detected_plate=group["text"],
                 fuzzy_score=group["fuzzy_score"], confidence=f"{group['score'] * 100:.0f}%",
                 identified=1 if group["identified"] else 0, identified_at=group["identified_at"],
-                mqtt_message_sent=mqtt_message_sent or None,
+                mqtt_message_sent=mqtt_message_sent or None, status=status,
                 direction=direction,
             )
 

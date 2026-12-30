@@ -456,10 +456,10 @@ def test_motion_crop_confirm_and_coordinate_remap():
     assert "car 0.90" in message["trigger"]
 
 
-def test_replay_rate_uses_measured_clip_rate():
-    """The replay writer uses the MEASURED clip rate (clip frames over the
-    event's wall time), not the source's fps metadata — so the replay plays
-    in real time instead of drifting slow-motion."""
+def test_replay_rate_uses_recorded_source_fps():
+    """The replay writer uses the source's nominal fps (the rate the clip was
+    recorded at), so playback follows the camera's own clock rather than a
+    CPU-starved read loop's wall time (which causes slow motion)."""
     import cv2
     import numpy as np
     from modules.replay.overlay import burn_track_on_clip

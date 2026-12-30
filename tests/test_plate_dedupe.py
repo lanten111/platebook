@@ -139,18 +139,40 @@ def test_new_event_sends_mqtt_again():
     assert config.executor.submit.call_count > first_submits
 
 
-def test_disabled_plate_marks_identified_without_mqtt():
+def test_disabled_plate_is_not_identified_and_not_published():
     config = _config()
     matched = ({"plate_id": "p1", "number": "ABC123", "enabled": 0}, 1.0)
     identified, mock_create, _, _ = _run(config, [_result("ABC123", 0.9)], matched=matched)
 
-    assert identified is True
+    assert identified is False
     args, kwargs = mock_create.call_args
-    assert kwargs["identified"] == 1
+    assert kwargs["identified"] == 0
+    assert kwargs["status"] == "disabled"
     # the MQTT send is never submitted for a disabled plate (last_seen update
     # is unrelated bookkeeping and allowed)
     submitted_fns = [str(c.args[0]) for c in config.executor.submit.call_args_list if c.args]
     assert not any("send_mqtt_message" in s for s in submitted_fns), submitted_fns
+
+
+def test_exact_match_fields_belong_to_one_read():
+    """A lower-confidence exact match upgrades a similar higher-confidence
+    variant in place — the stored text, confidence and fuzzy_score must all
+    come from the exact read, never a mix of two reads."""
+    config = _config()
+    matched_seq = [(None, None), ({"plate_id": "p1", "number": "LS29TTGP", "enabled": 0}, 1.0)]
+    results = [_result("LS29TTG", 0.98), _result("LS29TTGP", 0.92)]
+    identified, mock_create, mock_update, _ = _run(config, results, matched=matched_seq)
+
+    assert identified is False
+    mock_create.assert_called_once()
+    mock_update.assert_called_once()
+    uargs, ukwargs = mock_update.call_args
+    assert uargs[1] == "e1-LS29TTG"          # same plate-event row (similar reads grouped)
+    assert ukwargs["detected_plate"] == "LS29TTGP"
+    assert ukwargs["confidence"] == "92%"
+    assert ukwargs["fuzzy_score"] == 1.0
+    assert ukwargs["status"] == "disabled"
+    assert ukwargs["identified"] == 0
 
 def test_new_lower_confidence_plate_gets_snapshot():
     """Every newly seen plate must get a snapshot, even if its confidence is

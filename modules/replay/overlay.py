@@ -106,11 +106,11 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
             logger.warning(f"[{event_id}] could not open the source clip for overlay burn: {source_path}")
             return
         clip_fps = capture.get(cv2.CAP_PROP_FPS) or app_fps or 20.0
-        # output rate: prefer the measured fps — RTSP sources misreport metadata
-        # AND the capture loop drops frames when the CPU is loaded, so the
-        # source's nominal fps would time-compress the replay (a 30s episode
-        # playing back in ~10s). app_fps carries the measured real_fps from
-        # the pipeline, which makes the replay duration equal the wall time.
+        # Output rate: use the clip's recorded fps (the source's nominal fps,
+        # passed as app_fps/out_fps). A CPU-starved capture loop can take
+        # longer in wall time than the footage it consumed — encoding at the
+        # loop's measured rate would stretch the camera's own clock into slow
+        # motion. Keeping the recorded rate makes playback match the footage.
         writer_fps = out_fps or app_fps or clip_fps
         width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))

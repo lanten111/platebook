@@ -21,7 +21,10 @@
                 {% endif %}
                 · ⏰ {{ p.created_at.split('.')[0] if p.created_at else 'N/A' }}
                 {% if p.direction %} · 🧭 {{ p.direction }}{% endif %}
-                {% if p.mqtt_message_sent == 1 %} · 📨 MQTT{% endif %}
+                {% if p.status == 'published' %} · <span class="badge badge-green">Published</span>
+                {% elif p.status == 'disabled' %} · <span class="badge badge-amber">Not published (disabled)</span>
+                {% elif p.status == 'zone_filtered' %} · <span class="badge badge-amber">Not published (zone)</span>
+                {% elif p.mqtt_message_sent == 1 %} · 📨 MQTT{% endif %}
             </div>
             {% if p.similar_reads %}
                 <details class="plate-variants">

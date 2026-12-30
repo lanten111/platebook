@@ -145,7 +145,7 @@ def get_event_clip(config, event_id):
                 mimetype=mimetype,
                 as_attachment=False,
                 conditional=True,
-                max_age=3600,
+                max_age=0,
             )
 
     # Browsers cannot play the mp4v codec OpenCV writes, so prefer the
@@ -157,7 +157,7 @@ def get_event_clip(config, event_id):
             mimetype="video/webm",
             as_attachment=False,
             conditional=True,
-            max_age=3600,
+            max_age=0,
         )
 
     mp4_path = mp4_path.replace("\\\\", "\\")
@@ -171,7 +171,7 @@ def get_event_clip(config, event_id):
             mimetype="video/mp4",
             as_attachment=False,
             conditional=True,
-            max_age=3600,
+            max_age=0,
         )
 
     # No locally stored clip: stream Frigate's own recording for this event —

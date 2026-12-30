@@ -19,6 +19,12 @@
                 <div class="kv-row"><span class="kv-key">Matched plate</span><span class="kv-val">{{ p.number or 'Not registered' }}</span></div>
                 <div class="kv-row"><span class="kv-key">Identified</span><span class="kv-val">{{ 'Yes' if p.identified == 1 else 'No' }}</span></div>
                 <div class="kv-row"><span class="kv-key">MQTT sent</span><span class="kv-val">{{ 'Yes' if p.mqtt_message_sent == 1 else 'No' }}</span></div>
+                <div class="kv-row"><span class="kv-key">Status</span><span class="kv-val">
+                    {% if p.status == 'published' %}Published
+                    {% elif p.status == 'disabled' %}Not published (disabled)
+                    {% elif p.status == 'zone_filtered' %}Not published (zone)
+                    {% else %}Not published (unmatched){% endif %}
+                </span></div>
                 {% if not unknown %}
                 <div class="kv-row"><span class="kv-key">Owner</span><span class="kv-val">{{ p.vehicle_owner or 'Unknown' }}</span></div>
                 <div class="kv-row"><span class="kv-key">Vehicle</span><span class="kv-val">{{ p.vehicle_brand or 'Unknown' }} {{ p.vehicle_model or '' }}</span></div>

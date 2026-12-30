@@ -75,7 +75,7 @@ def test_get_event_clip_prefers_webm_when_available(mock_exists, mock_send):
         mimetype="video/webm",
         as_attachment=False,
         conditional=True,
-        max_age=3600,
+        max_age=0,
     )
     assert res == "SENT"
 
@@ -99,7 +99,7 @@ def test_get_event_clip_corrupted_header_returns_send(mock_exists, mock_open, mo
         mimetype="video/mp4",
         as_attachment=False,
         conditional=True,
-        max_age=3600,
+        max_age=0,
     )
     assert res == "SENT"
 
@@ -122,7 +122,7 @@ def test_get_event_clip_valid_header_returns_send(mock_exists, mock_open, mock_s
         mimetype="video/mp4",
         as_attachment=False,
         conditional=True,
-        max_age=3600,
+        max_age=0,
     )
     assert res == "SENT"
 
