@@ -1,35 +1,32 @@
 {% if not plates %}
 <p class="empty">No registered plates yet. Click "Add new plates" to add one.</p>
 {% else %}
-<div class="plates-grid">
+<div class="plates-list">
     {% for plate in plates %}
-    <div class="plate-card">
-        <div class="plate-card-head">
-            <div>
-                <div style="margin-bottom:6px;"><span class="plate-chip" style="font-size:15px;">{{ plate.number or 'N/A' }}</span></div>
-                <div class="plate-id">ID: {{ plate.plate_id or 'N/A' }} · Last seen: {{ plate.last_seen_at or 'N/A' }}</div>
-                <div style="margin-top:5px;">
-                    <span class="badge {{ 'badge-green' if plate.enabled else 'badge-red' }}">{{ '✓ Enabled' if plate.enabled else '✗ Disabled' }}</span>
-                    {% if plate.is_guest %}<span class="badge badge-amber">Guest</span>{% endif %}
-                </div>
+    <div class="plate-row-item">
+        <div class="plate-row-main">
+            <div class="plate-row-title">
+                <b class="mono">{{ plate.number or 'N/A' }}</b>
+                <span class="badge {{ 'badge-green' if plate.enabled else 'badge-red' }}">{{ 'Enabled' if plate.enabled else 'Disabled' }}</span>
+                {% if plate.is_guest %}<span class="badge badge-amber">Guest</span>{% endif %}
+                <span class="faint plate-row-lastseen">Last seen: {{ plate.last_seen_at or 'N/A' }}</span>
             </div>
-            <label class="toggle">
+            <div class="event-item-meta">
+                <span>Owner: {{ plate.vehicle_owner or 'N/A' }}</span>
+                <span>Brand: {{ plate.vehicle_brand or 'N/A' }}</span>
+                <span>Model: {{ plate.vehicle_model or 'N/A' }}</span>
+                {% if plate.is_guest %}<span>Expires: {{ plate.expires_at or 'N/A' }}</span>{% endif %}
+                <span class="faint">ID: {{ plate.plate_id or 'N/A' }}</span>
+            </div>
+        </div>
+        <div class="plate-row-side">
+            <label class="toggle" title="Enable / disable plate">
                 <input type="checkbox" {{ 'checked' if plate.enabled else '' }}
                        @change='$store.ui.togglePlate("{{ plate.plate_id }}", $event.target.checked, {{ {"isGuest": 1 if plate.is_guest else 0, "number": plate.number or ""} | tojson }})'>
                 <span class="toggle-slider"></span>
             </label>
-        </div>
-        <div class="kv-rows">
-            <div class="kv-row"><span class="kv-key">Owner</span><span class="kv-val">{{ plate.vehicle_owner or 'N/A' }}</span></div>
-            <div class="kv-row"><span class="kv-key">Brand</span><span class="kv-val">{{ plate.vehicle_brand or 'N/A' }}</span></div>
-            <div class="kv-row"><span class="kv-key">Model</span><span class="kv-val">{{ plate.vehicle_model or 'N/A' }}</span></div>
-            {% if plate.is_guest %}
-            <div class="kv-row"><span class="kv-key">Expires</span><span class="kv-val">{{ plate.expires_at or 'N/A' }}</span></div>
-            {% endif %}
-        </div>
-        <div class="card-actions">
-            <button class="btn btn-primary btn-sm" @click='$store.ui.openModal("edit", {{ plate|tojson }})'>Edit</button>
-            <button class="btn btn-danger btn-sm" @click="$store.ui.deletePlate('{{ plate.plate_id }}')">Delete</button>
+            <button class="btn btn-ghost btn-sm" @click='$store.ui.openModal("edit", {{ plate|tojson }})'>Edit</button>
+            <button class="btn btn-ghost btn-sm plate-del-btn" @click="$store.ui.deletePlate('{{ plate.plate_id }}')">Delete</button>
         </div>
     </div>
     {% endfor %}

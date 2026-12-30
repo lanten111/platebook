@@ -1,8 +1,14 @@
-<div class="card panel">
+{%- from "_macros.html" import pager %}
+<div class="card panel" data-total="{{ total }}">
     <div class="card-header">
-        <h2 class="card-title">Events</h2>
-        <span class="muted" style="font-size:12px;" id="eventCount">({{ total }})</span>
-        <select id="eventFilter" class="input" style="width:auto; padding:6px 10px; font-size:12.5px; margin-left:10px;"
+        <div class="left-head-title">
+            <h2 class="card-title">Events</h2>
+            <span class="muted" style="font-size:12px;" id="eventCount">({{ total }})</span>
+            <span id="detectionStatusBadge" class="badge"
+                  :class="$store.ui.detectionStatus.running ? 'badge-green' : 'badge-amber'"
+                  x-text="$store.ui.detectionStatusLabel"></span>
+        </div>
+        <select id="eventFilter" class="input compact-select"
                 @change="applyEventFilter()">
             <option value="all">All events</option>
             <option value="with-plates">With plate detected</option>
@@ -10,16 +16,16 @@
             <optgroup label="Plate" id="eventFilterPlates"></optgroup>
         </select>
     </div>
-    <div class="event-list scroll-slim">
+    <div class="event-list">
         {% for row in rows %}
         <div class="event-item" data-row='{{ row|tojson }}'
-             :class="($store.ui.selectedType === 'event' && $store.ui.selected && $store.ui.selected.event_id === '{{ row['event_id'] }}') ? 'row-selected' : ''"
-             @click="$store.ui.select('event', JSON.parse($el.dataset.row))">
+             :class="($store.ui.selected && $store.ui.selected.event_id === '{{ row['event_id'] }}') ? 'row-selected' : ''"
+             @click="$store.ui.selectEvent(JSON.parse($el.dataset.row))">
             <div class="event-item-title">
-                <b class="mono">{{ row['event_id'] }}</b>
+                <b class="mono" title="{{ row['event_id'] }}">{{ row['event_id'] }}</b>
                 {% if row['event_processing'] == 1 %}<span class="row-spinner" title="Processing"></span>{% endif %}
                 <button class="event-delete" title="Delete event"
-                        @click.stop="$store.ui.select('event', JSON.parse($el.closest('.event-item').dataset.row)); $store.ui.deleteEvent()">
+                        @click.stop="$store.ui.selectEvent(JSON.parse($el.closest('.event-item').dataset.row)); $store.ui.deleteEvent()">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                         <path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14zM10 11v6M14 11v6"/>
                     </svg>
@@ -36,10 +42,5 @@
         <p class="empty">No events recorded yet. Waiting for the first detection...</p>
         {% endif %}
     </div>
-    <div class="events-load-more" x-show="$store.ui.eventRows < $store.ui.eventsTotal">
-        <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.loadMoreEvents()"
-                :disabled="$store.ui.eventsLoadingMore">Load more</button>
-        <span class="muted" x-text="$store.ui.eventRows + ' / ' + $store.ui.eventsTotal"></span>
-    </div>
-    <div id="pagination" class="pagination"></div>
+    {{ pager('$store.ui.eventsTotal > $store.ui.eventsPageSize', '$store.ui.eventsPage', '$store.ui.eventsTotal', 'eventsPageSize', 'gotoEventsPage') }}
 </div>

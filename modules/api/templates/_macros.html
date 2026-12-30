@@ -1,0 +1,52 @@
+{# Shared front-end macros: pager + detected-plate rows + skeletons #}
+
+{% macro pager(show_expr, page_expr, total_expr, page_size, click_fn) %}
+<div class="events-pager" x-show="{{ show_expr }}">
+    <template x-for="p in $store.ui.pageWindow({{ page_expr }}, Math.ceil({{ total_expr }} / $store.ui.{{ page_size }}))" :key="p">
+        <button type="button" class="pager-btn" :class="p === {{ page_expr }} ? 'active' : ''"
+                @click="$store.ui.{{ click_fn }}(p)" x-text="p"></button>
+    </template>
+</div>
+{% endmacro %}
+
+{% macro skel_list(rows=3) %}
+<div class="skel-list">
+    {% for _ in range(rows) %}<div class="skel-row"></div>
+    {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro detected_plates(source, selected_expr, loading_expr, empty_expr, empty_text, fuzzy=true, show_plate_number=true) %}
+<div class="event-list plate-detail-list">
+    <template x-if="{{ loading_expr }}">
+        {{ skel_list(3) }}
+    </template>
+    <template x-for="pl in {{ source }}" :key="pl.plate_event_id">
+        <div class="event-item plate-row" :class="{{ selected_expr }} === pl.plate_event_id ? 'plate-selected' : ''"
+             @click="{{ selected_expr }} = pl.plate_event_id">
+            <div class="event-item-title">
+                <b class="mono" x-text="pl.detected_plate || '—'"></b>
+                {% if fuzzy %}
+                <span class="badge" :class="$store.ui.confidenceBelowFuzzy(pl.confidence) ? 'badge-amber' : 'badge-green'" x-text="pl.confidence || ''"></span>
+                {% else %}
+                <span class="badge badge-green" x-text="pl.confidence || ''"></span>
+                {% endif %}
+                <span class="faint plate-row-time" x-text="(pl.detected_at || '').split('.')[0]"></span>
+            </div>
+            <div class="event-item-meta">
+                <span class="badge badge-green" x-show="pl.identified == 1">Registered</span>
+                <span class="badge" x-show="pl.identified != 1">Unknown</span>
+                <span class="badge badge-green" x-show="pl.status === 'published'">Published</span>
+                <span class="badge badge-amber" x-show="pl.status === 'disabled'">Not published (disabled)</span>
+                <span class="badge badge-amber" x-show="pl.status === 'zone_filtered'">Not published (zone)</span>
+                <span x-show="pl.identified == 1 && pl.vehicle_owner" x-text="pl.vehicle_owner"></span>
+                <span x-show="pl.identified == 1 && (pl.vehicle_brand || pl.vehicle_model)" x-text="[pl.vehicle_brand, pl.vehicle_model].filter(Boolean).join(' ')"></span>
+                {% if show_plate_number %}
+                <span x-show="pl.identified == 1 && pl.number && pl.number.toUpperCase() !== (pl.detected_plate || '').toUpperCase()" x-text="'Plate ' + pl.number"></span>
+                {% endif %}
+            </div>
+        </div>
+    </template>
+    <p x-show="{{ empty_expr }}" class="muted">{{ empty_text }}</p>
+</div>
+{% endmacro %}

@@ -206,7 +206,8 @@ def events_api():
 def get_events_partial():
     limit, offset = _events_page_args()
     rows, total = _prepare_events(limit=limit, offset=offset)
-    return render_template("_events_card.html", rows=rows, total=total, limit=limit, offset=offset)
+    return render_template("_events_card.html", rows=rows, total=total, limit=limit,
+                           offset=offset, page=(offset // limit) + 1)
 
 
 @app.route("/", methods=["GET"])
@@ -218,7 +219,12 @@ def get_events_api():
         "plates.html",
         version=APP_VERSION,
         rows=rows,
+        total=events_total,
+        limit=10,
+        offset=0,
+        page=1,
         events_total=events_total,
+        events_page=1,
         setup=_setup_data(config),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
@@ -244,6 +250,31 @@ def setup_status_api():
     return jsonify(_setup_data(config))
 
 
+def _debug_running_rows():
+    """In-progress debug runs (events still marked processing) as list rows."""
+    rows = []
+    try:
+        for e in get_events(config) or []:
+            eid = str(e.get("event_id") or "")
+            if not eid.startswith("test-upload-") or e.get("event_processing") != 1:
+                continue
+            rows.append({
+                "event_id": eid,
+                "detected_at": e.get("created_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+                "event_type": "debug",
+                "camera": e.get("camera_name") or "test-upload",
+                "status": "running",
+                "headroom": None,
+                "ocr_model": None,
+                "plate_detector_model": None,
+                "event_processing": 1,
+            })
+    except Exception as exc:
+        logger.warning(f"Could not list running debug events: {exc}")
+    rows.sort(key=lambda r: r.get("detected_at") or "", reverse=True)
+    return rows
+
+
 @app.route("/api/metrics", methods=["GET"])
 def metrics_list_api():
     event_type = request.args.get("event_type") or None
@@ -255,15 +286,32 @@ def metrics_list_api():
         offset = max(int(request.args.get("offset", 0)), 0)
     except (TypeError, ValueError):
         offset = 0
+    if event_type == "debug":
+        running = _debug_running_rows()
+        try:
+            already = get_metrics_for_events(config, [r["event_id"] for r in running]) if running else {}
+        except Exception:
+            already = {}
+        running = [r for r in running if r["event_id"] not in already]
+        total = count_metrics(config, event_type) + len(running)
+        rows = running[offset:offset + limit] if offset < len(running) else []
+        need = limit - len(rows)
+        if need > 0:
+            rows += list_metrics(config, event_type, need, max(0, offset - len(running)))
+        active_ids = {r["event_id"] for r in running}
+        for row in rows:
+            if row["event_id"] in active_ids:
+                row["event_processing"] = 1
+                row["status"] = "running"
+    else:
+        rows = list_metrics(config, event_type, limit, offset)
+        total = count_metrics(config, event_type)
     return jsonify({
-        "rows": list_metrics(config, event_type, limit, offset),
-        "total": count_metrics(config, event_type),
+        "rows": rows,
+        "total": total,
         "limit": limit,
         "offset": offset,
     })
-
-
-_system_cpu_last = {"usage_us": None, "wall_us": None}
 
 
 _SYS_CPU_LAST = {"usage_us": None, "wall_us": None}
@@ -427,16 +475,6 @@ def serve_clip_api(event_id):
 @app.route("/plate-events/snapshot/<plate_event_id>", methods=["GET"])
 def serve_image_api(plate_event_id):
     return get_plate_event_image(config, plate_event_id)
-
-
-@app.route("/debug/car-snapshot/<event_id>/<int:frame>", methods=["GET"])
-def serve_car_snapshot_api(event_id, frame):
-    if not event_id.startswith("test-upload-") or "/" in event_id or ".." in event_id:
-        abort(400)
-    path = os.path.join(config.snapshots_path, f"{event_id}-car-{frame}.jpg")
-    if not os.path.isfile(path):
-        abort(404)
-    return send_file(path, mimetype="image/jpeg")
 
 
 @app.route("/plates", methods=["GET"])
@@ -616,21 +654,9 @@ def get_plate_api(plate_id):
     return jsonify(plates)
 
 
-@app.route("/partials/plate-events/<event_id>", methods=["GET"])
-def get_plate_events_partial(event_id):
-    plate_events = _prepare_plate_events(get_plate_events_by_event(config, event_id))
-    return render_template("_plate_items.html", plates=plate_events)
-
-
 @app.route("/partials/plates", methods=["GET"])
 def get_plates_partial():
     return render_template("_plates_grid.html", plates=_sorted_plates())
-
-
-@app.route("/partials/debug-plates/<event_id>", methods=["GET"])
-def get_debug_plates_partial(event_id):
-    plate_events = _prepare_plate_events(get_plate_events_by_event(config, event_id))
-    return render_template("_debug_plates.html", plates=plate_events)
 
 
 @app.route("/partials/config", methods=["GET"])

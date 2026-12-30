@@ -14,7 +14,7 @@
                 <div class="form-grid">
                     <div title="Frigate server the app subscribes to for detection events." x-show="cfg.detection_mode === 'frigate'">
                         <div class="host-port-row">
-                            <div style="flex:1;">
+                            <div class="flex-1">
                                 <label class="label">Frigate Host</label>
                                 <input type="text" x-model="cfg.frigate_host" class="input mono" placeholder="192.168.1.6">
                             </div>
@@ -34,7 +34,7 @@
                         </div>
                     </div>
                     <template x-if="cfg.frigate_auth_enabled && cfg.detection_mode === 'frigate'">
-                        <div class="form-grid" style="grid-column: 1 / -1;">
+                        <div class="form-grid span-2">
                             <div title="Only needed when Frigate requires a login or proxy auth.">
                                 <label class="label">Frigate Username</label>
                                 <input type="text" x-model="cfg.frigate_username" class="input" autocomplete="off">
@@ -48,7 +48,7 @@
                     <template x-if="cfg.detection_mode !== 'continuous'">
                         <div title="MQTT broker used for Frigate events and, when enabled, for published results.">
                             <div class="host-port-row">
-                                <div style="flex:1;">
+                                <div class="flex-1">
                                     <label class="label">Frigate MQTT Host</label>
                                     <input type="text" x-model="cfg.mqtt_server" class="input mono">
                                 </div>
@@ -68,7 +68,7 @@
                             </div>
                         </div>
                         <template x-if="cfg.mqtt_auth_enabled">
-                            <div class="form-grid" style="grid-column: 1 / -1;">
+                            <div class="form-grid span-2">
                                 <div title="Only needed when the broker requires a username and password.">
                                     <label class="label">MQTT Username</label>
                                     <input type="text" x-model="cfg.mqtt_username" class="input" autocomplete="off">
@@ -114,7 +114,7 @@
                     <div class="form-grid" style="margin-top:12px;">
                         <div class="mqtt-full-row" title="MQTT broker used to publish detection results.">
                             <div class="host-port-row">
-                                <div style="flex:1;">
+                                <div class="flex-1">
                                     <label class="label">MQTT Host</label>
                                     <input type="text" x-model="cfg.mqtt_server" class="input mono">
                                 </div>
@@ -138,7 +138,7 @@
                             </div>
                         </div>
                         <template x-if="cfg.mqtt_auth_enabled">
-                            <div class="form-grid" style="grid-column: 1 / -1;">
+                            <div class="form-grid span-2">
                                 <div title="Only needed when the broker requires a username and password.">
                                     <label class="label">MQTT Username</label>
                                     <input type="text" x-model="cfg.mqtt_username" class="input" autocomplete="off">
@@ -169,7 +169,7 @@
                             <input type="text" x-model="cfg.discovery_topic" class="input mono">
                         </div>
                         <template x-if="!cfg.mqtt_use_frigate && cfg.detection_mode !== 'continuous'">
-                            <div class="form-grid" style="grid-column: 1 / -1;">
+                            <div class="form-grid span-2">
                                 <div title="Broker used only for publishing detection results.">
                                     <label class="label">Destination MQTT Host</label>
                                     <input type="text" x-model="cfg.mqtt_destination_server" class="input mono" placeholder="localhost">
@@ -178,7 +178,7 @@
                                     <label class="label">Port</label>
                                     <input type="number" x-model.number="cfg.mqtt_destination_port" class="input" style="width:120px;">
                                 </div>
-                                <div class="toggle-row" style="grid-column: 1 / -1;">
+                                <div class="toggle-row span-2">
                                     <label class="toggle">
                                         <input type="checkbox" x-model="cfg.mqtt_destination_auth_enabled">
                                         <span class="toggle-slider"></span>
@@ -188,7 +188,7 @@
                                     </div>
                                 </div>
                                 <template x-if="cfg.mqtt_destination_auth_enabled">
-                                    <div class="form-grid" style="grid-column: 1 / -1;">
+                                    <div class="form-grid span-2">
                                         <div>
                                             <label class="label">Destination MQTT Username</label>
                                             <input type="text" x-model="cfg.mqtt_destination_username" class="input" autocomplete="off">
@@ -336,7 +336,7 @@
                         <input type="text" x-model="cfg.frigate_mqtt_topic" class="input mono">
                     </div>
                     <div class="toggle-row" style="grid-column: 1 / -1; align-items:flex-start;">
-                        <div style="flex:1;">
+                        <div class="flex-1">
                             <span class="toggle-state" style="display:block;">Download models at startup</span>
                             <div class="help">Models are pre-downloaded when the app starts, so detection never waits on a download. Use the button to refresh them manually.</div>
                         </div>
@@ -371,7 +371,7 @@
         <!-- CONTINUOUS MODE -->
         <template x-if="cfg.detection_mode === 'continuous' && $store.ui.settingsTab === 'detection'">
             <div class="card panel" >
-                <div class="card-header"><h2 class="card-title">Continuous Mode</h2></div>
+                <div class="card-header"><h2 class="card-title">Vehicle Detections</h2></div>
                 <div class="card-body">
                     <div class="form-grid">
                         <div title="COCO detector confirming motion was caused by a vehicle.">
