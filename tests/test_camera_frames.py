@@ -45,3 +45,22 @@ def test_camera_frame_provider_caches_jpeg_and_releases_capture():
         assert capture.released is True
     finally:
         frames.initialize_video = original
+
+
+def test_camera_frame_provider_release_after_failed_reader():
+    """Releasing a provider whose reader failed before ever producing a frame
+    must not raise (previously raised UnboundLocalError on `thread`)."""
+    import modules.camera.frames as frames
+
+    original = frames.initialize_video
+    frames.initialize_video = lambda cfg, cam: (None, 0, 0, None)
+    camera = type("Camera", (), {"name": "c-fail", "rtsp_url": "rtsp://cam/fail", "video_file_name": None})()
+    provider = CameraFrameProvider(object(), camera)
+    try:
+        provider.acquire()
+        deadline = time.monotonic() + 2
+        while provider._running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        provider.release()
+    finally:
+        frames.initialize_video = original

@@ -514,6 +514,7 @@
                 _configDirty: false,
                 _configPrefetching: false,
                 _snapPlate: null,
+                _pageSizeTimer: null,
                 eventPlates: [],
                 platesLoading: false,
                 mediaLoading: false,
@@ -522,10 +523,50 @@
                 snapError: false,
                 selectedPlateId: null,
                 sidebarCollapsed: localStorage.getItem('platebook.sidebarCollapsed') === '1',
+                computeListPageSize(kind) {
+                    const mobile = window.innerWidth <= 720;
+                    const listSel = kind === 'debug' ? '#debugRunsCard .event-list' : '#eventsCard .event-list';
+                    const rowSel = kind === 'debug' ? '#debugRunsCard .event-item' : '#eventsCard .event-item';
+                    const listEl = document.querySelector(listSel);
+                    const rowEl = document.querySelector(rowSel);
+                    let rowH = 56;
+                    if (rowEl) {
+                        const h = rowEl.getBoundingClientRect().height;
+                        if (h > 20) rowH = h;
+                    }
+                    rowH += 4; // gap between rows
+                    let listH = listEl ? listEl.clientHeight : 0;
+                    if (!listH || listH < 80) {
+                        // estimate the card interior: column height - header - pager
+                        listH = mobile
+                            ? Math.max(180, window.innerHeight * 0.45)
+                            : Math.max(180, window.innerHeight - 106 - 46 - 38);
+                    }
+                    return Math.max(3, Math.min(50, Math.floor(listH / rowH)));
+                },
+                applyPageSizes(reloadCurrent = true) {
+                    const ev = this.computeListPageSize('events');
+                    const dbg = this.computeListPageSize('debug');
+                    const evChanged = ev !== this.eventsPageSize;
+                    const dbgChanged = dbg !== this.debugPageSize;
+                    this.eventsPageSize = ev;
+                    this.debugPageSize = dbg;
+                    if (!reloadCurrent) return;
+                    if (evChanged && this.tab === 'events') {
+                        this.eventsPage = 1;
+                        this.refreshEvents();
+                    }
+                    if (dbgChanged && this.tab === 'test') this.loadDebugRuns(1);
+                },
                 init() {
                     this.startStatusPolling();
                     this.startStatsPolling();
                     this.refreshDebugRun();
+                    this.applyPageSizes(false);
+                    window.addEventListener('resize', () => {
+                        clearTimeout(this._pageSizeTimer);
+                        this._pageSizeTimer = setTimeout(() => this.applyPageSizes(true), 250);
+                    });
                     if (this.tab === 'events') this.refreshEvents();
                     document.body.addEventListener('htmx:afterSettle', (e) => {
                         if (e.target.id === 'configPanel') this._configPrefetching = false;
@@ -762,7 +803,7 @@
                             htmx.ajax('GET', '/partials/config', { target: '#configPanel', swap: 'outerHTML' });
                         }
                     }
-                    if (t === 'test') { this.loadDebugRuns(1); this.resetRunSettings(); }
+                    if (t === 'test') { this.debugPageSize = this.computeListPageSize('debug'); this.loadDebugRuns(1); this.resetRunSettings(); }
                 },
                 openModal(mode, data = {}) {
                     this.modalMode = mode;

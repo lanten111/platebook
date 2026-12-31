@@ -58,6 +58,7 @@ class CameraFrameProvider:
                 self._thread.start()
 
     def release(self):
+        thread = None
         with self._lock:
             self._viewers = max(0, self._viewers - 1)
             if self._viewers == 0 and self._running:

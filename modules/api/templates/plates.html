@@ -46,7 +46,7 @@
                 <span class="sys-stat">CPU <b x-text="$store.ui.sys.cpu_pct == null ? '—' : $store.ui.sys.cpu_pct + '%'"></b></span>
                 <span class="sys-stat">RAM <b x-text="$store.ui.sys.ram ? $store.ui.sys.ram.pct + '%' : '—'"></b></span>
                 <span class="sys-stat faint" x-show="$store.ui.sys.ram"
-                      x-text="($store.ui.sys.ram.used_mb / 1024).toFixed(1) + ($store.ui.sys.ram.total_mb ? '/' + ($store.ui.sys.ram.total_mb / 1024).toFixed(1) + ' GB' : ' GB')"></span>
+                      x-text="$store.ui.sys.ram ? ($store.ui.sys.ram.used_mb / 1024).toFixed(1) + ($store.ui.sys.ram.total_mb ? '/' + ($store.ui.sys.ram.total_mb / 1024).toFixed(1) + ' GB' : ' GB') : ''"></span>
             </div>
         </div>
         <div class="topbar-actions">
