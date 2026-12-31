@@ -388,8 +388,18 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             if car_gate is not None and frame_count > 1 and frame_count % car_interval == 0:
                 if detect_frame is None:
                     detect_frame = _detection_frame(frame)
-                detected = car_gate.detect(detect_frame)
-                current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
+                # COCO vehicle models resize to their own ~384-512 input anyway;
+                # handing them a full 1440p frame just wastes CPU on downscale.
+                vehicle_frame = detect_frame
+                vehicle_res = processing_resolution
+                if processing_resolution and processing_resolution[0] > 960:
+                    scale_v = 960 / processing_resolution[0]
+                    vehicle_res = (960, max(1, int(processing_resolution[1] * scale_v)))
+                    if (detect_frame.shape[1], detect_frame.shape[0]) != vehicle_res:
+                        vehicle_frame = cv2.resize(
+                            detect_frame, vehicle_res, interpolation=cv2.INTER_AREA)
+                detected = car_gate.detect(vehicle_frame)
+                current_car_boxes = _car_boxes(detected, vehicle_res, processing_resolution)
                 car_overlay_track[frame_count] = current_car_boxes
                 if current_car_boxes:
                     # Direction from the box-size trend — works with no zones

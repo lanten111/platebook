@@ -35,9 +35,14 @@ class MotionGate:
         self._recent_magnitude = deque(maxlen=3)
 
     def observe(self, frame):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-        # Motion only needs a coarse 160x90 view; LINEAR is cheaper than AREA.
-        small = cv2.resize(gray, self.size, interpolation=cv2.INTER_LINEAR)
+        # Motion only needs a coarse 160x90 view. Resize BEFORE converting to
+        # gray: a full 2560x1440 BGR->gray conversion every frame was a large
+        # share of the watcher/inference-loop CPU for zero added motion detail.
+        if frame.ndim == 3:
+            small = cv2.resize(frame, self.size, interpolation=cv2.INTER_LINEAR)
+            small = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        else:
+            small = cv2.resize(frame, self.size, interpolation=cv2.INTER_LINEAR)
         small = cv2.GaussianBlur(small, (5, 5), 0)
         if self._previous is not None:
             diff = cv2.absdiff(small, self._previous)
