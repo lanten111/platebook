@@ -31,6 +31,7 @@
             eventCount: {{ rows|length }},
             eventsTotal: {{ events_total }},
             eventsPage: {{ events_page }},
+            tab: {{ initial_tab|default('events')|tojson }},
         };
     </script>
 </head>
@@ -73,8 +74,8 @@
         <button class="nav-item" title="Events" :class="$store.ui.tab === 'events' ? 'active' : ''" @click="$store.ui.switchTab('events')">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>Events</span>
         </button>
-        <button class="nav-item" title="Registered Plates" :class="$store.ui.tab === 'plates' ? 'active' : ''" @click="$store.ui.switchTab('plates')">
-            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.5" width="19" height="11" rx="2"/><circle cx="5.5" cy="9.5" r=".7"/><circle cx="18.5" cy="9.5" r=".7"/><path d="M7 14h10"/></svg><span>Registered Plates</span>
+        <button class="nav-item" title="Plates" :class="$store.ui.tab === 'plates' ? 'active' : ''" @click="$store.ui.switchTab('plates')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.5" width="19" height="11" rx="2"/><circle cx="5.5" cy="9.5" r=".7"/><circle cx="18.5" cy="9.5" r=".7"/><path d="M7 14h10"/></svg><span>Plates</span>
         </button>
         <button class="nav-item" title="Settings" :class="$store.ui.tab === 'settings' ? 'active' : ''" @click="$store.ui.switchTab('settings')">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span>
@@ -318,7 +319,7 @@
             <div class="workspace plates-workspace">
                 <div class="plates-head">
                     <div class="left-head-title">
-                        <h2 class="card-title">Registered Plates</h2>
+                        <h2 class="card-title">Plates</h2>
                     </div>
                     <button class="btn btn-add btn-sm" @click="$store.ui.openModal('add')">Add new plates</button>
                 </div>
@@ -391,7 +392,7 @@
                                 <template x-for="run in $store.ui.debugRuns" :key="run.event_id">
                                     <div class="event-item" :class="$store.ui.debugSelectedId === run.event_id ? 'row-selected' : ''" @click="$store.ui.selectDebugRun(run)">
                                         <div class="event-item-title">
-                                            <b class="mono" :title="run.event_id" x-text="run.event_id"></b>
+                                            <b class="run-label" x-text="$store.ui.debugRunLabel(run)"></b>
                                             <span class="row-spinner" x-show="run.event_processing == 1 || run.status === 'running' || ($store.ui.processing && $store.ui.debugActiveRunId === run.event_id)" title="Processing"></span>
                                         </div>
                                         <div class="event-item-meta">
@@ -411,7 +412,7 @@
                       get mods() { return this.r.models || {} },
                       get cfg() { return this.r.settings || {} },
                       get q() { return this.r.reads || {} },
-                      get pending() { return $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing; },
+                      get pending() { return $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing || $store.ui.debugSelectedIsRunning; },
                       get headroomVal() { return this.m.headroom != null ? this.m.headroom + 'x realtime' : null; },
                       get duration() {
                           if (this.m.total_s == null) return null;
@@ -421,26 +422,26 @@
                       skcls(v) { return (v === null || v === undefined || v === '') && this.pending ? 'ed-skel' : ''; },
                       }" class="bench-card">
                     <div class="col-head-row"
-                         x-show="$store.ui.testResult || $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing">
+                         x-show="$store.ui.debugSelectedId || $store.ui.testResult || $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing">
                         <div class="col-head-title">
                             <h2 class="card-title col-head-card-title">Benchmark</h2>
 </div>
                         <div class="head-pills">
-                            <span class="progress-text" x-show="$store.ui.processing"
-                                  x-text="$store.ui.progressText || 'Starting…'"></span>
-                            <span class="badge" x-show="!$store.ui.processing"
+                            <span class="progress-text" x-show="$store.ui.debugSelectedIsRunning"
+                                  x-text="$store.ui.debugProgressText"></span>
+                            <span class="badge" x-show="!$store.ui.debugSelectedIsRunning"
                                   :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
                                   x-text="skval(headroomVal)"></span>
-                            <span class="badge badge-green" x-show="!$store.ui.processing"
+                            <span class="badge badge-green" x-show="!$store.ui.debugSelectedIsRunning"
                                   :class="skcls(duration)" x-text="skval(duration)"></span>
                         </div>
                     </div>
 
-                    <template x-if="!$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.processing && !$store.ui.testResult">
+                    <template x-if="!$store.ui.debugSelectedId && !$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.processing && !$store.ui.testResult">
                         <div class="ed-empty">No benchmark run selected — choose one from Benchmark Runs or click Run.</div>
                     </template>
 
-                    <div class="ed-scroll" x-show="$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing || $store.ui.testResult">
+                    <div class="ed-scroll" x-show="$store.ui.debugSelectedId || $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing || $store.ui.testResult">
                         <div class="ed-section">
                             <h2 class="ed-sec-title">Run</h2>
                             <div class="ed-cols">
@@ -533,33 +534,35 @@
                                 @click="$store.ui.videoModalSrc = $store.ui.replayVideoModalUrl">Open video</button>
                     </div>
                     <div class="media-box media-16x9">
-                        <template x-if="$store.ui.testResult">
+                        <template x-if="$store.ui.testResult && !$store.ui.debugSelectedIsRunning">
                             <video :src="'/events/clip/' + $store.ui.testResult.event_id" controls></video>
                         </template>
-                        <template x-if="!$store.ui.testResult && !$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.processing">
+                        <template x-if="!$store.ui.debugSelectedId && !$store.ui.testResult && !$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.processing">
                             <p class="media-placeholder">No benchmark run selected — choose one from Benchmark Runs or click Run.</p>
                         </template>
-                        <template x-if="$store.ui.debugLoading || $store.ui.debugRunsLoading || (!$store.ui.testResult && $store.ui.processing)">
+                        <template x-if="$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.debugSelectedIsRunning || (!$store.ui.testResult && $store.ui.processing)">
                             <div class="media-skel">
                                 <div class="ed-skel"></div>
-                                <span class="muted">Loading…</span>
+                                <span class="muted" x-text="$store.ui.debugSelectedIsRunning ? 'Running…' : 'Loading…'"></span>
                             </div>
                         </template>
                     </div>
-                    <div class="replay-snapshot" x-show="$store.ui.testResult || $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing">
+                    <div class="replay-snapshot" x-show="$store.ui.debugSelectedId || $store.ui.testResult || $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing">
                         <div class="panel-header">
                             <h2 class="card-title" x-text="(($store.ui.testResult?.plates || []).find(p => p.plate_event_id === $store.ui.debugSelectedPlateId) || {}).detected_plate ? (($store.ui.testResult?.plates || []).find(p => p.plate_event_id === $store.ui.debugSelectedPlateId)).detected_plate + ' - Snapshot' : 'Snapshot'"></h2>
                             <button type="button" class="btn btn-ghost btn-sm" x-show="$store.ui.debugSelectedPlateId"
                                     @click="$store.ui.debugZoomSrc = '/plate-events/snapshot/' + $store.ui.debugSelectedPlateId">Open snapshot</button>
                         </div>
                         <div class="media-box media-16x9 plate-snapshot-box">
-                            <img x-show="$store.ui.debugSelectedPlateId && !$store.ui.debugLoading" :src="'/plate-events/snapshot/' + $store.ui.debugSelectedPlateId" alt="Selected plate"
+                            <img x-show="$store.ui.debugSelectedPlateId && !$store.ui.debugLoading && !$store.ui.debugSelectedIsRunning && !$store.ui.debugSnapError" :src="'/plate-events/snapshot/' + $store.ui.debugSelectedPlateId" alt="Selected plate"
                                  style="cursor: zoom-in;" title="Click to zoom"
+                                 @load="$store.ui.debugSnapError = false"
+                                 @error="$store.ui.debugSnapError = true"
                                  @click="$store.ui.debugZoomSrc = '/plate-events/snapshot/' + $store.ui.debugSelectedPlateId">
-                            <template x-if="$store.ui.debugLoading || $store.ui.debugRunsLoading || !$store.ui.debugSelectedPlateId">
+                            <template x-if="$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.debugSelectedIsRunning || !$store.ui.debugSelectedPlateId || $store.ui.debugSnapError">
                                 <div class="media-skel">
-                                    <div class="ed-skel" x-show="$store.ui.debugLoading || $store.ui.debugRunsLoading"></div>
-                                    <span class="muted" x-text="$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.debugSelectedPlateId ? 'Loading…' : 'Snapshot unavailable'"></span>
+                                    <div class="ed-skel" x-show="$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.debugSelectedIsRunning"></div>
+                                    <span class="muted" x-text="$store.ui.debugLoading || $store.ui.debugRunsLoading ? 'Loading…' : ($store.ui.debugSelectedIsRunning ? 'Running…' : ($store.ui.debugSnapError || !$store.ui.debugSelectedPlateId ? 'Snapshot unavailable' : 'Loading…'))"></span>
                                 </div>
                             </template>
                         </div>
@@ -569,8 +572,8 @@
                             <h2 class="card-title">Detected Plates (<span x-text="$store.ui.testResult ? ($store.ui.testResult.plates || []).length : 0"></span>)</h2>
                         </div>
                         {{ detected_plates("($store.ui.testResult ? $store.ui.testResult.plates : [])", '$store.ui.debugSelectedPlateId',
-                              '$store.ui.debugLoading || $store.ui.debugRunsLoading',
-                              '!$store.ui.debugLoading && !$store.ui.debugRunsLoading && !($store.ui.testResult && ($store.ui.testResult.plates || []).length)',
+                              '$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.debugSelectedIsRunning',
+                              '!$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.debugSelectedIsRunning && !($store.ui.testResult && ($store.ui.testResult.plates || []).length)',
                               'No plates found in this run', false, false) }}
                     </div>
                 </div>

@@ -221,9 +221,22 @@ def get_events_partial():
                            offset=offset, page=(offset // limit) + 1)
 
 
+TAB_PATHS = {
+    "/events": "events",
+    "/plates": "plates",
+    "/settings": "settings",
+    "/benchmark": "test",
+    "/logs": "logs",
+}
+
+
 @app.route("/", methods=["GET"])
+@app.route("/events", methods=["GET"])
+@app.route("/settings", methods=["GET"])
+@app.route("/benchmark", methods=["GET"])
 def get_events_api():
     rows, events_total = _prepare_events(limit=10)
+    initial_tab = TAB_PATHS.get(request.path, "events")
     fast_alpr = getattr(config, "fast_alpr", None)
     from modules.version import APP_VERSION
     return render_template(
@@ -236,6 +249,7 @@ def get_events_api():
         page=1,
         events_total=events_total,
         events_page=1,
+        initial_tab=initial_tab,
         setup=_setup_data(config),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
@@ -499,6 +513,8 @@ def serve_image_api(plate_event_id):
 
 @app.route("/plates", methods=["GET"])
 def get_plates_api():
+    if "text/html" in (request.headers.get("Accept") or ""):
+        return get_events_api()
     plates = _sorted_plates()
     return jsonify(plates)
 
@@ -823,6 +839,8 @@ def get_status_api():
 
 @app.route("/logs", methods=["GET"])
 def get_logs_api():
+    if "text/html" in (request.headers.get("Accept") or ""):
+        return get_events_api()
     count = request.args.get("lines", 300, type=int)
     count = min(max(count, 1), 2000)
     level = (request.args.get("level") or "").upper()

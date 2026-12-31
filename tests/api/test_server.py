@@ -31,6 +31,25 @@ def test_get_events_api_renders_template_sorted(mock_get_events, mock_render):
     assert rows[0]["detect_event_id"] == "d2"
 
 
+@patch("modules.api.server.render_template")
+@patch("modules.api.server.get_events")
+def test_page_paths_select_initial_tab(mock_get_events, mock_render):
+    mock_get_events.return_value = []
+    mock_render.return_value = "RENDERED"
+    server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
+    client = server.app.test_client()
+    for path, expected in [("/events", "events"), ("/plates", "plates"),
+                           ("/settings", "settings"), ("/benchmark", "test"),
+                           ("/logs", "logs")]:
+        resp = client.get(path, headers={"Accept": "text/html,application/xhtml+xml"})
+        assert resp.status_code == 200
+        assert mock_render.call_args.kwargs["initial_tab"] == expected
+    # API JSON routes still work without an HTML Accept header
+    with patch("modules.api.server.get_recent_logs", return_value=["line"]):
+        resp = client.get("/logs?lines=5")
+        assert resp.get_json() == {"lines": ["line"]}
+
+
 @patch("modules.api.server.get_plate_events_by_event")
 @patch("modules.api.server.get_plates")
 def test_get_plate_events_api_returns_json_and_enriches(mock_get_plates, mock_get_plate_events):

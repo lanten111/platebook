@@ -485,7 +485,7 @@
             };
 
             Alpine.store('ui', {
-                tab: 'events',
+                tab: window.PLATEBOOK?.tab || 'events',
                 settingsTab: 'connections',
                 savingConfig: false,
                 addCameraModal: { open: false, name: '', rtsp_url: '' },
@@ -515,6 +515,8 @@
                 _configPrefetching: false,
                 _snapPlate: null,
                 _pageSizeTimer: null,
+                _eventsFitTimer: null,
+                _debugFitTimer: null,
                 eventPlates: [],
                 platesLoading: false,
                 mediaLoading: false,
@@ -558,7 +560,21 @@
                     }
                     if (dbgChanged && this.tab === 'test') this.loadDebugRuns(1);
                 },
+                tabPath(t) {
+                    return { events: '/events', plates: '/plates', settings: '/settings', test: '/benchmark', logs: '/logs' }[t] || '/events';
+                },
+                tabFromPath(path) {
+                    const p = String(path || '').replace(/\/+$/, '') || '/';
+                    return { '/events': 'events', '/plates': 'plates', '/settings': 'settings', '/benchmark': 'test', '/logs': 'logs' }[p] || null;
+                },
                 init() {
+                    const pathTab = this.tabFromPath(location.pathname);
+                    if (pathTab) this.tab = pathTab;
+                    window.addEventListener('popstate', () => {
+                        const t = this.tabFromPath(location.pathname) || 'events';
+                        this.tab = t;
+                        this.activateTab(t);
+                    });
                     this.startStatusPolling();
                     this.startStatsPolling();
                     this.refreshDebugRun();
@@ -568,6 +584,7 @@
                         this._pageSizeTimer = setTimeout(() => this.applyPageSizes(true), 250);
                     });
                     if (this.tab === 'events') this.refreshEvents();
+                    else this.activateTab(this.tab);
                     document.body.addEventListener('htmx:afterSettle', (e) => {
                         if (e.target.id === 'configPanel') this._configPrefetching = false;
                         if (e.target.id === 'configPanel' || (e.target.closest && e.target.closest('#configPanel'))) {
@@ -726,7 +743,18 @@
                             try { this.selectEvent(JSON.parse(chosen.dataset.row)); } catch (e) { /* ignore */ }
                         }
                     } catch (e) { /* keep the current view on transient errors */ }
-                    finally { this.refreshingEvents = false; }
+                    finally {
+                        this.refreshingEvents = false;
+                        // Never let Events become scrollable: shrink the page
+                        // size by one until every row fits the available height.
+                        const list = document.querySelector('#eventsCard .event-list');
+                        if (list && this.eventsPageSize > 1 && list.scrollHeight > list.clientHeight + 1) {
+                            this.eventsPageSize -= 1;
+                            this.eventsPage = 1;
+                            clearTimeout(this._eventsFitTimer);
+                            this._eventsFitTimer = setTimeout(() => this.refreshEvents(), 0);
+                        }
+                    }
                 },
                 evFinished(s) {
                     return !!(s && s.finished_at);
@@ -790,6 +818,12 @@
                     } catch (e) { this._configPrefetching = false; }
                 },
                 switchTab(t) {
+                    this.tab = t;
+                    const path = this.tabPath(t);
+                    if (location.pathname !== path) history.pushState({ tab: t }, '', path);
+                    this.activateTab(t);
+                },
+                activateTab(t) {
                     this.tab = t;
                     if (t === 'events') { this.refreshEvents(); this.refreshDetectionStatus(); }
                     if (t === 'logs') { window.dispatchEvent(new CustomEvent('logs-view-open')); }
@@ -962,6 +996,7 @@
                 debugPageSize: 10,
                 debugSelectedId: null,
                 debugSelectedPlateId: null,
+                debugSnapError: false,
                 testUploadMode: window.PLATEBOOK?.detectionMode === 'frigate' ? 'frigate' : 'continuous',
                 processing: false,
                 _uploadInFlight: false,
@@ -986,6 +1021,29 @@
                     if (k === 'continuous') return 'Continuous';
                     if (k === 'frigate') return 'Frigate';
                     return mode || 'Benchmark';
+                },
+                debugRunLabel(run) {
+                    const raw = String((run && run.detected_at) || '');
+                    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+                    if (!m) return 'Run';
+                    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                    const mon = months[parseInt(m[2], 10) - 1] || m[2];
+                    return `Run · ${mon} ${parseInt(m[3], 10)}, ${m[4]}:${m[5]}:${m[6] || '00'}`;
+                },
+                get debugSelectedRow() {
+                    return (this.debugRuns || []).find(r => r.event_id === this.debugSelectedId) || null;
+                },
+                get debugSelectedIsRunning() {
+                    if (!this.debugSelectedId) return false;
+                    if (this.processing && this.debugActiveRunId && this.debugSelectedId === this.debugActiveRunId) return true;
+                    const row = this.debugSelectedRow;
+                    return !!(row && (row.event_processing == 1 || row.status === 'running'));
+                },
+                get debugProgressText() {
+                    if (this.processing && this.debugActiveRunId === this.debugSelectedId) {
+                        return this.progressText || 'Running…';
+                    }
+                    return 'Running…';
                 },
                 makeDebugEventId() {
                     const d = new Date();
@@ -1062,11 +1120,29 @@
                         // Landing on the tab should show results immediately.
                         // Skip still-running rows (they have no metrics yet).
                         const firstReady = this.debugRuns.find(r => !(r.event_processing == 1 || r.status === 'running'));
-                        if (!this.testResult && !this.debugSelectedId && firstReady) {
+                        const selectedRow = this.debugSelectedId
+                            ? this.debugRuns.find(r => r.event_id === this.debugSelectedId) : null;
+                        const selectedReady = selectedRow && !(selectedRow.event_processing == 1 || selectedRow.status === 'running');
+                        if (!this.testResult && !this.debugLoading && selectedReady) {
+                            // a selected running run just finished — load its results
+                            await this.selectDebugRun(selectedRow);
+                        } else if (!this.testResult && !this.debugSelectedId && firstReady) {
                             await this.selectDebugRun(firstReady);
                         }
                     } catch (e) { /* keep the current list on transient errors */ }
-                    finally { this.debugRunsLoading = false; this.debugLoaded = true; }
+                    finally {
+                        this.debugRunsLoading = false;
+                        this.debugLoaded = true;
+                        clearTimeout(this._debugFitTimer);
+                        this._debugFitTimer = setTimeout(() => {
+                            const list = document.querySelector('#debugRunsCard .event-list');
+                            if (list && this.debugPageSize > 1 && list.scrollHeight > list.clientHeight + 1) {
+                                this.debugPageSize -= 1;
+                                this.debugPage = 1;
+                                this.loadDebugRuns(1);
+                            }
+                        }, 0);
+                    }
                 },
                 confidenceBelowFuzzy(confidence) {
                     const raw = String(confidence ?? '').trim();
@@ -1082,7 +1158,10 @@
                 async selectDebugRun(row) {
                     const id = row && row.event_id;
                     if (!id) return;
+                    const seq = (this._debugSelectSeq || 0) + 1;
+                    this._debugSelectSeq = seq;
                     this.debugSelectedId = id;
+                    this.debugSnapError = false;
                     if (row.event_processing == 1 || row.status === 'running') {
                         // still processing — no metrics to load yet, polling will refresh
                         this.debugLoading = false;
@@ -1093,14 +1172,18 @@
                     }
                     this.debugLoading = true;
                     this.testResult = null;
+                    this.debugSelectedPlateId = null;
+                    this.debugZoomSrc = null;
                     try {
                         const [metricsResp, platesResp] = await Promise.all([
                             fetch('/api/metrics/' + encodeURIComponent(id)),
                             fetch('/plate-events/' + encodeURIComponent(id)),
                         ]);
+                        if (seq !== this._debugSelectSeq) return;
                         if (!metricsResp.ok) { this.notify('Metrics not found for this run', 'error'); return; }
                         const metrics = await metricsResp.json();
                         const plates = platesResp.ok ? await platesResp.json() : [];
+                        if (seq !== this._debugSelectSeq) return;
                         const matched = (plates || []).filter(p => p.identified == 1).length;
                         const bestPlate = (plates || []).reduce((a, b) => {
                             const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
@@ -1164,9 +1247,9 @@
                             warmup_ms: null,
                         };
                     } catch (e) {
-                        this.notify('Network error', 'error');
+                        if (seq === this._debugSelectSeq) this.notify('Network error', 'error');
                     } finally {
-                        this.debugLoading = false;
+                        if (seq === this._debugSelectSeq) this.debugLoading = false;
                     }
                 },
                 async uploadTestVideo() {
@@ -1195,6 +1278,7 @@
                     this._uploadInFlight = true;
                     this.debugSelectedId = eventId;
                     this.debugSelectedPlateId = null;
+                    this.debugSnapError = false;
                     // Show the run immediately in Benchmark Runs while the upload
                     // request runs; the server creates the matching DB row.
                     this.debugRuns = [{
@@ -1238,13 +1322,20 @@
                                     } };
                                 }
                             } catch (e) { /* keep the upload response as-is */ }
-                            this.testResult = data;
-                            this.debugSelectedId = data.event_id;
-                            const best = (data.plates || []).reduce((a, b) => {
-                                const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
-                                return !a || n(b) > n(a) ? b : a;
-                            }, null);
-                            this.debugSelectedPlateId = best ? best.plate_event_id : null;
+                            // Keep whatever the user has selected: only switch the
+                            // middle/right panels to the new run if it is still the
+                            // selected row (the user may have clicked an older run).
+                            const wasSelected = !this.debugSelectedId || this.debugSelectedId === eventId;
+                            if (wasSelected) {
+                                this.testResult = data;
+                                this.debugSelectedId = data.event_id;
+                                this.debugSnapError = false;
+                                const best = (data.plates || []).reduce((a, b) => {
+                                    const n = p => parseFloat(String(p.confidence || '0').replace('%', '')) || 0;
+                                    return !a || n(b) > n(a) ? b : a;
+                                }, null);
+                                this.debugSelectedPlateId = best ? best.plate_event_id : null;
+                            }
                             const nPlates = (data.plates || []).length;
                             const nVeh = (data.car_detections || []).length;
                             if (this.debugModeKind(data.debug_mode) === 'continuous') {

@@ -23,7 +23,7 @@
     </template>
     <template x-for="pl in {{ source }}" :key="pl.plate_event_id">
         <div class="event-item plate-row" :class="{{ selected_expr }} === pl.plate_event_id ? 'plate-selected' : ''"
-             @click="{{ selected_expr }} = pl.plate_event_id">
+             @click="{{ selected_expr }} = pl.plate_event_id; $store.ui.debugSnapError = false">
             <div class="event-item-title">
                 <b class="mono" x-text="pl.detected_plate || '—'"></b>
                 {% if fuzzy %}

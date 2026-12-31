@@ -237,7 +237,7 @@ body {
 }
 .events-outer > #eventsCard .event-list,
 .events-outer > #debugRunsCard .event-list {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px 12px;
+  flex: 1 1 auto; min-height: 0; overflow-y: hidden; padding: 6px 12px;
   scrollbar-gutter: auto;
 }
 .events-outer > #eventsCard > .card > .events-pager,
@@ -354,7 +354,7 @@ body {
 .debug-empty-tips .setup-text b { font-size: 12.5px; }
 .debug-empty-actions { display: flex; justify-content: flex-end; margin-top: 18px; }
 
-/* ---------- Registered Plates ---------- */
+/* ---------- Plates ---------- */
 .view-plates { display: flex; flex-direction: column; height: var(--content-h); }
 .view-plates .plates-workspace {
   flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
