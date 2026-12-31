@@ -83,3 +83,14 @@ def test_prune_uses_detected_at(tmp_path):
     remaining = get_metrics_for_events(config, ["old", "recent"])
     assert "old" not in remaining
     assert "recent" in remaining
+
+
+def test_get_metrics_for_events_includes_detected_at(tmp_path):
+    from modules.configuration.settings import Config
+    from platebook.metrics.store import init_metrics_db, save_event_metrics, get_metrics_for_events
+    cfg = Config(config_dir=str(tmp_path))
+    init_metrics_db(cfg)
+    save_event_metrics(cfg, "e1", "continuous", "cam", "2026-01-02 03:04:05.000000",
+                       {"headroom": 1.2}, {"status": "warn", "rows": []})
+    data = get_metrics_for_events(cfg, ["e1"])
+    assert data["e1"]["detected_at"] == "2026-01-02 03:04:05.000000"

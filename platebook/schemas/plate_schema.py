@@ -70,7 +70,6 @@ def setup_plates_db(config):
         vehicle_owner TEXT,
         number TEXT,
         enabled INTEGER DEFAULT 1,
-        access_level TEXT,
         is_guest INTEGER DEFAULT 0,
         expires_at TEXT,
         last_seen_at TEXT,

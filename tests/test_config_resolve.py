@@ -102,3 +102,49 @@ def test_direction_settings_survive_yaml_and_api_updates(tmp_path, monkeypatch):
     }})
     assert updated.continuous_direction_growth == 40
     assert [c.direction_invert for c in updated.cameras] == [True, False]
+
+
+def test_config_normalizes_numeric_booleans_and_events_table(tmp_path, monkeypatch):
+    cfg, _ = _load_with_plate_config(tmp_path, monkeypatch, """
+  events_table_name: custom_events
+  fuzzy_match: "0.8"
+  mqtt_auth_enabled: "false"
+  frame_skip: "7"
+  days_to_keep_media: "9"
+  continuous_vehicle_confidence: "1.5"
+""")
+    assert cfg.events_table_name == "custom_events"
+    assert cfg.fuzzy_match == 0.8
+    assert cfg.mqtt_auth_enabled is False
+    assert cfg.frame_skip == 7
+    assert cfg.days_to_keep_media == 9
+    assert cfg.continuous_vehicle_confidence == 1.0
+
+
+def test_config_legacy_singular_event_table_and_fuzzy_default(tmp_path, monkeypatch):
+    cfg, _ = _load_with_plate_config(tmp_path, monkeypatch, """
+  event_table_name: legacy_events
+  frame_skip: invalid
+""")
+    assert cfg.events_table_name == "legacy_events"
+    assert cfg.fuzzy_match == 0.9
+    assert cfg.frame_skip == 5
+    assert cfg.days_to_keep_media == 7
+    assert cfg.schedular_interval_in_minutes == 60
+
+
+def test_apply_config_updates_normalizes_and_preserves_legacy_keys(tmp_path, monkeypatch):
+    from modules.configuration.settings import Config, apply_config_updates
+    cfg = Config()
+    apply_config_updates(cfg, {"plate_recogniser": {
+        "event_table_name": "old_events",
+        "fuzzy_match": "1.7",
+        "mqtt_auth_enabled": "no",
+        "frame_skip": 0,
+        "days_to_keep_media": "bad",
+    }})
+    assert cfg.events_table_name == "old_events"
+    assert cfg.fuzzy_match == 1.0
+    assert cfg.mqtt_auth_enabled is False
+    assert cfg.frame_skip == 1
+    assert cfg.days_to_keep_media == 7

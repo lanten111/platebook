@@ -27,6 +27,15 @@ class CameraFrameProvider:
     def get(cls, config, camera):
         key = (camera.name, camera.rtsp_url, camera.video_file_name)
         with cls._registry_lock:
+            current_keys = {
+                (c.name, c.rtsp_url, c.video_file_name)
+                for c in (getattr(config, "cameras", None) or [])
+            }
+            for stale_key in list(cls._providers):
+                if stale_key not in current_keys:
+                    stale = cls._providers[stale_key]
+                    if stale.is_idle():
+                        cls._providers.pop(stale_key, None)
             provider = cls._providers.get(key)
             if provider is None:
                 provider = cls(config, camera)
@@ -44,16 +53,24 @@ class CameraFrameProvider:
         self._running = False
         self._stop = threading.Event()
         self._thread = None
+        self._generation = 0
+
+    def is_idle(self):
+        with self._lock:
+            return self._viewers == 0 and not self._running
 
     def acquire(self):
         with self._lock:
             self._viewers += 1
             if not self._running:
                 self._running = True
-                self._stop.clear()
+                self._generation += 1
+                generation = self._generation
+                stop_event = threading.Event()
+                self._stop = stop_event
                 self._thread = threading.Thread(
-                    target=self._reader_loop, daemon=True,
-                    name=f"preview-{self.camera.name}",
+                    target=self._reader_loop, args=(stop_event, generation),
+                    daemon=True, name=f"preview-{self.camera.name}",
                 )
                 self._thread.start()
 
@@ -73,7 +90,7 @@ class CameraFrameProvider:
         with self._lock:
             return self._jpeg, self._width, self._height
 
-    def _reader_loop(self):
+    def _reader_loop(self, stop_event, generation):
         capture = None
         try:
             capture, source_w, source_h, _ = initialize_video(self.config, self.camera)
@@ -83,7 +100,7 @@ class CameraFrameProvider:
             with self._lock:
                 self._width, self._height = source_w, source_h
             interval = 1.0 / max(1, PREVIEW_FPS)
-            while not self._stop.is_set():
+            while not stop_event.is_set():
                 ret, frame = capture.read()
                 if not ret or frame is None:
                     time.sleep(0.5)
@@ -111,4 +128,5 @@ class CameraFrameProvider:
                 except Exception:
                     pass
             with self._lock:
-                self._running = False
+                if self._generation == generation and self._viewers == 0:
+                    self._running = False

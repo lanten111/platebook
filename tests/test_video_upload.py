@@ -53,6 +53,7 @@ def _run(config, plates_rows=None, **kwargs):
     plate_rows = plates_rows if plates_rows is not None else []
     with patch("modules.benchmark.video.process_stream", side_effect=fake_process_stream), \
          patch("modules.benchmark.video.get_plate_events_by_event", return_value=plate_rows), \
+         patch("modules.benchmark.video.update_event"), \
          patch("modules.benchmark.video.create_event") as mock_create:
         result = process_uploaded_video(config, **kwargs)
     return result, saved, mock_create
@@ -75,6 +76,7 @@ def test_full_pipeline_builds_response_from_stats():
 
     assert result["event_id"].startswith("test-upload-")
     assert result["processed_frames"] == 30
+    assert result["detected_at"]
     assert result["timings"]["frames_processed"] == 3
     assert result["timings"]["processed_every"] == 10
     assert result["timings"]["processing_resolution"] == "320x180"
@@ -121,7 +123,9 @@ def test_warmup_runs_before_pipeline():
         f.write(b"fake")
     config.alpr = Mock(predict=lambda f: calls.append(1))
     with patch("modules.benchmark.video.process_stream"), \
-         patch("modules.benchmark.video.get_plate_events_by_event", return_value=[]):
+         patch("modules.benchmark.video.get_plate_events_by_event", return_value=[]), \
+         patch("modules.benchmark.video.update_event"), \
+         patch("modules.benchmark.video.create_event"):
         process_uploaded_video(config, upload)
 
     assert len(calls) >= 1  # warmup predict ran (untimed)
@@ -217,6 +221,7 @@ def test_debug_mode_is_passed_to_stream_and_stored():
 
     with patch("modules.benchmark.video.process_stream", side_effect=fake_stream), \
          patch("modules.benchmark.video.get_plate_events_by_event", return_value=[]), \
+         patch("modules.benchmark.video.update_event"), \
          patch("modules.benchmark.video.create_event") as mock_create:
         process_uploaded_video(config, upload, debug_mode="car")
 

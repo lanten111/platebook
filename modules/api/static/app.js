@@ -57,7 +57,7 @@
                         'mqtt_destination_port', 'mqtt_destination_username', 'mqtt_destination_password',
                         'mqtt_destination_auth_enabled', 'binary_sensor_reset_in_sec', 'schedular_interval_in_minutes',
                         'server_host', 'server_port', 'db_path', 'log_file_path', 'log_max_mb', 'log_backups',
-                        'snapshots_path', 'clips_path', 'gifs_path', 'test_stream_dir'],
+                        'snapshots_path', 'clips_path', 'test_stream_dir'],
                     FLOAT: ['fuzzy_match', 'detection_resize_factor', 'continuous_vehicle_confidence'],
                     toggleObject(obj) {
                         const i = this.cfg.objects.indexOf(obj);

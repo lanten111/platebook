@@ -8,13 +8,13 @@ from modules.api import server
 
 
 @patch("modules.api.server.render_template")
-@patch("modules.api.server.get_events")
+@patch("modules.api.server.get_events_page")
 def test_get_events_api_renders_template_sorted(mock_get_events, mock_render):
     # prepare events unsorted
-    mock_get_events.return_value = [
+    mock_get_events.return_value = ([
         {"created_at": "2020-01-02 00:00:00.000000", "detect_event_id": "d2", "id": 1, "message": "m"},
         {"created_at": "2020-01-01 00:00:00.000000", "detect_event_id": "d1", "id": 2, "message": "m"},
-    ]
+    ], 2)
     mock_render.return_value = "RENDERED"
     # ensure config used for url building
     server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
@@ -32,9 +32,9 @@ def test_get_events_api_renders_template_sorted(mock_get_events, mock_render):
 
 
 @patch("modules.api.server.render_template")
-@patch("modules.api.server.get_events")
+@patch("modules.api.server.get_events_page")
 def test_page_paths_select_initial_tab(mock_get_events, mock_render):
-    mock_get_events.return_value = []
+    mock_get_events.return_value = ([], 0)
     mock_render.return_value = "RENDERED"
     server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
     client = server.app.test_client()
@@ -64,7 +64,7 @@ def test_get_plate_events_api_returns_json_and_enriches(mock_get_plates, mock_ge
         "id": "x",
     }
     mock_get_plate_events.return_value = [pe]
-    mock_get_plates.return_value = {"vehicle_brand": "B", "vehicle_model": "M", "vehicle_owner": "O", "number": "NUM"}
+    mock_get_plates.return_value = {"plate_id": "p1", "vehicle_brand": "B", "vehicle_model": "M", "vehicle_owner": "O", "number": "NUM"}
 
     client = server.app.test_client()
     resp = client.get("/plate-events/evt1")
@@ -261,14 +261,9 @@ def test_delete_plates_api_returns_confirmation(mock_delete):
     mock_delete.assert_called_once_with(server.config, "p42")
 
 
-def test_get_plate_api_route_is_misconfigured_returns_500():
-    # Current implementation defines get_plate_api(plate_id) but route has no param - expect server error
-    # Ensure exceptions are handled by the app and a 500 status is returned
-    # Force non-testing mode so exceptions are not propagated
-    server.app.testing = False
+def test_removed_single_plate_route_returns_404():
     client = server.app.test_client()
-    resp = client.get("/plate")
-    assert resp.status_code == 500
+    assert client.get("/plate").status_code == 404
 
 
 @patch("modules.api.server.process_uploaded_video")
@@ -492,7 +487,7 @@ def test_rerun_prefers_original_upload_over_downscaled_clip(mock_process):
 
 
 @patch("modules.api.server.process_uploaded_video")
-def test_rerun_test_video_always_enables_ocr_overlay(mock_process):
+def test_rerun_test_video_keeps_normal_assessment(mock_process):
     import tempfile as _tempfile
     server.config = type("C", (), {"clips_path": _tempfile.mkdtemp()})()
     clip = os.path.join(server.config.clips_path, "test-upload-9.mp4")
@@ -505,7 +500,7 @@ def test_rerun_test_video_always_enables_ocr_overlay(mock_process):
 
     assert resp.status_code == 200
     kwargs = mock_process.call_args.kwargs
-    assert kwargs["debug_ocr"] is True
+    assert kwargs["debug_ocr"] is False
 
 
 def test_rerun_test_video_rejects_bad_event_id():
@@ -535,10 +530,7 @@ def test_config_to_dict_covers_all_fields(mock_save):
         log_file_path="/logs/app.log",
         snapshots_path="/data/snapshots",
         clips_path="/data/clips",
-        gifs_path="/data/gifs",
         test_stream_dir="/data/test_stream",
-        date_format="%Y-%m-%d_%H-%M-%S",
-        table="plates",
         manufacturer="Makhadoni",
         frigate_mqtt_topic="frigate",
         discovery_topic="homeassistant",
@@ -551,7 +543,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
         events_table_name="events",
         plate_events_table_name="plate_events",
         plates_table_name="plates",
-        log_timings=True,
         logger_level="DEBUG",
         objects=["car", "motorcycle"],
         fast_alpr=FastAlprConfig(
@@ -584,10 +575,7 @@ def test_config_to_dict_covers_all_fields(mock_save):
     assert pr["log_file_path"] == "/logs/app.log"
     assert pr["snapshots_path"] == "/data/snapshots"
     assert pr["clips_path"] == "/data/clips"
-    assert pr["gifs_path"] == "/data/gifs"
     assert pr["test_stream_dir"] == "/data/test_stream"
-    assert pr["date_format"] == "%Y-%m-%d_%H-%M-%S"
-    assert pr["table"] == "plates"
     assert pr["manufacturer"] == "Makhadoni"
     assert pr["frigate_mqtt_topic"] == "frigate"
     assert pr["discovery_topic"] == "homeassistant"
@@ -600,7 +588,6 @@ def test_config_to_dict_covers_all_fields(mock_save):
     assert pr["events_table_name"] == "events"
     assert pr["plate_events_table_name"] == "plate_events"
     assert pr["plates_table_name"] == "plates"
-    assert pr["log_timings"] is True
     assert pr["logger_level"] == "DEBUG"
     assert pr["objects"] == ["car", "motorcycle"]
     assert pr["fast_alpr"]["plate_detector_model"] == "yolo-v9-t-640-license-plate-end2end"
@@ -632,10 +619,7 @@ def test_apply_config_updates_round_trip_all_fields(mock_save):
             "log_file_path": "/new/logs/app.log",
             "snapshots_path": "/new/snapshots",
             "clips_path": "/new/clips",
-            "gifs_path": "/new/gifs",
             "test_stream_dir": "/new/test_stream",
-            "date_format": "%d/%m/%Y %H:%M",
-            "table": "custom_plates",
             "manufacturer": "New Maker",
             "frigate_mqtt_topic": "new-frigate",
             "discovery_topic": "new-homeassistant",
@@ -648,7 +632,6 @@ def test_apply_config_updates_round_trip_all_fields(mock_save):
             "events_table_name": "custom_events",
             "plate_events_table_name": "custom_plate_events",
             "plates_table_name": "custom_plates_table",
-            "log_timings": False,
             "logger_level": "WARNING",
             "objects": ["bus", "truck"],
             "fast_alpr": {
@@ -707,10 +690,7 @@ def test_put_config_api_updates_all_fields(mock_save):
             "log_file_path": "/api/logs/app.log",
             "snapshots_path": "/api/snapshots",
             "clips_path": "/api/clips",
-            "gifs_path": "/api/gifs",
             "test_stream_dir": "/api/test_stream",
-            "date_format": "%Y-%m-%d",
-            "table": "api_plates",
             "manufacturer": "API Maker",
             "frigate_mqtt_topic": "api-frigate",
             "discovery_topic": "api-homeassistant",
@@ -723,7 +703,6 @@ def test_put_config_api_updates_all_fields(mock_save):
             "events_table_name": "api_events",
             "plate_events_table_name": "api_plate_events",
             "plates_table_name": "api_plates_table",
-            "log_timings": True,
             "logger_level": "INFO",
             "objects": ["car"],
             "fast_alpr": {
@@ -752,17 +731,14 @@ def test_put_config_api_updates_all_fields(mock_save):
     assert pr["mqtt_server"] == "api-mqtt.local"
     assert pr["mqtt_port"] == 1885
     assert pr["mqtt_username"] == "api-user"
-    assert pr["mqtt_password"] == "api-pass"
+    assert pr["mqtt_password"] == "********"
     assert pr["server_host"] == "0.0.0.0"
     assert pr["server_port"] == 5557
     assert pr["db_path"] == "/api/data/db.sqlite"
     assert pr["log_file_path"] == "/api/logs/app.log"
     assert pr["snapshots_path"] == "/api/snapshots"
     assert pr["clips_path"] == "/api/clips"
-    assert pr["gifs_path"] == "/api/gifs"
     assert pr["test_stream_dir"] == "/api/test_stream"
-    assert pr["date_format"] == "%Y-%m-%d"
-    assert pr["table"] == "api_plates"
     assert pr["manufacturer"] == "API Maker"
     assert pr["frigate_mqtt_topic"] == "api-frigate"
     assert pr["discovery_topic"] == "api-homeassistant"
@@ -775,7 +751,6 @@ def test_put_config_api_updates_all_fields(mock_save):
     assert pr["events_table_name"] == "api_events"
     assert pr["plate_events_table_name"] == "api_plate_events"
     assert pr["plates_table_name"] == "api_plates_table"
-    assert pr["log_timings"] is True
     assert pr["logger_level"] == "INFO"
     assert pr["objects"] == ["car"]
     assert pr["fast_alpr"]["plate_detector_model"] == "api-detector"
@@ -849,12 +824,15 @@ def test_rerun_car_mode_accepts_vehicle_model():
 
 
 @patch("modules.api.server.get_metrics_for_events", return_value={})
-@patch("modules.api.server.get_events")
-def test_events_api_paginates_with_ten_per_page(mock_get_events, mock_metrics):
-    mock_get_events.return_value = [
+@patch("modules.api.server.get_events_page")
+def test_events_api_paginates_with_ten_per_page(mock_get_events_page, mock_metrics):
+    events = [
         {"created_at": f"2026-01-{i:02d} 00:00:00.000000", "event_id": f"e{i}"}
         for i in range(25, 0, -1)
     ]
+    def _page(config, limit=10, offset=0):
+        return events[offset:offset + limit], len(events)
+    mock_get_events_page.side_effect = _page
     server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
     client = server.app.test_client()
 
@@ -903,3 +881,35 @@ def test_status_route_returns_detection_status():
     assert data["mode"] == "continuous"
     assert data["running"] is True
     assert data["status"] == "car detection running"
+
+
+@patch("modules.api.server.save_yaml_config")
+def test_config_api_masks_secrets_and_preserves_on_save(mock_save):
+    from modules.configuration.settings import Config, config_to_dict
+    cfg = Config(mqtt_password="secret1", frigate_password="secret2")
+    server.config = cfg
+    client = server.app.test_client()
+
+    got = client.get("/config").get_json()["plate_recogniser"]
+    assert got["mqtt_password"] == "********"
+    assert got["frigate_password"] == "********"
+
+    # submitting the placeholder keeps the real stored password
+    resp = client.put("/config", json={"plate_recogniser": {"mqtt_password": "********"}})
+    assert resp.status_code == 200
+    assert config_to_dict(server.config)["plate_recogniser"]["mqtt_password"] == "secret1"
+
+
+@patch("modules.api.server.process_uploaded_video")
+def test_rerun_accepts_explicit_legacy_debug_ocr_flag(mock_process):
+    import tempfile as _tempfile
+    server.config = type("C", (), {"clips_path": _tempfile.mkdtemp()})()
+    clip = os.path.join(server.config.clips_path, "test-upload-77.mp4")
+    with open(clip, "wb") as f:
+        f.write(b"clip")
+    mock_process.return_value = {"event_id": "test-upload-78", "timings": {}}
+    resp = server.app.test_client().post("/test-video/rerun", json={
+        "event_id": "test-upload-77", "debug_ocr": True,
+    })
+    assert resp.status_code == 200
+    assert mock_process.call_args.kwargs["debug_ocr"] is True

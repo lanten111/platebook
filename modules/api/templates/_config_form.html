@@ -247,19 +247,6 @@
                         <label class="label">Log backups <span class="req-restart" title="Requires restart" x-show="changed('log_backups')">*</span></label>
                         <input type="number" min="0" x-model.number="cfg.log_backups" class="input">
                     </div>
-                    <div title="Timestamp format used for saved media filenames.">
-                        <label class="label">Filename date format</label>
-                        <input type="text" x-model="cfg.date_format" class="input mono">
-                    </div>
-                    <div class="toggle-row" style="align-items:flex-start;">
-                        <label class="toggle" style="margin-top:2px;">
-                            <input type="checkbox" x-model="cfg.log_timings">
-                            <span class="toggle-slider"></span>
-                        </label>
-                        <div title="Write processing timing metrics to the timing log.">
-                            <span class="toggle-state" style="display:block;">Log timings</span>
-                        </div>
-                    </div>
                 </div>
             </div>
         </div>

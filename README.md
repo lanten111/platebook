@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.16.6**
+Version: **1.16.7**
 
 ## Why I built it
 
@@ -42,7 +42,7 @@ Continuous mode can also be used **alongside Frigate** — it is the recommended
 - [x] Benchmark screen — per-run timing graphs, models and settings snapshots
 - [x] MQTT integration for Home Assistant
 - [x] Retention cleanup for events, plate events, metrics and media
-- [x] Local/LAN web UI — Events, Registered Plates, Settings, Debugging and Logs
+- [x] Local/LAN web UI — Events, Plates, Settings, Benchmark and Logs
 
 ### Next up
 
@@ -322,7 +322,6 @@ The resolved direction is stored on each plate event, shown in **Event Details �
 | `log_file_path` | `plate_recogniser.log` | Log file location (inside the config dir). The log viewer reads it, so history survives restarts. |
 | `log_max_mb` | `10` | Rotate the log file when it grows past this size (MB). `0` = keep appending forever. |
 | `log_backups` | `3` | How many rotated log files to keep on disk. |
-| `log_timings` | `false` | Write processing timings to the timing log. |
 | `binary_sensor_reset_in_sec` | `30` | Seconds before Home Assistant binary sensors reset. |
 
 ### Models
@@ -349,7 +348,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.16.6
+    image: ghcr.io/lanten111/platebook:1.16.7
     container_name: platebook
     ports:
       - "5556:5556"

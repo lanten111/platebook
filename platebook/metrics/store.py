@@ -102,17 +102,18 @@ def get_metrics_for_events(config, event_ids):
         placeholders = ",".join("?" for _ in event_ids)
         with sqlite3.connect(_db_path(config)) as conn:
             rows = conn.execute(
-                f"SELECT event_id, event_type, mode, camera, plate_detector_model, ocr_model, "
-                f"vehicle_model, settings, details FROM event_metrics "
+                f"SELECT event_id, detected_at, event_type, mode, camera, plate_detector_model, "
+                f"ocr_model, vehicle_model, settings, details FROM event_metrics "
                 f"WHERE event_id IN ({placeholders})",
                 event_ids,
             ).fetchall()
         result = {}
-        for (event_id, event_type, mode, camera, detector, ocr, vehicle, settings, details) in rows:
+        for (event_id, detected_at, event_type, mode, camera, detector, ocr, vehicle, settings, details) in rows:
             try:
                 payload = json.loads(details)
             except (TypeError, ValueError):
                 continue
+            payload["detected_at"] = detected_at
             payload["event_type"] = event_type
             payload["mode"] = mode
             payload["camera"] = camera
@@ -179,9 +180,13 @@ def count_metrics(config, event_type=None):
 
 def prune_metrics(config, days):
     """Drop rows older than `days` (same retention as media)."""
-    if not days or days <= 0:
+    try:
+        days = int(float(days))
+    except (TypeError, ValueError):
         return
-    cutoff = (datetime.now() - timedelta(days=int(days))).strftime("%Y-%m-%d %H:%M:%S.%f")
+    if days <= 0:
+        return
+    cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S.%f")
     try:
         with sqlite3.connect(_db_path(config)) as conn:
             conn.execute("DELETE FROM event_metrics WHERE detected_at < ?", (cutoff,))

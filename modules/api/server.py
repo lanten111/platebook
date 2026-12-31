@@ -7,11 +7,11 @@ import tempfile
 import threading
 import time
 import typing
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fast_plate_ocr.inference.hub import OcrModel
 from open_image_models.detection.core.hub import PlateDetectorModel
-from flask import Flask, send_file, jsonify, render_template, request, abort, Response
+from flask import Flask, jsonify, render_template, request, abort, Response
 from werkzeug.serving import make_server
 
 from modules.configuration.settings import get_yaml_config, config_to_dict, save_yaml_config, apply_config_updates
@@ -26,15 +26,24 @@ from platebook.metrics.store import (
     list_metrics,
 )
 from modules.benchmark.video import is_allowed_file, process_uploaded_video
+from platebook.modes import normalize_debug_mode
 from platebook.runtime import cancel
 from platebook.runtime import progress
 from modules.model_downloader import download_configured_models
 
-from modules.services.event_service import get_events, get_event_clip, delete_event, create_event, update_event
+from modules.services.event_service import (
+    get_events,
+    get_events_page,
+    get_running_test_events,
+    get_event_clip,
+    delete_event,
+    create_event,
+    update_event,
+)
 from modules.services.plate_event_service import (
     get_plate_events_by_event,
+    get_plate_events_for_events,
     get_plate_event_image,
-    get_plate_event,
 )
 from modules.services.plates_service import (
     create_plate,
@@ -48,17 +57,12 @@ PLATE_DETECTOR_MODELS = list(typing.get_args(PlateDetectorModel))
 OCR_MODELS = list(typing.get_args(OcrModel))
 VEHICLE_OBJECTS = ["car", "motorcycle", "bus", "truck", "van", "taxi", "bicycle", "license_plate"]
 VEHICLE_DETECTOR_MODELS = ["rf-detr-nano-384-coco", "rf-detr-small-512-coco", "rf-detr-medium-576-coco", "rf-detr-large-704-coco"]
-DEBUG_MODES = ["frigate", "continuous"]
-_LEGACY_DEBUG_MODES = {"alpr": "frigate", "car": "continuous"}
+SECRET_FIELDS = ("mqtt_password", "frigate_password", "mqtt_destination_password")
+SECRET_MASK = "********"
 
 
 def _debug_mode_kind(mode, default=None):
-    """Map current + legacy bench mode names to 'frigate' or 'continuous'."""
-    m = str(mode or "").strip().lower()
-    if not m:
-        return default
-    m = _LEGACY_DEBUG_MODES.get(m, m)
-    return m if m in DEBUG_MODES else None
+    return normalize_debug_mode(mode, default=default)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
@@ -110,13 +114,20 @@ def _prepare_plate_events(plate_events):
             created = datetime.min
         return (conf, created)
 
+    # One plates lookup for the whole list (previously one query per plate
+    # event, and every unmatched row fetched all plates via plate_id=None).
+    all_plates = get_plates(config) or []
+    if isinstance(all_plates, dict):
+        all_plates = [all_plates]
+    plates_by_id = {
+        str(p.get("plate_id")): p for p in all_plates
+        if isinstance(p, dict) and p.get("plate_id")
+    }
     for plate_event in plate_events:
         plate_event["snapshot"] = f"http://{config.server_host}:{config.server_port}/plate-events/snapshot/{plate_event['plate_event_id']}"
         plate_event.pop("id", None)
-        plate = get_plates(config, plate_event.get("plate_id"))
-        if isinstance(plate, list):
-            plate = plate[0] if plate else None
-        if plate and plate_event["identified"] == 1:
+        plate = plates_by_id.get(str(plate_event.get("plate_id")))
+        if plate and plate_event.get("identified") == 1:
             plate_event["vehicle_brand"] = plate.get("vehicle_brand")
             plate_event["vehicle_model"] = plate.get("vehicle_model")
             plate_event["vehicle_owner"] = plate.get("vehicle_owner")
@@ -128,44 +139,67 @@ def _prepare_plate_events(plate_events):
 
 
 def _sorted_plates():
-    plates = get_plates(config)
-    return sorted(
-        plates,
-        key=lambda x: (datetime.strptime(x["last_seen_at"], "%Y-%m-%d %H:%M:%S.%f") if x.get("last_seen_at") else datetime.min),
-        reverse=True,
-    )
+    plates = get_plates(config) or []
+
+    def _seen(value):
+        if not value:
+            return datetime.min
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(str(value), fmt)
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(str(value))
+        except ValueError:
+            return datetime.min
+
+    return sorted(plates, key=lambda x: _seen(x.get("last_seen_at")), reverse=True)
 
 
 def _prepare_events(limit=None, offset=0):
     """Load, enrich and sort a page of events; returns (rows, total)."""
-    events = get_events(config)
+    if limit is None:
+        events = get_events(config)
+        events = [e for e in events
+                  if not str(e.get("event_id") or "").startswith("test-upload-")]
+        total = len(events)
+        page = events[offset:] if offset else events
+    else:
+        page, total = get_events_page(config, limit=limit, offset=offset or 0)
 
-    # synthetic benchmark uploads stay out of the Events view; flow-test
-    # (test-trigger) events are real end-to-end runs and remain listed
-    events = [e for e in events
-              if not str(e.get("event_id") or "").startswith("test-upload-")]
-    events.sort(key=lambda x: datetime.strptime(x["created_at"], "%Y-%m-%d %H:%M:%S.%f"), reverse=True)
-    total = len(events)
-    page = events[offset:offset + limit] if limit is not None else events
+    def _created(value):
+        if not value:
+            return datetime.min
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(str(value), fmt)
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(str(value))
+        except ValueError:
+            return datetime.min
+
+    page = sorted(page, key=lambda x: _created(x.get("created_at")), reverse=True)
 
     # map event_id -> registered plate numbers that matched it (for filtering)
     matched_plates = {}
+    page_ids = [e.get("event_id") for e in page if e.get("event_id")]
     try:
-        plates_by_id = {p["plate_id"]: str(p.get("number") or "").upper()
-                        for p in get_plates(config) if p.get("plate_id")}
-        for pe in get_plate_event(config) or []:
-            pid = pe.get("plate_id")
+        plates_by_id = {str(p["plate_id"]): str(p.get("number") or "").upper()
+                        for p in (get_plates(config) or []) if p.get("plate_id")}
+        for pe in get_plate_events_for_events(config, page_ids) or []:
+            pid = str(pe.get("plate_id") or "")
             if pid and pe.get("event_id") and pid in plates_by_id:
                 matched_plates.setdefault(pe["event_id"], set()).add(plates_by_id[pid])
     except Exception as e:
         logger.warning(f"Failed to build matched-plate map: {e}")
 
     # only load metrics for the page being rendered
-    metrics_by_event = get_metrics_for_events(config, [e.get("event_id") for e in page])
+    metrics_by_event = get_metrics_for_events(config, page_ids)
 
     for event in page:
-        if event.get("detect_event_id"):
-            event["clip"] = f"http://{config.server_host}:{config.server_port}/clip/{event['detect_event_id']}"
         event["matched_plates"] = sorted(matched_plates.get(event.get("event_id"), set()))
         event_metrics = metrics_by_event.get(event.get("event_id"))
         event["metrics"] = event_metrics
@@ -234,7 +268,7 @@ TAB_PATHS = {
 @app.route("/events", methods=["GET"])
 @app.route("/settings", methods=["GET"])
 @app.route("/benchmark", methods=["GET"])
-def get_events_api():
+def index_page():
     rows, events_total = _prepare_events(limit=10)
     initial_tab = TAB_PATHS.get(request.path, "events")
     fast_alpr = getattr(config, "fast_alpr", None)
@@ -270,7 +304,6 @@ def get_events_api():
 
 # shared with the continuous watcher (setup_needed)
 from platebook.setup_check import setup_data as _setup_data
-from platebook.setup_check import setup_steps as _setup_steps
 
 
 @app.route("/api/setup", methods=["GET"])
@@ -283,10 +316,8 @@ def _debug_running_rows():
     """In-progress debug runs (events still marked processing) as list rows."""
     rows = []
     try:
-        for e in get_events(config) or []:
+        for e in get_running_test_events(config) or []:
             eid = str(e.get("event_id") or "")
-            if not eid.startswith("test-upload-") or e.get("event_processing") != 1:
-                continue
             try:
                 msg = json.loads(e.get("message") or "{}") or {}
             except (ValueError, TypeError):
@@ -514,7 +545,7 @@ def serve_image_api(plate_event_id):
 @app.route("/plates", methods=["GET"])
 def get_plates_api():
     if "text/html" in (request.headers.get("Accept") or ""):
-        return get_events_api()
+        return index_page()
     plates = _sorted_plates()
     return jsonify(plates)
 
@@ -526,7 +557,6 @@ def create_plate_api():
     vehicle_owner = request.form.get("vehicle_owner")
     plate_number = request.form.get("number")
     enabled = request.form.get("enabled", 1)
-    access_level = request.form.get("access_level", None)
     is_guest = request.form.get("is_guest", 0)
     expiry_hours = request.form.get("expiry_hours", None)
     return jsonify(
@@ -537,7 +567,6 @@ def create_plate_api():
             vehicle_owner,
             plate_number,
             enabled=enabled,
-            access_level=access_level,
             is_guest=is_guest,
             guest_expiry_hours=expiry_hours,
         )
@@ -551,7 +580,6 @@ def update_plate_api(plate_id):
     vehicle_owner = request.form.get("vehicle_owner", None)
     plate_number = request.form.get("number", None)
     enabled = request.form.get("enabled", None)
-    access_level = request.form.get("access_level", None)
     is_guest_raw = request.form.get("is_guest", None)
     is_guest = None if is_guest_raw is None else (
         1 if str(is_guest_raw).strip().lower() in ("1", "true", "yes", "on") else 0
@@ -576,17 +604,17 @@ def update_plate_api(plate_id):
             vehicle_owner=vehicle_owner,
             plate_number=plate_number,
             enabled=enabled,
-            access_level=access_level,
             last_seen_at=None,
             is_guest=is_guest,
             expires_at=expires_at,
+            clear_expires_at=(is_guest == 0),
         )
     )
 
 
 @app.route("/plates/<plate_id>", methods=["DELETE"])
 def delete_plates_api(plate_id):
-    plates = delete_plate(config, plate_id)
+    delete_plate(config, plate_id)
     return jsonify(f"Plate {plate_id} deleted successfully.")
 
 
@@ -665,15 +693,37 @@ def camera_stream_api(camera_name):
     )
 
 
+def _masked_config_dict():
+    data = config_to_dict(config)
+    pr = data.get("plate_recogniser") or {}
+    for field in SECRET_FIELDS:
+        if pr.get(field):
+            pr[field] = SECRET_MASK
+    return data
+
+
+def _restore_masked_secrets(updates):
+    """Keep existing passwords when the UI submits the mask placeholder."""
+    if not isinstance(updates, dict):
+        return
+    pr = updates.get("plate_recogniser")
+    containers = [updates] + ([pr] if isinstance(pr, dict) else [])
+    for container in containers:
+        for field in SECRET_FIELDS:
+            if container.get(field) == SECRET_MASK:
+                container[field] = getattr(config, field, None)
+
+
 @app.route("/config", methods=["GET"])
 def get_config_api():
-    return jsonify(config_to_dict(config))
+    return jsonify(_masked_config_dict())
 
 
 @app.route("/config", methods=["PUT"])
 def update_config_api():
     global config
     data = request.get_json(silent=True) or {}
+    _restore_masked_secrets(data)
     config = apply_config_updates(config, data)
     set_global_level(config.logger_level)
     try:
@@ -681,13 +731,7 @@ def update_config_api():
     except Exception as e:
         logger.error(f"Failed to persist config: {e}")
         return jsonify({"error": f"Failed to persist config: {str(e)}"}), 500
-    return jsonify(config_to_dict(config))
-
-
-@app.route("/plate", methods=["GET"])
-def get_plate_api(plate_id):
-    plates = get_plates(config, plate_id)
-    return jsonify(plates)
+    return jsonify(_masked_config_dict())
 
 
 @app.route("/partials/plates", methods=["GET"])
@@ -699,7 +743,7 @@ def get_plates_partial():
 def get_config_partial():
     return render_template(
         "_config_form.html",
-        cfg=config_to_dict(config).get("plate_recogniser", {}),
+        cfg=_masked_config_dict().get("plate_recogniser", {}),
         detector_models=PLATE_DETECTOR_MODELS,
         ocr_models=OCR_MODELS,
         vehicle_objects=VEHICLE_OBJECTS,
@@ -840,7 +884,7 @@ def get_status_api():
 @app.route("/logs", methods=["GET"])
 def get_logs_api():
     if "text/html" in (request.headers.get("Accept") or ""):
-        return get_events_api()
+        return index_page()
     count = request.args.get("lines", 300, type=int)
     count = min(max(count, 1), 2000)
     level = (request.args.get("level") or "").upper()
@@ -899,7 +943,7 @@ def rerun_test_video_api():
     if not source_clip:
         return jsonify({"error": "Original clip not found for this benchmark run"}), 404
 
-    debug_ocr = debug_kind != "continuous"
+    debug_ocr = bool(data.get("debug_ocr", False))
     vehicle_confidence = data.get("vehicle_confidence")
     if vehicle_confidence is not None:
         try:

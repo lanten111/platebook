@@ -7,13 +7,13 @@ from modules.api import server
 
 
 @patch("modules.api.server.render_template")
-@patch("modules.api.server.get_events")
+@patch("modules.api.server.get_events_page")
 def test_get_events_api_renders_template_sorted(mock_get_events, mock_render):
     # prepare events unsorted
-    mock_get_events.return_value = [
+    mock_get_events.return_value = ([
         {"created_at": "2020-01-02 00:00:00.000000", "detect_event_id": "d2", "id": 1, "message": "m"},
         {"created_at": "2020-01-01 00:00:00.000000", "detect_event_id": "d1", "id": 2, "message": "m"},
-    ]
+    ], 2)
     mock_render.return_value = "RENDERED"
     # ensure config used for url building
     server.config = type("C", (), {"server_host": "h", "server_port": 8000})()
@@ -44,7 +44,7 @@ def test_get_plate_events_api_returns_json_and_enriches(mock_get_plates, mock_ge
         "id": "x",
     }
     mock_get_plate_events.return_value = [pe]
-    mock_get_plates.return_value = {"vehicle_brand": "B", "vehicle_model": "M", "vehicle_owner": "O", "number": "NUM"}
+    mock_get_plates.return_value = {"plate_id": "p1", "vehicle_brand": "B", "vehicle_model": "M", "vehicle_owner": "O", "number": "NUM"}
 
     client = server.app.test_client()
     resp = client.get("/plate-events/evt1")
@@ -152,11 +152,6 @@ def test_delete_plates_api_returns_confirmation(mock_delete):
     mock_delete.assert_called_once_with(server.config, "p42")
 
 
-def test_get_plate_api_route_is_misconfigured_returns_500():
-    # Current implementation defines get_plate_api(plate_id) but route has no param - expect server error
-    # Ensure exceptions are handled by the app and a 500 status is returned
-    # Force non-testing mode so exceptions are not propagated
-    server.app.testing = False
+def test_removed_single_plate_route_returns_404():
     client = server.app.test_client()
-    resp = client.get("/plate")
-    assert resp.status_code == 500
+    assert client.get("/plate").status_code == 404

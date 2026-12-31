@@ -79,7 +79,7 @@ def guest_expiry_for_update(config, existing_plate, expiry_hours=None, is_guest=
         if hours > 0:
             return _window(hours)
 
-    if is_guest == 1 and not plate.get("expires_at"):
+    if _as_flag(is_guest) == 1 and not plate.get("expires_at"):
         # a guest without any duration yet: start the configured default window
         return _window(_resolve_expiry_hours(config))
 
@@ -100,7 +100,6 @@ def create_plate(
     vehicle_owner,
     plate_number,
     enabled=1,
-    access_level=None,
     is_guest=0,
     expires_at=None,
     guest_expiry_hours=None,
@@ -116,7 +115,7 @@ def create_plate(
         expires_at = None
     columns = (
         "plate_id, vehicle_brand, vehicle_model, vehicle_owner, number, enabled, "
-        "access_level, is_guest, expires_at, created_at, updated_at"
+        "is_guest, expires_at, created_at, updated_at"
     )
     values = [
         plate_id,
@@ -124,14 +123,25 @@ def create_plate(
         vehicle_model,
         vehicle_owner,
         plate_number,
-        enabled,
-        access_level,
+        _as_flag(enabled),
         is_guest,
         expires_at,
         now,
         now,
     ]
     insert_into_table(config, columns=columns, values=values, table=config.plates_table_name)
+    return {
+        "plate_id": plate_id,
+        "vehicle_brand": vehicle_brand,
+        "vehicle_model": vehicle_model,
+        "vehicle_owner": vehicle_owner,
+        "number": plate_number,
+        "enabled": _as_flag(enabled),
+        "is_guest": is_guest,
+        "expires_at": expires_at,
+        "created_at": now,
+        "updated_at": now,
+    }
 
 
 def update_plate(
@@ -142,16 +152,18 @@ def update_plate(
     vehicle_owner=None,
     plate_number=None,
     enabled=None,
-    access_level=None,
     last_seen_at=None,
     is_guest=None,
     expires_at=None,
+    clear_expires_at=False,
 ):
     plate = get_plates(config, plate_id)
     if not plate:
         return None
 
     now = datetime.now()
+    if enabled is not None:
+        enabled = _as_flag(enabled)
     if is_guest is not None:
         is_guest = _as_flag(is_guest)
     fields = {
@@ -161,14 +173,15 @@ def update_plate(
         "number": plate_number,
         "last_seen_at": last_seen_at,
         "enabled": enabled,
-        "access_level": access_level,
         "is_guest": is_guest,
         "expires_at": expires_at,
         "updated_at": now,
     }
 
     updates = [f"{k} = ?" for k, v in fields.items() if v is not None]
-    params = [v for v in fields.values() if v is not None]
+    params = [v for k, v in fields.items() if v is not None]
+    if clear_expires_at and expires_at is None:
+        updates.append("expires_at = NULL")
 
     if not updates:
         return plate
@@ -189,14 +202,11 @@ def update_plate(
 
 def get_plates(config, plate_id=None):
     if plate_id:
-        where_clause = f"plate_id = '{plate_id}'"
-        plates = select_from_table_dict(config, where=where_clause, table=config.plates_table_name)
-        return plates
-    else:
-        plates = select_from_table_dict(config, table=config.plates_table_name, return_list=True)
-        if not plates:
-            return []
-        return plates
+        return select_from_table_dict(
+            config, where="plate_id = ?", params=(plate_id,),
+            table=config.plates_table_name)
+    plates = select_from_table_dict(config, table=config.plates_table_name, return_list=True)
+    return plates or []
 
 
 def expire_guest_plates(config, now=None):
@@ -235,8 +245,7 @@ def expire_guest_plates(config, now=None):
 
 
 def delete_plate(config, plate_id):
-    delete_from_table(config, where=f"plate_id = ?", params=(plate_id,), table=plate(config))
-
-
-def plate(config):
-    return config.plates_table_name
+    delete_from_table(
+        config, where="plate_id = ?", params=(plate_id,),
+        table=config.plates_table_name)
+    return True

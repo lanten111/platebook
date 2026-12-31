@@ -42,11 +42,16 @@ def get_recent_logs(count=300, hide_access=False):
     """
     if count <= 0:
         return []
-    lines = _file_log_lines(count * 2)
-    if not lines:
-        lines = list(_log_buffer)[-count * 2:]
-    if hide_access:
-        lines = [line for line in lines if not ACCESS_LOG_RE.search(line)]
+    multiplier = 4 if hide_access else 2
+    while True:
+        lines = _file_log_lines(count * multiplier)
+        if not lines:
+            lines = list(_log_buffer)[-count * multiplier:]
+        if hide_access:
+            lines = [line for line in lines if not ACCESS_LOG_RE.search(line)]
+        if not hide_access or len(lines) >= count or multiplier >= 64:
+            break
+        multiplier *= 2
     return lines[-count:]
 
 

@@ -1,7 +1,8 @@
-import time
-from collections import defaultdict
+"""Small bounded timing collector (diagnostic averages only)."""
+from collections import defaultdict, deque
 
-_timings = defaultdict(list)
+_MAX_SAMPLES = 200
+_timings = defaultdict(lambda: deque(maxlen=_MAX_SAMPLES))
 
 
 def append_timings(name: str, duration: float):

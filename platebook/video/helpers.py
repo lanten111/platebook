@@ -58,8 +58,19 @@ def find_similar_plate_group(groups, text, threshold=0.75):
     return None
 
 
+def _retention_days(config, default=7):
+    raw = getattr(config, "days_to_keep_media", default)
+    try:
+        days = int(float(raw))
+    except (TypeError, ValueError):
+        return default
+    return days if days > 0 else 0
+
+
 def delete_old_entries(config, items, items_dir, item_extension, id_column_name, table_name):
-    days_to_keep = getattr(config, "days_to_keep_media", 30)
+    days_to_keep = _retention_days(config)
+    if days_to_keep <= 0:
+        return
     cutoff = datetime.datetime.now() - datetime.timedelta(days=days_to_keep)
 
     existing_ids = set()
@@ -94,7 +105,7 @@ def delete_old_entries(config, items, items_dir, item_extension, id_column_name,
         filenames = []
     for filename in filenames:
         file_path = os.path.join(items_dir, filename)
-        file_id = filename.rsplit(".", 1)[0] if "." in filename else filename
+        file_id = _media_id(filename)
         if file_id in existing_ids:
             continue
         if not os.path.isfile(file_path):
@@ -109,15 +120,16 @@ def delete_old_entries(config, items, items_dir, item_extension, id_column_name,
     overlays_dir = os.path.join(items_dir, "overlays")
     if os.path.isdir(overlays_dir):
         for filename in os.listdir(overlays_dir):
-            file_id = filename.rsplit(".", 1)[0] if "." in filename else filename
+            file_path = os.path.join(overlays_dir, filename)
+            file_id = _media_id(filename)
             if file_id in existing_ids:
                 continue
-            file_path = os.path.join(overlays_dir, filename)
-            if os.path.isfile(file_path):
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    logger.warning(f"Failed to remove orphan overlay {file_path}")
+            if not os.path.isfile(file_path):
+                continue
+            try:
+                os.remove(file_path)
+            except OSError:
+                logger.warning(f"Failed to remove orphan overlay {file_path}")
 
 
 MEDIA_EXTENSIONS = {".mp4", ".webm", ".json", ".jpg", ".tmp", ".temp"}
@@ -146,7 +158,9 @@ def clean_media_files(config, items, id_column_name, directories):
     when its id is older than ``days_to_keep_media`` or is not present in the
     live set at all.
     """
-    days_to_keep = getattr(config, "days_to_keep_media", 30)
+    days_to_keep = _retention_days(config)
+    if days_to_keep <= 0:
+        return 0
     cutoff = datetime.datetime.now() - datetime.timedelta(days=days_to_keep)
     live_ids = set()
     aged_ids = set()
@@ -239,12 +253,8 @@ def resolve_resize_factor(config):
 
 
 def initialize_video(config, current_camera):
-    """Open the video source for processing.
-
-    No clip is recorded anymore: Frigate already keeps its own recording for
-    every event, so re-encoding frames here only wasted CPU and could make
-    processing fall behind the live stream. Returns the capture and the
-    processing resolution (scaled by detection_resize_factor).
+    """Open the configured video source and return the capture plus the
+    processing resolution scaled by detection_resize_factor.
     """
     source = _resolve_source(current_camera, config)
     if source is None:

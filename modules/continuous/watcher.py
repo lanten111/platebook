@@ -41,25 +41,11 @@ def _banner(text):
     dashes = "-" * 40
     return f"{dashes} {text} {dashes}"
 MQTT_RETRY_SEC = 30     # backoff between publisher connect attempts
-CONFIRM_MAX_WIDTH = 960  # confirmation frames are downscaled before buffering
 REC_SKIP = 25            # matches stream_process: first frames are RTSP artifacts
 PREROLL_FRAMES = 15      # pre-trigger frames primed into the episode (approach ALPR + clip)
 DETECT_INTERVAL_SEC = 1.0  # Frigate-style cadence: one vehicle-model pass per second during motion
 CONFIRM_INTERVAL_SEC = 0.3  # second-pass spacing while a candidate is pending — the hunt cadence
                             # would cost a fast car its confirmation (it can leave the zone in ~1s)
-
-
-def _confirmation_frame(frame):
-    """Small copy for the confirmation deque.
-
-    At 4K, three buffered frames cost ~75 MB per camera. RF-DETR resizes to
-    384 internally, so a ~960px copy is plenty for vehicle confirmation.
-    """
-    height, width = frame.shape[:2]
-    if width <= CONFIRM_MAX_WIDTH:
-        return frame
-    scale = CONFIRM_MAX_WIDTH / width
-    return cv2.resize(frame, (CONFIRM_MAX_WIDTH, int(height * scale)), interpolation=cv2.INTER_AREA)
 
 
 class ContinuousWatcher:
@@ -161,6 +147,8 @@ class ContinuousWatcher:
         if started:
             duration = f"{time.monotonic() - started:.1f}s, "
         replay_track = session.get("replay_track") or {}
+        car_track = session.get("car_track") or {}
+        stats = session.get("stats") or {}
         logger.info(
             f"[{camera_name}] event {event_id} closed — {duration}"
             f"{stats.get('frames', 0)} frames, {len(replay_track)} frames with detections, "
@@ -171,10 +159,6 @@ class ContinuousWatcher:
         plate_event_groups.pop(event_id, None)
         for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
             plate_identified_store.pop(store_key, None)
-
-        replay_track = session.get("replay_track") or {}
-        car_track = session.get("car_track") or {}
-        stats = session.get("stats") or {}
         if not (replay_track or car_track):
             return
         try:
@@ -305,9 +289,6 @@ class ContinuousWatcher:
             threshold=getattr(self.config, "continuous_motion_threshold", 20),
             session_window_sec=getattr(self.config, "continuous_event_window_sec", 30),
         )
-        session_window = float(getattr(self.config, "continuous_event_window_sec", 30) or 30)
-        detection_timeout = float(getattr(self.config, "detection_timeout_in_sec", 120) or 120)
-
         name = camera.name
         standing_by = False
         while not self._stop.is_set():
@@ -319,6 +300,7 @@ class ContinuousWatcher:
                 if not standing_by:
                     logger.info(_banner(f"[{name}] detection STOP (camera disabled)"))
                     standing_by = True
+                self._thread_progress[name] = time.monotonic()
                 self._stop.wait(CAMERA_RECHECK_SEC)
                 continue
             camera = current
@@ -330,13 +312,14 @@ class ContinuousWatcher:
             except Exception as e:
                 logger.error(f"[{camera.name}] continuous mode cannot open stream: {e}")
                 set_detection_error(f"{camera.name}: cannot open camera stream ({e})")
+                self._thread_progress[name] = time.monotonic()
                 self._stop.wait(5)
                 continue
             clear_detection_error()
             logger.info(_banner(f"[{camera.name}] detection START"))
 
             try:
-                self._read_camera(camera, gate, session_window, detection_timeout, capture)
+                self._read_camera(camera, gate, capture)
             except Exception as e:
                 # a dead watcher thread used to vanish silently — log it and recover
                 logger.error(f"[{camera.name}] watch loop crashed: {e}", exc_info=True)
@@ -345,7 +328,7 @@ class ContinuousWatcher:
                 capture.release()
                 gate.reset()
 
-    def _read_camera(self, camera, gate, session_window, detection_timeout, capture):
+    def _read_camera(self, camera, gate, capture):
         """Inner loop for one connected stream; returns when the stream ends.
 
         Frigate-style chain: the cheap motion gate runs on every frame and the
@@ -395,8 +378,6 @@ class ContinuousWatcher:
                     crop_dims[0] = f"{cx1 - cx0}x{cy1 - cy0}"
                 else:
                     crop_dims[0] = "full"
-            ch, cw = crop.shape[:2]
-
             def remap(detection):
                 """Detection coords are in crop pixels — build a copy in
                 full-frame pixels so the zone filter sees the right space."""
@@ -473,7 +454,7 @@ class ContinuousWatcher:
                      and camera.name not in self.sessions)
             if quiet:
                 preroll.clear()
-            preroll.append((frame, gate.motion_bbox()))
+            preroll.append(frame)
 
             session = self.sessions.get(camera.name)
             if session:
@@ -498,9 +479,14 @@ class ContinuousWatcher:
             # interval instead of the hunt cadence: the 2-hit rule still holds
             # for cars that cross the zone in under a second. min() keeps a
             # test instant-cadence (detect_interval 0) instant.
+            if not in_motion:
+                # a lone candidate must not survive the motion episode and
+                # combine with a hit minutes later as "2 consecutive"
+                consec_hits = 0
+                continue
             pending = consec_hits > 0
             interval = min(CONFIRM_INTERVAL_SEC, self.detect_interval) if pending else self.detect_interval
-            if not in_motion or now - last_detect < interval:
+            if now - last_detect < interval:
                 continue
             last_detect = now
             attempt_start = time.perf_counter()
@@ -580,7 +566,7 @@ class ContinuousWatcher:
             if polygons:
                 height, width = frame.shape[:2]
                 car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
-            prime_frames = [f for f, _ in preroll]
+            prime_frames = list(preroll)
             preroll.clear()
             if prime_frames:
                 car_detections = None  # the primed frames predate this detection
@@ -589,7 +575,8 @@ class ContinuousWatcher:
                 process_stream(
                     self.config, event_id, camera, camera.name,
                     datetime.now(), time.time(), self.mqtt_client,
-                    capture=capture, episode_controller=gate, initial_frame=frame,
+                    capture=capture, episode_controller=gate,
+                    initial_frame=None if prime_frames else frame,
                     finalize_event=False, replay_track=session["replay_track"],
                     car_track=session["car_track"], car_detections=car_detections,
                     stats=session["stats"], vehicle_gate=self.vehicle_gate,

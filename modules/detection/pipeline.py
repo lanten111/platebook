@@ -1,5 +1,6 @@
 import difflib
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -21,6 +22,7 @@ from platebook.runtime import cancel
 from platebook.runtime import progress
 from platebook.runtime.alpr_timing import alpr_timing_deltas, snapshot_alpr
 from platebook.timing_logger import append_timings
+from platebook.modes import normalize_debug_mode
 
 from modules.configuration.settings import Config
 from modules.notifications import send_detection_notification, notification_allowed
@@ -77,9 +79,26 @@ def car_box_clipped(box, frame_resolution, edge_tol=CAR_EDGE_TOL):
         return False
     return (left <= edge_tol * width or right >= (1 - edge_tol) * width
             or top <= edge_tol * height or bottom >= (1 - edge_tol) * height)
+def _fuzzy_threshold(config):
+    """Fuzzy-match threshold in 0..1; missing/invalid falls back to 0.9."""
+    raw = getattr(config, "fuzzy_match", None)
+    if raw is None:
+        return 0.9
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.9
+    return min(max(value, 0.0), 1.0)
+
+
+def _safe_stem(value):
+    """Filename/id-safe stem (never allows path separators or control chars)."""
+    cleaned = re.sub(r"[\\/\x00-\x1f]", "_", str(value or "")).strip(". ")
+    return cleaned or "plate"
+
+
 from modules.services.plate_event_service import (
     create_plate_event,
-    get_plate_event,
     get_plate_events_by_event,
     update_plate_event,
 )
@@ -94,9 +113,7 @@ logger = setup_logger(__name__)
 MAX_CONCURRENT_STREAMS = 3
 _stream_slots = threading.BoundedSemaphore(MAX_CONCURRENT_STREAMS)
 
-last_log_time = 0
 plate_identified_store = {}
-plate_found = 0
 plate_event_groups = {}  # event_id -> [{"anchor_id","text","score","identified","identified_at","plate_id","fuzzy_score"}]
 
 
@@ -187,8 +204,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
 
     camera_polygons = getattr(current_camera, "polygons", None) or []
 
-    global plate_found
-
     alpr = config.alpr
     alpr_timing_start = snapshot_alpr(alpr)
     plates = get_plates(config)
@@ -235,13 +250,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
     current_car_boxes = []
     frigate_mode = str(getattr(config, "detection_mode", "") or "").strip().lower() == "frigate"
-    _dm = str(debug_mode or "").strip().lower()
-    if _dm in ("continuous", "car"):
-        bench_kind = "continuous"
-    elif _dm in ("frigate", "alpr"):
-        bench_kind = "frigate"
-    else:
-        bench_kind = None
+    bench_kind = normalize_debug_mode(debug_mode)
     # Bench for Frigate mode = plate detection only: never load/run the vehicle
     # detector, even when the live detection mode is Frigate. Continuous bench
     # runs the vehicle gate + direction detection just like live continuous mode.
@@ -322,6 +331,9 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         _load_plate_event_groups(config, event_id)
 
         frame_process_time = time.time()
+        if prime_frames and initial_frame is not None and initial_frame is prime_frames[-1]:
+            # some callers pass the trigger frame twice (last prime + initial)
+            initial_frame = None
         pending_frame = initial_frame
         priming = False
         # the Event Window is a hard stop for controller-driven episodes: the
@@ -718,7 +730,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         "binary_sensor_reset_in_sec": getattr(config, "binary_sensor_reset_in_sec", None),
                         "schedular_interval_in_minutes": getattr(config, "schedular_interval_in_minutes", None),
                         "days_to_keep_media": getattr(config, "days_to_keep_media", None),
-                        "log_timings": getattr(config, "log_timings", None),
                         "continuous_motion_threshold": getattr(config, "continuous_motion_threshold", None),
                         "continuous_event_window_sec": getattr(config, "continuous_event_window_sec", None),
                         "continuous_retrigger_sec": getattr(config, "continuous_retrigger_sec", None),
@@ -737,7 +748,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             # offline job — never in the live path. With read/car overlays: burn
             # the saved coordinates onto the LOCAL clip (frame-exact).
             if overlay_track or car_overlay_track:
-                from modules.replay.overlay import burn_overlay_replay, burn_overlay_replay_local
+                from modules.replay.overlay import burn_overlay_replay_local
                 # the clip's first frame is the first frame written by the
                 # recorder — variable now that the artifact skip is time-bounded
                 burn_offset = (rec_first_frame - 1) if rec_first_frame is not None else rec_skip
@@ -807,12 +818,14 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
         bottom = result.detection.bounding_box.y2
 
         matched_plate, fuzzy_score = match_detected_plates(config, event_id, detected_plate, plates)
-        eligible = matched_plate is not None and fuzzy_score is not None and fuzzy_score >= (config.fuzzy_match or 0)
+        fuzzy_threshold = _fuzzy_threshold(config)
+        eligible = (matched_plate is not None and fuzzy_score is not None
+                    and fuzzy_threshold > 0 and fuzzy_score >= fuzzy_threshold)
 
         group = find_similar_plate_group(groups, detected_plate)
         is_new = group is None
         if is_new:
-            anchor_id = f"{event_id}-{detected_plate}"
+            anchor_id = _safe_stem(f"{event_id}-{detected_plate}")
             group = {"anchor_id": anchor_id, "text": detected_plate, "score": score,
                      "identified": False, "identified_at": None, "plate_id": None,
                      "fuzzy_score": 0, "status": "unmatched"}
@@ -822,7 +835,8 @@ def process_results(config: Config, event_id, results, plates, frame, mqtt_clien
         was_identified = group["identified"]
         better = score > group["score"]
 
-        plate_snapshot_path = f"{config.snapshots_path}/{anchor_id}.jpg"
+        plate_snapshot_path = os.path.join(
+            config.snapshots_path, f"{_safe_stem(anchor_id)}.jpg")
         mqtt_message_sent = 0
         status = group.get("status") or "unmatched"
         changed = False
@@ -938,8 +952,8 @@ def match_detected_plates(config:Config, event_id, ocr_plate, plates):
         logger.info(f"[{event_id}] Skipping matching Plates because no plate detected")
         return None, None
 
-    if config.fuzzy_match == 0:
-        logger.info(f"[{event_id}] Skipping fuzzy matching because fuzzy_match value not set in config")
+    if _fuzzy_threshold(config) <= 0:
+        logger.info(f"[{event_id}] Skipping fuzzy matching because fuzzy_match value is 0")
         return None, None
 
     matched_plate, fuzzy_score = None, 0

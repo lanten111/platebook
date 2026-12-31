@@ -22,10 +22,10 @@ logger = setup_logger(__name__)
 
 
 def add_scheduler(config):
-    def cleaner():
-        from platebook.metrics.store import prune_metrics
+    from platebook.metrics.store import prune_metrics
 
-        prune_metrics(config, getattr(config, "days_to_keep_media", None))
+    def run_cleanup():
+        prune_metrics(config, getattr(config, "days_to_keep_media", 7))
         finish_stale_events(config)
         try:
             expire_guest_plates(config)
@@ -63,9 +63,30 @@ def add_scheduler(config):
             config, plate_events, "plate_event_id",
             [config.snapshots_path],
         )
-        threading.Timer(config.schedular_interval_in_minutes * 60, cleaner).start()
 
-    cleaner()
+    def schedule_next():
+        try:
+            interval = max(1, int(getattr(config, "schedular_interval_in_minutes", 60) or 60))
+        except (TypeError, ValueError):
+            interval = 60
+        timer = threading.Timer(interval * 60, cleaner)
+        timer.daemon = True
+        timer.start()
+
+    def cleaner():
+        try:
+            run_cleanup()
+        except Exception as e:
+            logger.error(f"Media cleanup failed: {e}")
+        finally:
+            if not getattr(config, "_shutting_down", False):
+                schedule_next()
+
+    try:
+        run_cleanup()
+    except Exception as e:
+        logger.error(f"Initial media cleanup failed: {e}")
+    schedule_next()
     logger.info("Scheduler started")
 
 

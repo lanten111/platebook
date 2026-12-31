@@ -134,6 +134,7 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
         car_frames = sorted(int(k) for k in (car_track or {}).keys())
         last_boxes = []
         last_car_boxes = []
+        box_pos = car_pos = 0
         frame_idx = 0
         try:
             while True:
@@ -145,12 +146,12 @@ def burn_track_on_clip(config, event_id, overlay_track, proc_res, source_path,
                     app_frame = frame_idx + frame_offset
                 else:
                     app_frame = int((frame_idx / clip_fps) * app_fps) if (app_fps and clip_fps) else 0
-                recent = [k for k in app_frames if k <= app_frame]
-                if recent:
-                    last_boxes = overlay_track[recent[-1]]
-                recent_car = [k for k in car_frames if k <= app_frame]
-                if recent_car:
-                    last_car_boxes = car_track[recent_car[-1]]
+                while box_pos < len(app_frames) and app_frames[box_pos] <= app_frame:
+                    last_boxes = overlay_track[app_frames[box_pos]]
+                    box_pos += 1
+                while car_pos < len(car_frames) and car_frames[car_pos] <= app_frame:
+                    last_car_boxes = car_track[car_frames[car_pos]]
+                    car_pos += 1
                 if encode_res != (width, height):
                     frame = cv2.resize(frame, encode_res, interpolation=cv2.INTER_AREA)
                 font = max(1.1, encode_res[1] / 540 * 1.1)
@@ -183,16 +184,20 @@ def burn_overlay_replay(config, event_id, overlay_track, app_fps, proc_res, car_
             return
 
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
-        for chunk in resp.iter_content(chunk_size=64 * 1024):
-            tmp.write(chunk)
-        tmp.close()
-
+        tmp_path = tmp.name
         try:
-            burn_track_on_clip(config, event_id, overlay_track, proc_res, tmp.name,
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                tmp.write(chunk)
+            tmp.close()
+            burn_track_on_clip(config, event_id, overlay_track, proc_res, tmp_path,
                                app_fps=app_fps, same_clip=False, car_track=car_track)
         finally:
-            if os.path.exists(tmp.name):
-                os.unlink(tmp.name)
+            try:
+                tmp.close()
+            except Exception:
+                pass
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
     except Exception as e:
         logger.error(f"[{event_id}] overlay replay failed: {e}")
 
@@ -207,7 +212,7 @@ def burn_overlay_replay_local(config, event_id, overlay_track, app_fps, proc_res
         os.path.join(getattr(config, "test_stream_dir", "") or "", f"{event_id}.webm"),
     ]
     for candidate in candidates:
-        if candidate and os.path.isfile(candidate):
+        if candidate and os.path.dirname(candidate) and os.path.isfile(candidate):
             burn_track_on_clip(config, event_id, overlay_track, proc_res, candidate,
                                app_fps=app_fps, same_clip=True, frame_offset=frame_offset,
                                out_fps=out_fps, car_track=car_track, camera_name=camera_name)

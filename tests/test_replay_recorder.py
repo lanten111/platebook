@@ -6,74 +6,10 @@ import cv2
 import numpy as np
 
 from modules.detection.pipeline import process_stream
-from modules.replay.recorder import DedicatedRecorder
 
 
 def _frame(value, shape=(4, 4, 3)):
     return np.full(shape, value, dtype=np.uint8)
-
-
-def test_recorder_writes_primes_then_full_rate_live_frames(monkeypatch):
-    """The dedicated recorder writes the primed approach frames first, then
-    every frame from its own stream at the stream's native fps."""
-    live = [_frame(v) for v in (10, 20, 30, 40, 50)]
-    cap = Mock()
-    cap.isOpened.return_value = True
-    cap.get.return_value = 15.0
-    cap.read.side_effect = [(True, f) for f in live] + [(False, None)]
-    writer = Mock()
-    writer.isOpened.return_value = True
-    monkeypatch.setattr(cv2, "VideoCapture", lambda url: cap)
-    monkeypatch.setattr(cv2, "VideoWriter", lambda path, fourcc, fps, res: writer)
-
-    primes = [_frame(1), _frame(2)]
-    rec = DedicatedRecorder("rtsp://cam", "/tmp/clip.mp4", (4, 4), primes, fps_hint=20.0)
-    rec.start()
-    rec.thread.join(timeout=3)
-    rec.stop()
-
-    assert rec.fps == 15.0
-    assert rec.frames_written == len(primes) + len(live)
-    written = [c.args[0] for c in writer.write.call_args_list]
-    assert [int(f.mean()) for f in written] == [1, 2, 10, 20, 30, 40, 50]
-    cap.release.assert_called_once()
-    writer.release.assert_called_once()
-
-
-def test_recorder_resizes_to_encode_resolution(monkeypatch):
-    cap = Mock()
-    cap.isOpened.return_value = True
-    cap.get.return_value = 15.0
-    cap.read.side_effect = [(True, _frame(7, (8, 8, 3))), (False, None)]
-    writer = Mock()
-    writer.isOpened.return_value = True
-    monkeypatch.setattr(cv2, "VideoCapture", lambda url: cap)
-    monkeypatch.setattr(cv2, "VideoWriter", lambda path, fourcc, fps, res: writer)
-
-    rec = DedicatedRecorder("rtsp://cam", "/tmp/clip.mp4", (4, 4), [_frame(3, (8, 8, 3))])
-    rec.start()
-    rec.thread.join(timeout=3)
-    rec.stop()
-
-    written = [c.args[0] for c in writer.write.call_args_list]
-    assert all(f.shape == (4, 4, 3) for f in written)
-    assert rec.frames_written == 2
-
-
-def test_recorder_handles_unopenable_stream(monkeypatch):
-    cap = Mock()
-    cap.isOpened.return_value = False
-    writer = Mock()
-    monkeypatch.setattr(cv2, "VideoCapture", lambda url: cap)
-    monkeypatch.setattr(cv2, "VideoWriter", lambda *a, **kw: writer)
-
-    rec = DedicatedRecorder("rtsp://bad", "/tmp/clip.mp4", (4, 4), [])
-    rec.start()
-    rec.thread.join(timeout=3)
-    rec.stop()
-    assert rec.frames_written == 0
-    writer.write.assert_not_called()
-    cap.release.assert_called_once()
 
 
 def test_episode_records_inline_when_camera_has_rtsp_url():

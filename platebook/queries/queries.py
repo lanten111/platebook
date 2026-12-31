@@ -5,7 +5,7 @@ def _connect(config):
     db_path = getattr(config, "db_path", None)
     if not db_path:
         raise ValueError("config.db_path is not set")
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -34,7 +34,7 @@ class Record(dict):
             raise AttributeError(name)
 
 
-def select_from_table(config, where=None, table=None, return_list=False):
+def select_from_table(config, where=None, table=None, return_list=False, params=None):
     if not table:
         return [] if return_list else None
     sql = f"SELECT * FROM {table}"
@@ -42,7 +42,7 @@ def select_from_table(config, where=None, table=None, return_list=False):
         sql += f" WHERE {where}"
     conn = _connect(config)
     try:
-        cur = conn.execute(sql)
+        cur = conn.execute(sql, params or [])
         rows = cur.fetchall()
     finally:
         conn.close()
@@ -51,15 +51,27 @@ def select_from_table(config, where=None, table=None, return_list=False):
     return Record(rows[0]) if rows else None
 
 
-def select_from_table_dict(config, where=None, table=None, return_list=False):
+def select_from_table_dict(config, where=None, table=None, return_list=False, params=None,
+                           order_by=None, limit=None, offset=None):
     if not table:
         return [] if return_list else None
     sql = f"SELECT * FROM {table}"
     if where:
         sql += f" WHERE {where}"
+    if order_by:
+        sql += f" ORDER BY {order_by}"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params = list(params or []) + [int(limit)]
+        if offset:
+            sql += " OFFSET ?"
+            params.append(int(offset))
+    elif offset:
+        sql += " LIMIT -1 OFFSET ?"
+        params = list(params or []) + [int(offset)]
     conn = _connect(config)
     try:
-        cur = conn.execute(sql)
+        cur = conn.execute(sql, params or [])
         rows = cur.fetchall()
     finally:
         conn.close()
@@ -112,5 +124,19 @@ def delete_from_table(config, where=None, params=None, table=None):
     try:
         conn.execute(sql, params or [])
         conn.commit()
+    finally:
+        conn.close()
+
+
+def count_rows(config, table, where=None, params=None):
+    if not table:
+        return 0
+    sql = f"SELECT COUNT(*) FROM {table}"
+    if where:
+        sql += f" WHERE {where}"
+    conn = _connect(config)
+    try:
+        row = conn.execute(sql, params or []).fetchone()
+        return int(row[0]) if row else 0
     finally:
         conn.close()

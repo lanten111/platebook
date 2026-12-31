@@ -8,16 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from modules.configuration.settings import Camera
-from modules.continuous.watcher import ContinuousWatcher, _confirmation_frame
-
-
-def test_confirmation_frame_is_downscaled_and_small_frames_reused():
-    large = np.zeros((2160, 3840, 3), dtype=np.uint8)
-    small = _confirmation_frame(large)
-    assert small.shape == (540, 960, 3)
-
-    already_small = np.zeros((240, 320, 3), dtype=np.uint8)
-    assert _confirmation_frame(already_small) is already_small
+from modules.continuous.watcher import ContinuousWatcher
 
 
 class FakeCapture:
@@ -139,7 +130,7 @@ def test_watcher_runs_one_episode_and_passes_shared_capture_and_mqtt():
     assert args[6] is watcher.mqtt_client
     assert kwargs["capture"] is capture
     assert kwargs["episode_controller"] is not None
-    assert kwargs["initial_frame"] is not None  # confirming frame reaches ALPR
+    assert kwargs["initial_frame"] is None  # trigger frame is in prime_frames once, not duplicated
     assert kwargs["vehicle_gate"] is watcher.vehicle_gate  # reuse the already-loaded detector
     assert vehicle_cls.call_count == 1  # no second ONNX session for the same model
     assert vehicle_cls.return_value.detect.call_count >= 2  # multi-frame confirm

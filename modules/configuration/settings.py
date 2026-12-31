@@ -25,8 +25,8 @@ class FastAlprConfig:
 
 @dataclass
 class Config:
-    fuzzy_match: Optional[float] = None
-    frigate_url: Optional[str] = None
+    fuzzy_match: Optional[float] = 0.9
+    frigate_url: Optional[str] = "http://localhost:5000"
     frigate_host: Optional[str] = "localhost"
     frigate_port: Optional[int] = 5000
     mqtt_server: Optional[str] = None
@@ -37,19 +37,16 @@ class Config:
     frigate_username: Optional[str] = None
     frigate_password: Optional[str] = None
     frigate_auth_enabled: bool = False
-    server_host: Optional[str] = None
-    server_port: Optional[str] = None
+    server_host: Optional[str] = "localhost"
+    server_port: Optional[int] = 5556
     db_path: Optional[str] = None
     log_file_path: Optional[str] = None
     log_max_mb: int = 10
     log_backups: int = 3
     snapshots_path: Optional[str] = None
     clips_path: Optional[str] = None
-    gifs_path: Optional[str] = None
     test_stream_dir: Optional[str] = None
-    date_format: Optional[str] = None
     config_dir: Optional[str] = None
-    table: Optional[str] = None
     manufacturer: Optional[str] = "PlateBook"
     executor: Optional[any] = None
     replay_executor: Optional[any] = None
@@ -65,16 +62,16 @@ class Config:
     mqtt_destination_password: str = ""
     mqtt_destination_auth_enabled: bool = False
     notification_zones: List[str] = field(default_factory=list)
-    days_to_keep_media: Optional[int] = None
-    binary_sensor_reset_in_sec: Optional[int] = None
+    days_to_keep_media: Optional[int] = 7
+    binary_sensor_reset_in_sec: Optional[int] = 30
     cameras: List[Camera] = field(default_factory=list)
     objects: List[str] = field(default_factory=list)
     fast_alpr: FastAlprConfig = field(default_factory=FastAlprConfig)
-    logger_level: Optional[str] = None
-    detection_timeout_in_sec: Optional[int] = None
-    schedular_interval_in_minutes: int = None
+    logger_level: Optional[str] = "INFO"
+    detection_timeout_in_sec: Optional[int] = 120
+    schedular_interval_in_minutes: int = 60
     detection_resize_factor: Optional[float] = 1.0
-    frame_skip: Optional[int] = None
+    frame_skip: Optional[int] = 5
     detection_mode: str = "continuous"
     continuous_motion_threshold: int = 20
     continuous_event_window_sec: int = 30
@@ -82,13 +79,12 @@ class Config:
     continuous_vehicle_confidence: float = 0.5
     continuous_retrigger_sec: int = 60
     continuous_direction_growth: float = 15.0  # % box-area change needed for a direction verdict
-    events_table_name: str = None
-    plate_events_table_name: str = None
-    plates_table_name: Optional[str] = None
+    events_table_name: str = "events"
+    plate_events_table_name: str = "plate_events"
+    plates_table_name: Optional[str] = "plates"
     guest_plate_expiry_hours: int = 24
     guest_plate_expiry_action: str = "disable"
     alpr: Optional[any] = None
-    log_timings: bool = None
 
 
 DEFAULT_CONFIG = {
@@ -139,16 +135,12 @@ DEFAULT_CONFIG = {
         "log_backups": 3,
         "snapshots_path": "snapshots",
         "clips_path": "clips",
-        "gifs_path": "gifs",
         "test_stream_dir": "test_stream",
         "days_to_keep_media": 7,
         "binary_sensor_reset_in_sec": 30,
         "schedular_interval_in_minutes": 60,
         "logger_level": "INFO",
-        "log_timings": False,
         "manufacturer": "PlateBook",
-        "date_format": "%Y-%m-%d_%H-%M-%S",
-        "table": "plates",
         "events_table_name": "events",
         "plate_events_table_name": "plate_events",
         "plates_table_name": "plates",
@@ -166,6 +158,107 @@ def _as_bool(value, default=True) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in ("false", "0", "no", "off", "")
     return bool(value)
+
+
+def _as_int(value, default, minimum=None, maximum=None) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    if minimum is not None:
+        number = max(minimum, number)
+    if maximum is not None:
+        number = min(maximum, number)
+    return number
+
+
+def _as_float(value, default, minimum=None, maximum=None) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if minimum is not None:
+        number = max(minimum, number)
+    if maximum is not None:
+        number = min(maximum, number)
+    return number
+
+
+def _normalize_config(config):
+    """Coerce persisted/loaded scalar settings into valid runtime types."""
+    pr = config
+    pr.fuzzy_match = _as_float(getattr(pr, "fuzzy_match", None), 0.9, 0.0, 1.0)
+    pr.frigate_port = _normalize_port(getattr(pr, "frigate_port", 5000), 5000)
+    pr.mqtt_port = _normalize_port(getattr(pr, "mqtt_port", 1883), 1883)
+    pr.server_port = _normalize_port(getattr(pr, "server_port", 5556), 5556)
+    pr.mqtt_auth_enabled = _as_bool(getattr(pr, "mqtt_auth_enabled", False), False)
+    pr.frigate_auth_enabled = _as_bool(getattr(pr, "frigate_auth_enabled", False), False)
+    pr.days_to_keep_media = _as_int(getattr(pr, "days_to_keep_media", 7), 7, 0)
+    pr.binary_sensor_reset_in_sec = _as_int(
+        getattr(pr, "binary_sensor_reset_in_sec", 30), 30, 0)
+    pr.schedular_interval_in_minutes = _as_int(
+        getattr(pr, "schedular_interval_in_minutes", 60), 60, 1)
+    pr.detection_timeout_in_sec = _as_int(
+        getattr(pr, "detection_timeout_in_sec", 120), 120, 1)
+    pr.frame_skip = _as_int(getattr(pr, "frame_skip", 5), 5, 1)
+    pr.detection_resize_factor = _as_float(
+        getattr(pr, "detection_resize_factor", 1.0), 1.0, 0.1, 1.0)
+    pr.continuous_motion_threshold = _as_int(
+        getattr(pr, "continuous_motion_threshold", 20), 20, 0)
+    pr.continuous_event_window_sec = _as_int(
+        getattr(pr, "continuous_event_window_sec", 30), 30, 1)
+    pr.continuous_retrigger_sec = _as_int(
+        getattr(pr, "continuous_retrigger_sec", 60), 60, 0)
+    pr.continuous_vehicle_confidence = _as_float(
+        getattr(pr, "continuous_vehicle_confidence", 0.5), 0.5, 0.05, 1.0)
+    pr.continuous_direction_growth = _as_float(
+        getattr(pr, "continuous_direction_growth", 15.0), 15.0, 1.0, 100.0)
+    pr.log_max_mb = _as_int(getattr(pr, "log_max_mb", 10), 10, 0)
+    pr.log_backups = _as_int(getattr(pr, "log_backups", 3), 3, 0)
+    pr.guest_plate_expiry_hours = _normalize_expiry_hours(
+        getattr(pr, "guest_plate_expiry_hours", 24), 24)
+    pr.guest_plate_expiry_action = _normalize_expiry_action(
+        getattr(pr, "guest_plate_expiry_action", "disable"), "disable")
+    pr.continuous_vehicle_model = (
+        str(getattr(pr, "continuous_vehicle_model", "") or "").strip()
+        or "rf-detr-nano-384-coco")
+    pr.detection_mode = _normalize_detection_mode(getattr(pr, "detection_mode", "continuous"))
+    if not isinstance(getattr(pr, "objects", None), list):
+        pr.objects = list(pr.objects) if isinstance(pr.objects, tuple) else []
+    if not isinstance(getattr(pr, "notification_zones", None), list):
+        pr.notification_zones = _normalize_zone_list(pr.notification_zones)
+    if getattr(pr, "fast_alpr", None) is None:
+        pr.fast_alpr = FastAlprConfig()
+    pr.fast_alpr.plate_detector_model = (
+        getattr(pr.fast_alpr, "plate_detector_model", None)
+        or "yolo-v9-t-640-license-plate-end2end")
+    pr.fast_alpr.ocr_model = (
+        getattr(pr.fast_alpr, "ocr_model", None) or "cct-s-v2-global-model")
+    return pr
+
+
+def _normalize_detection_mode(value, default="continuous") -> str:
+    mode = str(value or "").strip().lower()
+    return mode if mode in ("frigate", "continuous") else default
+
+
+def _normalize_cameras(raw) -> list:
+    cameras = []
+    if not isinstance(raw, list):
+        return cameras
+    for cam in raw:
+        if not isinstance(cam, dict):
+            continue
+        cameras.append(Camera(
+            name=str(cam.get("name") or "").strip(),
+            rtsp_url=str(cam.get("rtsp_url") or "").strip() or None,
+            video_file_name=str(cam.get("video_file_name") or "").strip() or None,
+            enabled=_as_bool(cam.get("enabled"), False),
+            zones=_normalize_zone_list(cam.get("zones")),
+            polygons=_normalize_polygons(cam.get("polygons")),
+            direction_invert=bool(cam.get("direction_invert", False)),
+        ))
+    return cameras
 
 
 def _normalize_polygons(raw) -> list:
@@ -264,7 +357,6 @@ def get_yaml_config() -> dict[Any, Any] | Config:
     config_dir = "config" if local else "/config"
 
     # Load YAML content
-    print("skip config "  + os.getenv("SKIP_CONFIG", "false"))
     if os.getenv("SKIP_CONFIG", "false").lower() == "true":
         return {}
     config_path = os.path.join(config_dir, "config.yml")
@@ -282,41 +374,21 @@ def get_yaml_config() -> dict[Any, Any] | Config:
             return os.path.join(config_dir, path)
         return path
 
-    cameras = []
-    camera_dict = data.get("plate_recogniser", {}).get("cameras", {})
-    for camera in camera_dict:
-        cameras.append(
-            Camera(
-                rtsp_url=camera.get("rtsp_url", None),
-                video_file_name=camera.get("video_file_name", None),
-                enabled=camera.get("enabled", False),
-                zones=camera.get("zones", []),
-                polygons=_normalize_polygons(camera.get("polygons")),
-                direction_invert=bool(camera.get("direction_invert", False)),
-                name=camera.get("name", []),
-            )
-        )
+    pr = data.get("plate_recogniser") or {}
+    cameras = _normalize_cameras(pr.get("cameras"))
+    db_path = resolve_path(pr.get("db_path", "platebook.db"))
+    log_file_path = resolve_path(pr.get("log_file_path", "late_recogniser.log"))
+    snapshots_path = resolve_path(pr.get("snapshots_path", "snapshots"))
+    clips_path = resolve_path(pr.get("clips_path", "clips"))
+    test_stream_dir = resolve_path(pr.get("test_stream_dir", "test_stream"))
 
-    db_path = resolve_path(data.get("plate_recogniser", {}).get("db_path", "platebook.db"))
-    log_file_path = resolve_path(data.get("plate_recogniser", {}).get("log_file_path", "late_recogniser.log"))
-    snapshots_path = resolve_path(data.get("plate_recogniser", {}).get("snapshots_path", "snapshots"))
-    clips_path = resolve_path(data.get("plate_recogniser", {}).get("clips_path", "clips"))
-    gifs_path = resolve_path(data.get("plate_recogniser", {}).get("gifs_path", "gifs"))
-    test_stream_dir = resolve_path(data.get("plate_recogniser", {}).get("test_stream_dir", "test_stream"))
-
-    def _int_setting(key, default, minimum):
-        try:
-            return max(minimum, int(float(data.get("plate_recogniser", {}).get(key, default) or default)))
-        except (TypeError, ValueError):
-            return default
-
-    log_max_mb = _int_setting("log_max_mb", 10, 0)
-    log_backups = _int_setting("log_backups", 3, 0)
+    log_max_mb = _as_int(pr.get("log_max_mb", 10), 10, 0)
+    log_backups = _as_int(pr.get("log_backups", 3), 3, 0)
 
     # Frigate connection: host/port fields (frigate_url kept for backward compat)
-    frigate_host_val = data.get("plate_recogniser", {}).get("frigate_host")
-    frigate_port_val = data.get("plate_recogniser", {}).get("frigate_port", 5000)
-    frigate_url_val = data.get("plate_recogniser", {}).get("frigate_url") or "http://localhost:5000"
+    frigate_host_val = pr.get("frigate_host")
+    frigate_port_val = pr.get("frigate_port", 5000)
+    frigate_url_val = pr.get("frigate_url") or "http://localhost:5000"
     if frigate_host_val:
         try:
             frigate_port_val = int(frigate_port_val or 5000)
@@ -337,103 +409,80 @@ def get_yaml_config() -> dict[Any, Any] | Config:
     # 30-second "sleeping" reset tasks pile up until RSS reached the GB range.
     executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="platebook")
     replay_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="replay")
-    date_format = "%Y-%m-%d_%H-%M-%S"
     default_objects = ["car", "motorcycle", "bus"]
-    table = "plates"
     # Construct and return Config object
-    return Config(
-        fuzzy_match=data.get("plate_recogniser", {}).get("fuzzy_match"),
+    return _normalize_config(Config(
+        fuzzy_match=pr.get("fuzzy_match", 0.9),
         frigate_host=frigate_host_val,
         frigate_port=frigate_port_val,
         frigate_url=frigate_url_val,
-        plate_events_table_name=data.get("plate_recogniser", {}).get("plate_events_table_name", "plate_events"),
-        events_table_name=data.get("plate_recogniser", {}).get("event_table_name", "events"),
-        detection_resize_factor=data.get("plate_recogniser", {}).get("detection_resize_factor", 1.0),
-        plates_table_name=data.get("plate_recogniser", {}).get("plates_table_name", "plates"),
-        guest_plate_expiry_hours=_normalize_expiry_hours(
-            data.get("plate_recogniser", {}).get("guest_plate_expiry_hours"), 24
-        ),
-        guest_plate_expiry_action=_normalize_expiry_action(
-            data.get("plate_recogniser", {}).get("guest_plate_expiry_action"), "disable"
-        ),
+        plate_events_table_name=pr.get("plate_events_table_name", "plate_events"),
+        events_table_name=pr.get(
+            "events_table_name", pr.get("event_table_name", "events")),
+        detection_resize_factor=pr.get("detection_resize_factor", 1.0),
+        plates_table_name=pr.get("plates_table_name", "plates"),
+        guest_plate_expiry_hours=pr.get("guest_plate_expiry_hours", 24),
+        guest_plate_expiry_action=pr.get("guest_plate_expiry_action", "disable"),
         config_dir=config_dir,
-        log_timings=data.get("plate_recogniser", {}).get("log_timings", False),
         db_path=db_path,
-        schedular_interval_in_minutes=data.get("plate_recogniser", {}).get("schedular_interval_in_minutes", 60),
-        detection_timeout_in_sec=data.get("plate_recogniser", {}).get("detection_timeout_in_sec", 120),
+        schedular_interval_in_minutes=pr.get("schedular_interval_in_minutes", 60),
+        detection_timeout_in_sec=pr.get("detection_timeout_in_sec", 120),
         test_stream_dir=test_stream_dir,
         log_file_path=log_file_path,
         log_max_mb=log_max_mb,
         log_backups=log_backups,
         snapshots_path=snapshots_path,
         clips_path=clips_path,
-        gifs_path=gifs_path,
         executor=executor,
         replay_executor=replay_executor,
-        frame_skip=data.get("plate_recogniser", {}).get("frame_skip", 5),
-        detection_mode=data.get("plate_recogniser", {}).get("detection_mode", "continuous") or "continuous",
-        continuous_motion_threshold=int(data.get("plate_recogniser", {}).get("continuous_motion_threshold", 20)),
-        continuous_event_window_sec=int(data.get("plate_recogniser", {}).get("continuous_event_window_sec", 30)),
-        continuous_vehicle_model=data.get("plate_recogniser", {}).get("continuous_vehicle_model", "rf-detr-nano-384-coco") or "rf-detr-nano-384-coco",
-        continuous_retrigger_sec=max(0, int(float(data.get("plate_recogniser", {}).get("continuous_retrigger_sec", 60) or 0))),
-        continuous_vehicle_confidence=float(data.get("plate_recogniser", {}).get("continuous_vehicle_confidence", 0.5) or 0.5),
-        continuous_direction_growth=float(data.get("plate_recogniser", {}).get("continuous_direction_growth", 15.0) or 15.0),
-        date_format=date_format,
+        frame_skip=pr.get("frame_skip", 5),
+        detection_mode=pr.get("detection_mode", "continuous") or "continuous",
+        continuous_motion_threshold=pr.get("continuous_motion_threshold", 20),
+        continuous_event_window_sec=pr.get("continuous_event_window_sec", 30),
+        continuous_vehicle_model=pr.get("continuous_vehicle_model", "rf-detr-nano-384-coco"),
+        continuous_retrigger_sec=pr.get("continuous_retrigger_sec", 60),
+        continuous_vehicle_confidence=pr.get("continuous_vehicle_confidence", 0.5),
+        continuous_direction_growth=pr.get("continuous_direction_growth", 15.0),
         default_objects=default_objects,
-        table=table,
-        mqtt_server=data.get("plate_recogniser", {}).get("mqtt_server") or "localhost",
-        manufacturer=data.get("plate_recogniser", {}).get("manufacturer") or "PlateBook",
-        mqtt_port=data.get("plate_recogniser", {}).get("mqtt_port"),
-        mqtt_username=data.get("plate_recogniser", {}).get("mqtt_username"),
-        server_host=data.get("plate_recogniser", {}).get("server_host") or "localhost",
-        server_port=data.get("plate_recogniser", {}).get("server_port"),
-        mqtt_password=data.get("plate_recogniser", {}).get("mqtt_password"),
-        mqtt_auth_enabled=bool(data.get("plate_recogniser", {}).get("mqtt_auth_enabled", False)),
-        frigate_username=data.get("plate_recogniser", {}).get("frigate_username"),
-        frigate_password=data.get("plate_recogniser", {}).get("frigate_password"),
-        frigate_auth_enabled=bool(data.get("plate_recogniser", {}).get("frigate_auth_enabled", False)),
+        mqtt_server=pr.get("mqtt_server") or "localhost",
+        manufacturer=pr.get("manufacturer") or "PlateBook",
+        mqtt_port=pr.get("mqtt_port", 1883),
+        mqtt_username=pr.get("mqtt_username"),
+        server_host=pr.get("server_host") or "localhost",
+        server_port=pr.get("server_port", 5556),
+        mqtt_password=pr.get("mqtt_password"),
+        mqtt_auth_enabled=_as_bool(pr.get("mqtt_auth_enabled"), False),
+        frigate_username=pr.get("frigate_username"),
+        frigate_password=pr.get("frigate_password"),
+        frigate_auth_enabled=_as_bool(pr.get("frigate_auth_enabled"), False),
         frigate_mqtt_topic=(
-            data.get("plate_recogniser", {}).get("frigate_mqtt_topic")
-            or data.get("plate_recogniser", {}).get("main_topic")  # legacy config files
+            pr.get("frigate_mqtt_topic")
+            or pr.get("main_topic")  # legacy config files
             or "frigate"
         ),
-        discovery_topic=data.get("plate_recogniser", {}).get("discovery_topic") or "homeassistant",
-        notification_zones=_normalize_zone_list(
-            data.get("plate_recogniser", {}).get("notification_zones")
-        ),
-        destination_type=_normalize_destination(
-            data.get("plate_recogniser", {}).get("destination_type"), "mqtt"
-        ),
-        webhook_url=str(data.get("plate_recogniser", {}).get("webhook_url") or "").strip(),
-        mqtt_use_frigate=_as_bool(
-            data.get("plate_recogniser", {}).get("mqtt_use_frigate"), True
-        ),
+        discovery_topic=pr.get("discovery_topic") or "homeassistant",
+        notification_zones=_normalize_zone_list(pr.get("notification_zones")),
+        destination_type=_normalize_destination(pr.get("destination_type"), "mqtt"),
+        webhook_url=str(pr.get("webhook_url") or "").strip(),
+        mqtt_use_frigate=_as_bool(pr.get("mqtt_use_frigate"), True),
         mqtt_destination_server=(
-            str(data.get("plate_recogniser", {}).get("mqtt_destination_server") or "localhost").strip()
-            or "localhost"
+            str(pr.get("mqtt_destination_server") or "localhost").strip() or "localhost"
         ),
-        mqtt_destination_port=_normalize_port(
-            data.get("plate_recogniser", {}).get("mqtt_destination_port", 1883)
-        ),
-        mqtt_destination_username=str(
-            data.get("plate_recogniser", {}).get("mqtt_destination_username") or ""
-        ),
-        mqtt_destination_password=str(
-            data.get("plate_recogniser", {}).get("mqtt_destination_password") or ""
-        ),
+        mqtt_destination_port=_normalize_port(pr.get("mqtt_destination_port", 1883)),
+        mqtt_destination_username=str(pr.get("mqtt_destination_username") or ""),
+        mqtt_destination_password=str(pr.get("mqtt_destination_password") or ""),
         mqtt_destination_auth_enabled=_as_bool(
-            data.get("plate_recogniser", {}).get("mqtt_destination_auth_enabled"), False
-        ),
-        days_to_keep_media=data.get("plate_recogniser", {}).get("days_to_keep_media"),
-        binary_sensor_reset_in_sec=data.get("plate_recogniser", {}).get("binary_sensor_reset_in_sec"),
+            pr.get("mqtt_destination_auth_enabled"), False),
+        days_to_keep_media=pr.get("days_to_keep_media", 7),
+        binary_sensor_reset_in_sec=pr.get("binary_sensor_reset_in_sec", 30),
         cameras=cameras,
-        objects=data.get("plate_recogniser", {}).get("objects", []),
+        objects=pr.get("objects", []),
         fast_alpr=FastAlprConfig(
-            plate_detector_model=data.get("plate_recogniser", {}).get("fast_alpr", {}).get("plate_detector_model"),
-            ocr_model=data.get("plate_recogniser", {}).get("fast_alpr", {}).get("ocr_model"),
+            plate_detector_model=(pr.get("fast_alpr") or {}).get("plate_detector_model"),
+            ocr_model=(pr.get("fast_alpr") or {}).get("ocr_model"),
         ),
-        logger_level=data.get("plate_recogniser", {}).get("logger_level"),
-    )
+        logger_level=pr.get("logger_level"),
+    ))
 
 
 def config_to_dict(config: Config) -> dict:
@@ -456,10 +505,7 @@ def config_to_dict(config: Config) -> dict:
             "log_backups": config.log_backups,
             "snapshots_path": config.snapshots_path,
             "clips_path": config.clips_path,
-            "gifs_path": config.gifs_path,
             "test_stream_dir": config.test_stream_dir,
-            "date_format": config.date_format,
-            "table": config.table,
             "manufacturer": config.manufacturer,
             "mqtt_auth_enabled": config.mqtt_auth_enabled,
             "frigate_username": config.frigate_username,
@@ -494,7 +540,6 @@ def config_to_dict(config: Config) -> dict:
             "plates_table_name": config.plates_table_name,
             "guest_plate_expiry_hours": config.guest_plate_expiry_hours,
             "guest_plate_expiry_action": config.guest_plate_expiry_action,
-            "log_timings": config.log_timings,
             "logger_level": config.logger_level,
             "objects": config.objects,
             "fast_alpr": {
@@ -528,128 +573,76 @@ def save_yaml_config(config: Config):
         yaml.safe_dump(data, file, sort_keys=False)
 
 
+SCALAR_FIELDS = {
+    "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
+    "mqtt_username", "mqtt_password", "server_host", "server_port", "db_path",
+    "log_file_path", "snapshots_path", "clips_path", "test_stream_dir",
+    "log_max_mb", "log_backups", "manufacturer",
+    "frigate_mqtt_topic", "discovery_topic", "days_to_keep_media",
+    "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
+    "schedular_interval_in_minutes", "detection_resize_factor",
+    "detection_mode", "continuous_motion_threshold",
+    "continuous_event_window_sec", "continuous_vehicle_model",
+    "continuous_vehicle_confidence", "continuous_retrigger_sec",
+    "continuous_direction_growth", "frame_skip", "events_table_name",
+    "plate_events_table_name", "plates_table_name", "guest_plate_expiry_hours",
+    "guest_plate_expiry_action", "logger_level", "mqtt_auth_enabled",
+    "frigate_auth_enabled", "frigate_username", "frigate_password",
+    "destination_type", "webhook_url", "mqtt_use_frigate",
+    "mqtt_destination_server", "mqtt_destination_port",
+    "mqtt_destination_username", "mqtt_destination_password",
+    "mqtt_destination_auth_enabled", "notification_zones",
+}
+
+
 def apply_config_updates(config: Config, updates: dict) -> Config:
     """Apply a flat dict of config field updates to the Config object.
 
-    Supports nested keys using dot notation, e.g. "fast_alpr.ocr_model" or
-    "cameras.0.name". Camera list entries can be targeted by index.
+    Accepts either top-level fields or a ``plate_recogniser`` mapping;
+    scalars, booleans, numeric values, cameras and nested fast_alpr settings
+    are normalized so runtime code always sees valid types.
     """
-    pr = updates.get("plate_recogniser") if isinstance(updates, dict) else None
+    updates = updates if isinstance(updates, dict) else {}
+    pr = updates.get("plate_recogniser")
+    if not isinstance(pr, dict):
+        pr = {}
     top_level = {k: v for k, v in updates.items() if k != "plate_recogniser"}
 
-    # Simple top-level scalar fields
-    simple_fields = {
-        "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
-        "mqtt_username", "mqtt_password", "server_host", "server_port", "db_path",
-        "log_file_path", "snapshots_path", "clips_path", "gifs_path",
-        "log_max_mb", "log_backups",
-        "test_stream_dir", "date_format", "table", "manufacturer",
-        "frigate_mqtt_topic", "discovery_topic", "days_to_keep_media",
-        "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
-        "schedular_interval_in_minutes", "detection_resize_factor",
-        "detection_mode", "continuous_motion_threshold",
-        "continuous_event_window_sec", "continuous_vehicle_model",
-        "continuous_vehicle_confidence",
-        "continuous_retrigger_sec",
-        "continuous_direction_growth",
-        "frame_skip", "events_table_name", "plate_events_table_name",
-        "plates_table_name", "guest_plate_expiry_hours",
-        "guest_plate_expiry_action", "log_timings", "logger_level",
-        "mqtt_auth_enabled", "frigate_auth_enabled",
-        "frigate_username", "frigate_password",
-        "destination_type", "webhook_url", "mqtt_use_frigate",
-        "mqtt_destination_server", "mqtt_destination_port",
-        "mqtt_destination_username", "mqtt_destination_password",
-        "mqtt_destination_auth_enabled", "notification_zones",
-    }
-    for field_name in simple_fields:
+    for field_name in SCALAR_FIELDS:
         if field_name in top_level:
             setattr(config, field_name, top_level[field_name])
-    if "guest_plate_expiry_hours" in top_level:
-        config.guest_plate_expiry_hours = _normalize_expiry_hours(config.guest_plate_expiry_hours)
-    if "guest_plate_expiry_action" in top_level:
-        config.guest_plate_expiry_action = _normalize_expiry_action(
-            config.guest_plate_expiry_action, "disable"
-        )
+        if field_name in pr:
+            setattr(config, field_name, pr[field_name])
 
-    # Legacy name still accepted from older API clients / config.yml files.
-    if "main_topic" in top_level and "frigate_mqtt_topic" not in top_level:
-        config.frigate_mqtt_topic = top_level["main_topic"]
+    # Legacy name still accepted from older API clients / config files.
+    legacy_topic = top_level.get("main_topic", pr.get("main_topic"))
+    if legacy_topic is not None and "frigate_mqtt_topic" not in top_level and "frigate_mqtt_topic" not in pr:
+        config.frigate_mqtt_topic = legacy_topic
+    # Legacy singular key for events table.
+    if "event_table_name" in pr and "events_table_name" not in pr:
+        config.events_table_name = pr["event_table_name"]
 
-    if pr is not None:
-        # Simple scalar fields nested under plate_recogniser
-        scalar_fields = {
-            "fuzzy_match", "frigate_url", "frigate_host", "frigate_port", "mqtt_server", "mqtt_port",
-            "mqtt_username", "mqtt_password", "server_host", "server_port",
-            "db_path", "log_file_path", "snapshots_path", "clips_path",
-            "log_max_mb", "log_backups",
-            "gifs_path", "test_stream_dir", "date_format", "table",
-            "manufacturer", "frigate_mqtt_topic",
-            "discovery_topic", "days_to_keep_media",
-            "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
-            "schedular_interval_in_minutes", "detection_resize_factor",
-            "detection_mode", "continuous_motion_threshold",
-            "continuous_event_window_sec", "continuous_vehicle_model",
-            "continuous_vehicle_confidence",
-            "continuous_retrigger_sec",
-            "continuous_direction_growth",
-            "frame_skip",
-            "events_table_name", "plate_events_table_name",
-            "plates_table_name", "guest_plate_expiry_hours",
-            "guest_plate_expiry_action", "log_timings", "logger_level",
-            "mqtt_auth_enabled", "frigate_auth_enabled",
-            "frigate_username", "frigate_password",
-            "destination_type", "webhook_url", "mqtt_use_frigate",
-            "mqtt_destination_server", "mqtt_destination_port",
-            "mqtt_destination_username", "mqtt_destination_password",
-            "mqtt_destination_auth_enabled", "notification_zones",
-        }
-        for field_name in scalar_fields:
-            if field_name in pr:
-                setattr(config, field_name, pr[field_name])
-        if "guest_plate_expiry_hours" in pr:
-            config.guest_plate_expiry_hours = _normalize_expiry_hours(
-                config.guest_plate_expiry_hours
-            )
-        if "guest_plate_expiry_action" in pr:
-            config.guest_plate_expiry_action = _normalize_expiry_action(
-                config.guest_plate_expiry_action, "disable"
-            )
-        if "main_topic" in pr and "frigate_mqtt_topic" not in pr:
-            config.frigate_mqtt_topic = pr["main_topic"]
+    if (
+        "frigate_host" in top_level or "frigate_port" in top_level
+        or "frigate_host" in pr or "frigate_port" in pr
+    ):
+        host = str(config.frigate_host or "localhost").strip() or "localhost"
+        port = _normalize_port(config.frigate_port, 5000)
+        config.frigate_url = f"http://{host}:{port}"
 
-        # keep frigate_url in sync when host/port change
-        if "frigate_host" in pr or "frigate_port" in pr:
-            host = config.frigate_host or "localhost"
-            try:
-                port = int(config.frigate_port or 5000)
-            except (TypeError, ValueError):
-                port = 5000
-            config.frigate_url = f"http://{host}:{port}"
+    objects = pr.get("objects", top_level.get("objects"))
+    if isinstance(objects, list):
+        config.objects = list(objects)
+    if isinstance(pr.get("fast_alpr"), dict):
+        fa = pr["fast_alpr"]
+        if config.fast_alpr is None:
+            config.fast_alpr = FastAlprConfig()
+        if "plate_detector_model" in fa:
+            config.fast_alpr.plate_detector_model = fa["plate_detector_model"]
+        if "ocr_model" in fa:
+            config.fast_alpr.ocr_model = fa["ocr_model"]
+    if isinstance(pr.get("cameras"), list):
+        config.cameras = _normalize_cameras(pr["cameras"])
 
-        if isinstance(pr.get("objects"), list):
-            config.objects = list(pr["objects"])
-        if isinstance(pr.get("fast_alpr"), dict):
-            fa = pr["fast_alpr"]
-            if config.fast_alpr is None:
-                config.fast_alpr = FastAlprConfig()
-            if "plate_detector_model" in fa:
-                config.fast_alpr.plate_detector_model = fa["plate_detector_model"]
-            if "ocr_model" in fa:
-                config.fast_alpr.ocr_model = fa["ocr_model"]
-        if isinstance(pr.get("cameras"), list):
-            config.cameras = []
-            for cam_data in pr["cameras"]:
-                config.cameras.append(
-                    Camera(
-                        name=cam_data.get("name"),
-                        rtsp_url=cam_data.get("rtsp_url"),
-                        video_file_name=cam_data.get("video_file_name"),
-                        enabled=cam_data.get("enabled"),
-                        zones=cam_data.get("zones", []),
-                        polygons=_normalize_polygons(cam_data.get("polygons")),
-                        direction_invert=bool(cam_data.get("direction_invert", False)),
-                    )
-                )
-
+    _normalize_config(config)
     return _normalize_destination_fields(config)

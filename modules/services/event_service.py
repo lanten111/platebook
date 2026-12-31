@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import time
@@ -6,6 +7,7 @@ from datetime import datetime, timedelta
 import requests
 from platebook.logger import setup_logger
 from platebook.queries.queries import (
+    count_rows,
     delete_from_table,
     insert_into_table,
     select_from_table,
@@ -15,7 +17,7 @@ from platebook.queries.queries import (
 )
 from platebook.metrics.store import delete_event_metrics
 from platebook.timing_logger import append_timings
-from flask import send_file, jsonify, request, abort, Response
+from flask import send_file, abort, Response
 
 logger = setup_logger(__name__)
 
@@ -26,7 +28,8 @@ def delete_event(config, event_id):
     """Delete one event with its plate events, metrics and media files."""
     plate_events = select_from_table_dict(
         config,
-        where=f"event_id='{event_id}'",
+        where="event_id = ?",
+        params=(event_id,),
         table=config.plate_events_table_name,
         return_list=True,
     ) or []
@@ -41,6 +44,14 @@ def delete_event(config, event_id):
         )
         snapshot = os.path.join(config.snapshots_path, f"{pe.get('plate_event_id')}.jpg")
         if os.path.isfile(snapshot):
+            try:
+                os.remove(snapshot)
+            except OSError as e:
+                logger.warning(f"Failed to remove snapshot {snapshot}: {e}")
+    # benchmark/continuous car snapshots tied to the event id
+    snapshots_dir = getattr(config, "snapshots_path", "") or ""
+    if snapshots_dir and os.path.isdir(snapshots_dir):
+        for snapshot in glob.glob(os.path.join(snapshots_dir, f"{event_id}-car-*.jpg")):
             try:
                 os.remove(snapshot)
             except OSError as e:
@@ -123,10 +134,33 @@ def get_events(config):
     return events
 
 
+def get_events_page(config, limit=10, offset=0):
+    """One SQL-paginated Events page plus total count (excludes synthetic
+    test-upload benchmark rows). Newest first."""
+    where = "event_id NOT LIKE ?"
+    params = ("test-upload-%",)
+    rows = select_from_table_dict(
+        config, table=config.events_table_name, where=where, params=params,
+        return_list=True, order_by="created_at DESC", limit=limit, offset=offset,
+    ) or []
+    total = count_rows(config, config.events_table_name, where=where, params=params)
+    return rows, total
+
+
+def get_running_test_events(config):
+    """Benchmark events still marked in processing."""
+    return select_from_table_dict(
+        config, table=config.events_table_name,
+        where="event_id LIKE ? AND event_processing = 1",
+        params=("test-upload-%",), return_list=True,
+    ) or []
+
+
 def get_event(config, event_id):
     start_time = time.time()
-    where_clause = f"event_id = '{event_id}'"
-    event = select_from_table(config, where=where_clause, table=config.events_table_name)
+    event = select_from_table(
+        config, where="event_id = ?", params=(event_id,),
+        table=config.events_table_name)
     append_timings("get_event", time.time() - start_time)
     return event
 
@@ -160,19 +194,23 @@ def get_event_clip(config, event_id):
             max_age=0,
         )
 
-    mp4_path = mp4_path.replace("\\\\", "\\")
     if os.path.exists(mp4_path):
         with open(mp4_path, "rb") as f:
             header = f.read(12)
-            if not b"ftyp" in header:
-                logger.debug(f"Corrupted video file detected for event_id {event_id}, deleting file.")
-        return send_file(
-            mp4_path,
-            mimetype="video/mp4",
-            as_attachment=False,
-            conditional=True,
-            max_age=0,
-        )
+        if b"ftyp" not in header:
+            logger.warning(f"Corrupted video file detected for event_id {event_id} — removing it")
+            try:
+                os.remove(mp4_path)
+            except OSError as exc:
+                logger.warning(f"Could not remove corrupted clip {mp4_path}: {exc}")
+        else:
+            return send_file(
+                mp4_path,
+                mimetype="video/mp4",
+                as_attachment=False,
+                conditional=True,
+                max_age=0,
+            )
 
     # No locally stored clip: stream Frigate's own recording for this event —
     # but only for frigate-mode events. Continuous events are recorded by
@@ -194,7 +232,8 @@ def get_event_clip(config, event_id):
     frigate_url = getattr(config, "frigate_url", None)
     if frigate_url:
         try:
-            upstream = requests.get(
+            upstream = _frigate_request(
+                config,
                 f"{frigate_url.rstrip('/')}/api/events/{event_id}/clip",
                 stream=True,
                 timeout=10,

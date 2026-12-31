@@ -1,4 +1,3 @@
-import atexit
 import json
 import time
 from datetime import datetime
@@ -9,7 +8,6 @@ from platebook.timing_logger import append_timings, print_averages
 
 from modules.configuration.settings import Config
 from modules.services.event_service import get_event, create_event, update_event, claim_event
-from modules.services.plate_event_service import update_plate_event, get_plate_event
 from modules.detection.pipeline import process_stream
 
 logger = setup_logger(__name__)
@@ -36,9 +34,6 @@ def process_message(config: Config, message, mqtt_client):
         if camera.name == event_camera:
             current_camera = camera
             break
-
-    # config.executor.submit(check_zone_triggers, config, event_id, camera_name, entered_zones, mqtt_client)
-    # config.executor.submit(set_vehicle_direction, config, event_id, camera_name, current_zones, entered_zones)
 
     if is_invalid_event(config, event_id, label, entered_zones, event_camera, current_camera):
         return
@@ -106,29 +101,16 @@ def process_plate_recognition(
         logger.info(
             f"[{event_id}] Start processing event {event_id}, camera {camera_name}, entered zones {entered_zones}, current zones {current_zones}"
         )
-        # prefer the warm capture kept open for this camera: detection starts
-        # on the live edge instead of paying a ~2.5s cold RTSP reconnect
-        warm_capture = None
-        pool = getattr(config, "capture_pool", None)
-        if pool is not None:
-            warm_capture = pool.acquire(camera_name)
-        if warm_capture is not None:
-            logger.info(f"[{event_id}] using warm capture for {camera_name}")
-        try:
-            process_stream(
-                config,
-                event_id,
-                current_camera,
-                camera_name,
-                detected_at,
-                detection_start_time,
-                mqtt_client,
-                entered_zones=entered_zones,
-                capture=warm_capture,
-            )
-        finally:
-            if warm_capture is not None:
-                pool.release(camera_name, warm_capture)
+        process_stream(
+            config,
+            event_id,
+            current_camera,
+            camera_name,
+            detected_at,
+            detection_start_time,
+            mqtt_client,
+            entered_zones=entered_zones,
+        )
         append_timings("whole_process", time.time() - detection_start_time)
         print_averages(event_id)
         logger.info(f"[{event_id}] Finished processing event {event_id}, camera {camera_name}")

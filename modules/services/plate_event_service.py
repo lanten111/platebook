@@ -15,26 +15,36 @@ logger = setup_logger(__name__)
 
 
 def get_plate_events_by_event(config, event_id=None):
-
-    if event_id:
-        where = f"event_id='{event_id}'"
-        plate_events = select_from_table_dict(config, table=config.plate_events_table_name, where=where, return_list=True)
-        return plate_events
-    else:
+    if not event_id:
         return []
+    return select_from_table_dict(
+        config, table=config.plate_events_table_name,
+        where="event_id = ?", params=(event_id,), return_list=True) or []
+
+
+def get_plate_events_for_events(config, event_ids):
+    """Plate events for a set of event ids (one query, page-sized lists)."""
+    ids = [eid for eid in (event_ids or []) if eid]
+    if not ids:
+        return []
+    placeholders = ",".join("?" for _ in ids)
+    return select_from_table_dict(
+        config, table=config.plate_events_table_name,
+        where=f"event_id IN ({placeholders})", params=ids, return_list=True) or []
 
 
 def get_plate_event(config, plate_event_id=None):
     start_time = time.time()
     if plate_event_id:
-        where = f"plate_event_id='{plate_event_id}'"
-        plate_events = select_from_table_dict(config, table=config.plate_events_table_name, where=where)
+        plate_events = select_from_table_dict(
+            config, table=config.plate_events_table_name,
+            where="plate_event_id = ?", params=(plate_event_id,))
         return plate_events
-    else:
-        plate_events = select_from_table_dict(config, table=config.plate_events_table_name, return_list=True)
+    plate_events = select_from_table_dict(
+        config, table=config.plate_events_table_name, return_list=True)
     if not plate_events:
         return []
-    append_timings("create_plate_event", time.time() - start_time)
+    append_timings("get_plate_event", time.time() - start_time)
     return plate_events
 
 

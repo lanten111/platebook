@@ -1,7 +1,8 @@
 """First-run setup checklist on the Events landing page."""
 from types import SimpleNamespace
 
-from modules.api.server import _setup_data, _setup_steps
+from modules.api.server import _setup_data
+from platebook.setup_check import setup_steps as _setup_steps
 
 
 def _config(**overrides):

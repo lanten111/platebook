@@ -36,7 +36,9 @@ def test_get_event_calls_select_and_appends_timings(mock_select, mock_append):
     res = event_service.get_event(config, "e1")
 
     assert res == {"event_id": "e1"}
-    mock_select.assert_called_once_with(config, where="event_id = 'e1'", table=config.events_table_name)
+    mock_select.assert_called_once_with(
+        config, where="event_id = ?", params=("e1",), table=config.events_table_name
+    )
     assert mock_append.called
 
 
@@ -80,28 +82,26 @@ def test_get_event_clip_prefers_webm_when_available(mock_exists, mock_send):
     assert res == "SENT"
 
 
+@patch("modules.services.event_service.abort")
 @patch("modules.services.event_service.send_file")
+@patch("modules.services.event_service.os.remove")
 @patch("modules.services.event_service.open", create=True)
 @patch("modules.services.event_service.os.path.exists")
-def test_get_event_clip_corrupted_header_returns_send(mock_exists, mock_open, mock_send):
+def test_get_event_clip_corrupted_header_is_removed_not_served(
+        mock_exists, mock_open, mock_remove, mock_send, mock_abort):
     config = type("Config", (), {"clips_path": "/tmp/clips"})()
     mock_exists.side_effect = [False, False, False, True]
-    # Configure the context manager returned by open(...) so .read() returns bytes without 'ftyp'
     mock_file = mock_open.return_value.__enter__.return_value
     mock_file.read.return_value = b"CORRUPT_HEADER"
-    mock_send.return_value = "SENT"
+    mock_abort.side_effect = Exception("404")
 
-    res = event_service.get_event_clip(config, "e1")
+    with pytest.raises(Exception):
+        event_service.get_event_clip(config, "e1")
 
-    expected_path = os.path.abspath(os.path.join(config.clips_path, "e1.mp4")).replace("\\\\", "\\")
-    mock_send.assert_called_once_with(
-        expected_path,
-        mimetype="video/mp4",
-        as_attachment=False,
-        conditional=True,
-        max_age=0,
-    )
-    assert res == "SENT"
+    expected_path = os.path.abspath(os.path.join(config.clips_path, "e1.mp4"))
+    mock_remove.assert_called_once_with(expected_path)
+    mock_send.assert_not_called()
+    mock_abort.assert_called_once_with(404)
 
 
 @patch("modules.services.event_service.send_file")

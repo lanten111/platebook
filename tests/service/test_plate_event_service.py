@@ -17,7 +17,8 @@ def test_get_plate_events_by_event_with_id(mock_select):
     mock_select.assert_called_once_with(
         config,
         table=config.plate_events_table_name,
-        where="event_id='evt1'",
+        where="event_id = ?",
+        params=("evt1",),
         return_list=True,
     )
 
@@ -37,7 +38,8 @@ def test_get_plate_event_with_id(mock_select):
 
     assert res == {"plate_event_id": "pe1"}
     mock_select.assert_called_once_with(
-        config, table=config.plate_events_table_name, where="plate_event_id='pe1'"
+        config, table=config.plate_events_table_name,
+        where="plate_event_id = ?", params=("pe1",)
     )
 
 

@@ -18,13 +18,6 @@ def register(event_id):
     return event
 
 
-def request_cancel(event_id):
-    with _lock:
-        event = _flags.get(event_id)
-    if event:
-        event.set()
-
-
 def cancel_all(prefixes=("test-upload",)):
     """Request cancel on every registered episode whose id matches; returns ids."""
     with _lock:

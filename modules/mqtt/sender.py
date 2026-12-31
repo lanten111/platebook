@@ -7,6 +7,7 @@ from platebook.logger import setup_logger
 from platebook.timing_logger import append_timings
 
 logger = setup_logger(__name__)
+_destination_client_lock = threading.Lock()
 
 
 def _as_bool(value, default=True):
@@ -68,7 +69,7 @@ def _get_destination_client(config):
         except Exception:
             pass
 
-    with lock:
+    with lock, _destination_client_lock:
         existing = getattr(config, "_destination_mqtt_client", None)
         if existing is not None:
             return existing
@@ -178,10 +179,14 @@ def send_mqtt_message(
                 key = "snapshot"
                 discovery_topic = f"{base_topic}/camera/vehicle_data/{key}/config"
                 state_topic = f"{base_topic}/camera/vehicle_data/{key}/state"
-
-                with open(value, "rb") as f:
-                    img_bytes = f.read()
-                value = img_bytes
+                try:
+                    with open(value, "rb") as f:
+                        img_bytes = f.read()
+                except OSError as exc:
+                    logger.warning(
+                        f"[{frigate_event_id}] snapshot {value} unavailable for MQTT: {exc}"
+                    )
+                    continue
                 payload = {
                         "name": key,
                         "topic": state_topic,
@@ -189,7 +194,7 @@ def send_mqtt_message(
                         "device": device_config,
                         "device_class": "camera",
                     }
-                config.executor.submit(publish_message, config, discovery_topic, state_topic, payload, value, client)
+                config.executor.submit(publish_message, config, discovery_topic, state_topic, payload, img_bytes, client)
         else:
             if value is not None:
                 discovery_topic = f"{base_topic}/sensor/vehicle_data/{key}/config"

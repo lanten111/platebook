@@ -26,13 +26,12 @@ class TestPlatesService:
             vehicle_owner="John Doe",
             plate_number="ABC123",
             enabled=1,
-            access_level="full"
         )
 
         # Verify insert_into_table was called with correct arguments
         mock_insert.assert_called_once_with(
             config,
-            columns="plate_id, vehicle_brand, vehicle_model, vehicle_owner, number, enabled, access_level, is_guest, expires_at, created_at, updated_at",
+            columns="plate_id, vehicle_brand, vehicle_model, vehicle_owner, number, enabled, is_guest, expires_at, created_at, updated_at",
             values=[
                 "12345678-1234-5678-1234-567812345678",
                 "Toyota",
@@ -40,7 +39,6 @@ class TestPlatesService:
                 "John Doe",
                 "ABC123",
                 1,
-                "full",
                 0,
                 None,
                 mock_now,
@@ -69,8 +67,8 @@ class TestPlatesService:
 
         _, kwargs = mock_insert.call_args
         values = kwargs["values"]
-        assert values[7] == 1
-        assert values[8] == "2023-01-02 12:00:00.000000"
+        assert values[6] == 1
+        assert values[7] == "2023-01-02 12:00:00.000000"
 
     @patch("modules.services.plates_service.insert_into_table")
     @patch("modules.services.plates_service.datetime")
@@ -92,7 +90,7 @@ class TestPlatesService:
         )
 
         _, kwargs = mock_insert.call_args
-        assert kwargs["values"][8] == "2023-01-01 18:00:00.000000"
+        assert kwargs["values"][7] == "2023-01-01 18:00:00.000000"
 
     @patch("modules.services.plates_service.update_table")
     @patch("modules.services.plates_service.get_plates")
@@ -167,7 +165,8 @@ class TestPlatesService:
 
         mock_select.assert_called_once_with(
             config,
-            where="plate_id = 'test-id'",
+            where="plate_id = ?",
+            params=("test-id",),
             table="plates"
         )
         assert result == expected_plate
@@ -218,15 +217,6 @@ class TestPlatesService:
             params=("test-id",),
             table="plates"
         )
-
-    def test_plate_function(self):
-        from modules.services.plates_service import plate
-
-        config = type("Config", (), {"plates_table_name": "custom_plates"})()
-
-        result = plate(config)
-
-        assert result == "custom_plates"
 
     @patch("modules.services.plates_service.delete_plate")
     @patch("modules.services.plates_service.update_plate")
@@ -285,3 +275,17 @@ class TestPlatesService:
 
         assert expire_guest_plates(config) == []
         mock_update.assert_not_called()
+
+
+    @patch("modules.services.plates_service.update_table")
+    @patch("modules.services.plates_service.get_plates")
+    def test_update_plate_clears_expires_for_non_guest(self, mock_get_plates, mock_update):
+        from modules.services.plates_service import update_plate
+        mock_get_plates.side_effect = [
+            {"plate_id": "p1", "is_guest": 1, "expires_at": "2099-01-01 00:00:00.000000"},
+            {"plate_id": "p1", "is_guest": 0, "expires_at": None},
+        ]
+        config = type("Config", (), {"plates_table_name": "plates"})()
+        update_plate(config, "p1", is_guest=0, clear_expires_at=True)
+        kwargs = mock_update.call_args.kwargs
+        assert "expires_at = NULL" in kwargs["set_clause"]
