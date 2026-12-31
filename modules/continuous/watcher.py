@@ -179,21 +179,23 @@ class ContinuousWatcher:
             return
         try:
             from modules.replay.overlay import burn_overlay_replay_local
-            # the replay must play in real time: neither the source's fps
-            # metadata nor the loop's own rate estimate is trustworthy (both
-            # drift) — measure the rate from the ACTUAL clip: its frame count
-            # over the event's wall duration
-            real_rate = stats.get("real_fps") or 20.0
-            try:
-                clip_path = os.path.join(self.config.clips_path, f"{event_id}.mp4")
-                cap = cv2.VideoCapture(clip_path)
-                clip_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-                cap.release()
-                wall = time.monotonic() - session.get("started_at", time.monotonic())
-                if clip_frames and wall > 1:
-                    real_rate = clip_frames / wall
-            except Exception:
-                pass
+            # the replay must play in real time. Shared-capture clips measure
+            # the live frame cadence directly (primes are extra pre-trigger
+            # footage, so clip_frames / event-wall would skew the rate); only
+            # fall back to the clip file over wall time when no measurement exists.
+            recorder_rate = stats.get("recorder_fps")
+            real_rate = recorder_rate or stats.get("real_fps") or 20.0
+            if not recorder_rate:
+                try:
+                    clip_path = os.path.join(self.config.clips_path, f"{event_id}.mp4")
+                    cap = cv2.VideoCapture(clip_path)
+                    clip_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    cap.release()
+                    wall = time.monotonic() - session.get("started_at", time.monotonic())
+                    if clip_frames and wall > 1:
+                        real_rate = clip_frames / wall
+                except Exception:
+                    pass
             args = (self.config, event_id, replay_track,
                     real_rate,
                     stats.get("proc_res") or (960, 540))
