@@ -29,7 +29,6 @@ from platebook.zones import (
     vehicle_anchor,
     zones_at,
 )
-from modules.replay.recorder import SharedCaptureRecorder
 from modules.services.event_service import get_event, update_event
 
 CAR_BOX_GROWTH_RATIO = 0.15  # box area must change ±15% across the tick window before the direction verdict is trusted
@@ -218,10 +217,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     rec_path = os.path.join(config.clips_path, f"{event_id}.mp4")
     recorder = None
     recording = False
-    dedicated_recorder = None  # full-rate clip recorder (shared-capture on live streams)
-    prime_snapshot = list(prime_frames)
-    prime_total = len(prime_snapshot)
-    last_clip_idx = 0
     rec_skip = 25  # skip the first ~1s: RTSP frames decoded mid-GOP are artifacts
     rec_skip_deadline = 1.5  # ...but never skip more than this many seconds of footage
 
@@ -347,32 +342,22 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 vehicle_in_detection_zone = event.vehicle_in_detection_zone
 
             priming = False
-            clip_idx = None
             if prime_frames:
                 # the pre-trigger approach frames come first, chronologically
                 priming = True
                 frame = prime_frames.pop(0)
-                clip_idx = prime_total - len(prime_frames)
                 if t_first_read is None:
                     t_first_read = time.time()
             elif pending_frame is not None:
                 frame = pending_frame
                 pending_frame = None
-                # the trigger frame is already the clip's last primed frame
-                clip_idx = prime_total if prime_total else None
             else:
                 t0 = time.perf_counter()
-                if isinstance(dedicated_recorder, SharedCaptureRecorder):
-                    ret, frame, clip_idx = dedicated_recorder.read_next(last_clip_idx)
-                    if not ret:
-                        logger.info(f" [{event_id}] End of video stream reached.")
-                        break
-                else:
-                    ret, frame = video_capture.read()
-                    if not ret:
-                        logger.info(f" [{event_id}] End of video stream reached.")
-                        break
+                ret, frame = video_capture.read()
                 t_read += time.perf_counter() - t0
+                if not ret:
+                    logger.info(f" [{event_id}] End of video stream reached.")
+                    break
             if t_first_read is None:
                 t_first_read = time.time()
             if episode_controller is not None:
@@ -382,8 +367,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 progress.update(event_id, frame_count)
 
             frame_count += 1
-            if clip_idx is None:
-                clip_idx = frame_count
             if frame_count == 1:
                 width, height = frame_dimensions(frame)
                 processing_resolution = _scaled_resolution(width, height, resize_factor)
@@ -396,36 +379,18 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         f"[{event_id}] CAP_PROP reported {cap_w}x{cap_h} but frames are "
                         f"{width}x{height} — using the decoded frame size"
                     )
-                # Record every frame on a background reader sharing the live
-                # capture: inference blocking never drops frames from the
-                # replay, and the clip continues seamlessly from the primed
-                # frames (no separate connection gap). File/test sources keep
-                # the inline recorder below.
-                rec_res = _rec_resolution()
-                rtsp_url = getattr(current_camera, "rtsp_url", None)
-                if rtsp_url and not event_id.startswith("test-"):
-                    recorder_primes = prime_snapshot if prime_snapshot else [frame]
-                    shared = SharedCaptureRecorder(
-                        video_capture, rec_path, rec_res, recorder_primes, app_fps)
-                    shared.start()
-                    dedicated_recorder = shared
-                    t_first_record = time.time()
-                    rec_first_frame = 1
-                    if not prime_snapshot:
-                        clip_idx = 1
-            last_clip_idx = clip_idx
             # Detection-sized copy is created only for frames that need it.
             detect_frame = None
 
             if car_detections is not None and frame_count == 1:
                 current_car_boxes = _car_boxes(car_detections, (width, height), processing_resolution)
-                car_overlay_track[clip_idx] = current_car_boxes
+                car_overlay_track[frame_count] = current_car_boxes
             if car_gate is not None and frame_count > 1 and frame_count % car_interval == 0:
                 if detect_frame is None:
                     detect_frame = _detection_frame(frame)
                 detected = car_gate.detect(detect_frame)
                 current_car_boxes = _car_boxes(detected, processing_resolution, processing_resolution)
-                car_overlay_track[clip_idx] = current_car_boxes
+                car_overlay_track[frame_count] = current_car_boxes
                 if current_car_boxes:
                     # Direction from the box-size trend — works with no zones
                     # and no plate reads, in BOTH continuous and Frigate mode. Five detection ticks (~2.5s) give
@@ -498,7 +463,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 or (t_first_read is not None
                     and time.time() - t_first_read > rec_skip_deadline)
             )
-            if dedicated_recorder is None and rec_go:
+            if rec_go:
                 # skip the RTSP startup artifacts, but bound the skip by TIME:
                 # 25 frames at a starved capture rate (3-5fps) is 5-8 SECONDS
                 # of real footage dropped at the start of every clip
@@ -618,7 +583,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                                 "frame": frame_count, "text": result.ocr.text,
                                 "conf": f"{score * 100:.0f}%", "matched": matched_number,
                             })
-                    overlay_track[clip_idx] = payloads
+                    overlay_track[frame_count] = payloads
                     if collect_reads and frame_matched:
                         stats["frames_matched_registered"] = stats.get("frames_matched_registered", 0) + 1
                     identified = process_results(config, event_id, alpr_results, plates, detect_frame, mqtt_client, camera_name,
@@ -636,8 +601,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         logger.error(f"Something went wrong processing stream: {e}")
         raise RuntimeError(e)
     finally:
-        if dedicated_recorder is not None:
-            dedicated_recorder.stop()
         if recorder is not None:
             recorder.release()
         if owns_capture and video_capture:
@@ -662,27 +625,15 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         # frame_count includes the rec_skip frames the recorder never wrote,
         # which would inflate the rate and time-compress the replay
         real_fps = app_fps
-        recorder_fps = None
         try:
-            if isinstance(dedicated_recorder, SharedCaptureRecorder):
-                recorder_fps = dedicated_recorder.measured_fps()
-                real_fps = recorder_fps
-            elif dedicated_recorder is not None and dedicated_recorder.frames_written:
-                elapsed = time.time() - (dedicated_recorder.started_at or t_first_record or time.time())
+            rec_frames = max(0, frame_count - rec_skip)
+            if t_first_record and rec_frames:
+                elapsed = time.time() - t_first_record
                 if elapsed > 0.5:
-                    real_fps = dedicated_recorder.frames_written / elapsed
-            else:
-                rec_frames = max(0, frame_count - rec_skip)
-                if t_first_record and rec_frames:
-                    elapsed = time.time() - t_first_record
-                    if elapsed > 0.5:
-                        real_fps = rec_frames / elapsed
+                    real_fps = rec_frames / elapsed
         except Exception:
             pass
-        # Replay playback uses the measured live stream rate for shared-capture
-        # clips (primes + continuous live frames at the camera's own cadence),
-        # otherwise the source's nominal fps.
-        playback_fps = recorder_fps or app_fps
+        playback_fps = app_fps
 
         if stats is not None:
             stats.update({
@@ -699,7 +650,6 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 "overlay_track": overlay_track,
                 "car_track": car_overlay_track,
                 "real_fps": real_fps,
-                "recorder_fps": recorder_fps,
                 "app_fps": app_fps,
                 "rec_first_frame": rec_first_frame,
                 "proc_res": processing_resolution or (0, 0),
@@ -780,8 +730,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 from modules.replay.overlay import burn_overlay_replay, burn_overlay_replay_local
                 # the clip's first frame is the first frame written by the
                 # recorder — variable now that the artifact skip is time-bounded
-                burn_offset = 0 if dedicated_recorder else (
-                    (rec_first_frame - 1) if rec_first_frame is not None else rec_skip)
+                burn_offset = (rec_first_frame - 1) if rec_first_frame is not None else rec_skip
                 if event_id.startswith("test-"):
                     # synchronous: the debug result screen needs the replay ready
                     burn_overlay_replay_local(

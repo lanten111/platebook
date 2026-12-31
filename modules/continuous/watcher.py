@@ -179,23 +179,21 @@ class ContinuousWatcher:
             return
         try:
             from modules.replay.overlay import burn_overlay_replay_local
-            # the replay must play in real time. Shared-capture clips measure
-            # the live frame cadence directly (primes are extra pre-trigger
-            # footage, so clip_frames / event-wall would skew the rate); only
-            # fall back to the clip file over wall time when no measurement exists.
-            recorder_rate = stats.get("recorder_fps")
-            real_rate = recorder_rate or stats.get("real_fps") or 20.0
-            if not recorder_rate:
-                try:
-                    clip_path = os.path.join(self.config.clips_path, f"{event_id}.mp4")
-                    cap = cv2.VideoCapture(clip_path)
-                    clip_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-                    cap.release()
-                    wall = time.monotonic() - session.get("started_at", time.monotonic())
-                    if clip_frames and wall > 1:
-                        real_rate = clip_frames / wall
-                except Exception:
-                    pass
+            # the replay must play in real time: neither the source's fps
+            # metadata nor the loop's own rate estimate is trustworthy (both
+            # drift) — measure the rate from the ACTUAL clip: its frame count
+            # over the event's wall duration
+            real_rate = stats.get("real_fps") or 20.0
+            try:
+                clip_path = os.path.join(self.config.clips_path, f"{event_id}.mp4")
+                cap = cv2.VideoCapture(clip_path)
+                clip_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                cap.release()
+                wall = time.monotonic() - session.get("started_at", time.monotonic())
+                if clip_frames and wall > 1:
+                    real_rate = clip_frames / wall
+            except Exception:
+                pass
             args = (self.config, event_id, replay_track,
                     real_rate,
                     stats.get("proc_res") or (960, 540))
@@ -363,6 +361,7 @@ class ContinuousWatcher:
         crop_dims = ["—"]  # last detection crop size, set by the closure
         last_box = None    # the confirmed/candidate vehicle box, for the same-car dedup
         dedup_logged = False
+        prime_frames = None
 
         def _vehicle_boxes_in_zones(frame, bbox_small=None):
             """Confirm a vehicle is present (inside the zone polygons) and
@@ -466,7 +465,14 @@ class ContinuousWatcher:
             # keep the last few frames so the episode can ALPR the approach —
             # RAW frames: the episode mixes these with the live capture frames,
             # and the recorder locks its resolution at the first frame, so a
-            # size mismatch here would silently drop every live frame
+            # size mismatch here would silently drop every live frame.
+            # Only buffer while motion is active: keeping 15 full-res raw
+            # frames during quiet periods wastes 150+ MB at 1440p, and the
+            # pre-trigger approach starts moving at the first motion frame.
+            quiet = (not in_motion and consec_hits == 0
+                     and camera.name not in self.sessions)
+            if quiet:
+                preroll.clear()
             preroll.append((frame, gate.motion_bbox()))
 
             session = self.sessions.get(camera.name)
@@ -575,6 +581,7 @@ class ContinuousWatcher:
                 height, width = frame.shape[:2]
                 car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
             prime_frames = [f for f, _ in preroll]
+            preroll.clear()
             if prime_frames:
                 car_detections = None  # the primed frames predate this detection
             logger.info(f"[{camera.name}] processing episode {event_id} — priming {len(prime_frames)} pre-trigger frames")
@@ -612,4 +619,7 @@ class ContinuousWatcher:
                 self.sessions.pop(camera.name, None)
             finally:
                 preroll.clear()
+                if prime_frames:
+                    prime_frames.clear()
+                prime_frames = None
                 consec_hits = 0
