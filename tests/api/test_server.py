@@ -265,7 +265,54 @@ def test_upload_test_video_processes_file(mock_process):
     args, kwargs = mock_process.call_args
     assert args[0] is server.config
     assert args[1].endswith(".mp4")
-    assert kwargs["debug_ocr"] is True
+    assert kwargs["debug_ocr"] is False
+    # the event id is reserved before processing so progress is visible
+    assert kwargs["event_id"].startswith("test-upload-")
+    assert kwargs["event_precreated"] is True
+
+
+def test_upload_test_video_creates_event_and_registers_progress_early():
+    server.config = type("C", (), {"detection_mode": "continuous"})()
+    client = server.app.test_client()
+    with patch("modules.api.server.create_event") as mock_create, \
+         patch("modules.api.server.update_event") as mock_update, \
+         patch("modules.api.server.process_uploaded_video", return_value={"event_id": "test-upload-20260101010101", "plates": []}) as mock_process, \
+         patch("modules.api.server.progress.register") as mock_reg, \
+         patch("modules.api.server.progress.unregister") as mock_unreg:
+        resp = client.post("/test-video", data={
+            "video": (io.BytesIO(b"fake"), "clip.mp4"),
+            "event_id": "test-upload-20260101010101",
+            "debug_mode": "frigate",
+        })
+    assert resp.status_code == 200
+    mock_create.assert_called_once()
+    assert mock_create.call_args.args[1] == "test-upload-20260101010101"
+    mock_update.assert_any_call(server.config, "test-upload-20260101010101", event_processing=1)
+    mock_reg.assert_called_once_with("test-upload-20260101010101", 0)
+    assert mock_process.call_args.kwargs["debug_mode"] == "frigate"
+    assert mock_process.call_args.kwargs["event_id"] == "test-upload-20260101010101"
+    mock_unreg.assert_called_with("test-upload-20260101010101")
+
+
+def test_upload_test_video_rejects_unknown_debug_mode():
+    server.config = type("C", (), {"detection_mode": "continuous"})()
+    client = server.app.test_client()
+    resp = client.post("/test-video", data={
+        "video": (io.BytesIO(b"fake"), "clip.mp4"), "debug_mode": "nope",
+    })
+    assert resp.status_code == 400
+    assert "debug mode" in resp.get_json()["error"]
+
+
+def test_upload_test_video_accepts_legacy_debug_modes():
+    server.config = type("C", (), {"detection_mode": "continuous"})()
+    client = server.app.test_client()
+    with patch("modules.api.server.process_uploaded_video", return_value={"event_id": "x"}) as mock_process:
+        resp = client.post("/test-video", data={
+            "video": (io.BytesIO(b"fake"), "clip.mp4"), "debug_mode": "alpr",
+        })
+    assert resp.status_code == 200
+    assert mock_process.call_args.kwargs["debug_mode"] == "frigate"
 
 
 def test_upload_test_video_without_file_returns_400():

@@ -139,19 +139,24 @@ def list_metrics(config, event_type=None, limit=PAGE_SIZE, offset=0):
         params = [event_type] if event_type else []
         query = (
             "SELECT event_id, detected_at, event_type, camera, status, headroom, "
-            "ocr_model, plate_detector_model FROM event_metrics "
+            "ocr_model, plate_detector_model, settings FROM event_metrics "
             f"{where} ORDER BY detected_at DESC LIMIT ? OFFSET ?"
         )
         with sqlite3.connect(_db_path(config)) as conn:
             rows = conn.execute(query, params + [limit, offset]).fetchall()
-        return [
-            {
+        out = []
+        for row in rows:
+            try:
+                settings = json.loads(row[8]) if row[8] else {}
+            except (TypeError, ValueError):
+                settings = {}
+            out.append({
                 "event_id": row[0], "detected_at": row[1], "event_type": row[2],
                 "camera": row[3], "status": row[4], "headroom": row[5],
                 "ocr_model": row[6], "plate_detector_model": row[7],
-            }
-            for row in rows
-        ]
+                "settings": {"debug_mode": settings.get("debug_mode")} if settings else {},
+            })
+        return out
     except Exception as exc:
         logger.warning(f"Could not list event metrics: {exc}")
         return []

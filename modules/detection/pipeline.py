@@ -238,15 +238,43 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     car_overlay_track = car_track if car_track is not None else {}      # frame -> car boxes
     current_car_boxes = []
     frigate_mode = str(getattr(config, "detection_mode", "") or "").strip().lower() == "frigate"
-    car_gate = vehicle_gate
+    _dm = str(debug_mode or "").strip().lower()
+    if _dm in ("continuous", "car"):
+        bench_kind = "continuous"
+    elif _dm in ("frigate", "alpr"):
+        bench_kind = "frigate"
+    else:
+        bench_kind = None
+    # Bench for Frigate mode = plate detection only: never load/run the vehicle
+    # detector, even when the live detection mode is Frigate. Continuous bench
+    # runs the vehicle gate + direction detection just like live continuous mode.
+    use_car_gate = (
+        (episode_controller is not None and vehicle_gate is not None)
+        or bench_kind == "continuous"
+        or (bench_kind is None and frigate_mode)
+        or car_detections is not None
+    )
+    if bench_kind == "frigate":
+        use_car_gate = False
+    car_gate = vehicle_gate if use_car_gate else None
     CAR_MISS_LIMIT = 6  # consecutive vehicle-detection passes without a car → episode ends early
-    if car_gate is None and (frigate_mode or debug_mode == "car" or car_detections is not None):
+    if car_gate is None and use_car_gate:
         from modules.continuous.gates import VehicleGate
+        vmodel = getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco")
+        vmodel = vmodel if isinstance(vmodel, str) and vmodel else "rf-detr-nano-384-coco"
+        vobjects = getattr(config, "objects", None)
+        if not isinstance(vobjects, (list, tuple, set)) or not vobjects:
+            vobjects = None
+        try:
+            vconf = float(getattr(config, "continuous_vehicle_confidence", 0.5) or 0.5)
+        except (TypeError, ValueError):
+            vconf = 0.5
         car_gate = VehicleGate(
-            model_name=getattr(config, "continuous_vehicle_model", "rf-detr-nano-384-coco"),
-            objects=getattr(config, "objects", None),
+            model_name=vmodel,
+            objects=vobjects,
+            conf_thresh=vconf,
         )
-    if car_gate is not None and (episode_controller is not None or debug_mode == "car" or frigate_mode):
+    if car_gate is not None:
         car_interval = max(frame_skip, int((app_fps or 20.0) * 0.5))
     collect_reads = isinstance(stats, dict)
     stats = stats if collect_reads else {}
@@ -258,8 +286,9 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     rec_first_frame = None  # pipeline frame number of the first recorded frame
     rec_skip_deadline = 1.5  # never skip more than this many seconds of footage
     car_miss_streak = 0  # consecutive car-detection passes with no vehicle (continuous episodes)
-    size_direction = None    # "entering"/"exiting" from the car-box size trend — keeps updating
+    size_direction = None    # "entering"/"exiting" from the box size trend — keeps updating
     car_area_history = deque(maxlen=CAR_BOX_TREND_TICKS)  # ~2.5s of car box areas
+    plate_area_history = deque(maxlen=CAR_BOX_TREND_TICKS)  # Frigate-bench fallback: plate box areas
     try:
         growth_ratio = float(getattr(config, "continuous_direction_growth", 15.0) or 15.0) / 100.0
     except (TypeError, ValueError):
@@ -438,7 +467,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         }
                         for d in detected
                     ])
-                if debug_mode == "car" and current_car_boxes:
+                if bench_kind == "continuous" and current_car_boxes:
                     snapshot = os.path.join(config.snapshots_path, f"{event_id}-car-{frame_count}.jpg")
                     cv2.imwrite(snapshot, detect_frame)
 
@@ -507,6 +536,30 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 predict_elapsed = time.perf_counter() - t0
                 t_predict += predict_elapsed
                 append_timings("alpr_process", predict_elapsed)
+                # Frigate bench has no vehicle detector; infer direction from the
+                # plate box size trend (growing = approaching, shrinking = leaving).
+                if bench_kind == "frigate" and raw_alpr_results:
+                    for result in raw_alpr_results:
+                        bb = getattr(getattr(result, "detection", result), "bounding_box", None)
+                        if bb is None:
+                            continue
+                        bx1 = int(getattr(bb, "x1", 0) or 0)
+                        by1 = int(getattr(bb, "y1", 0) or 0)
+                        bx2 = int(getattr(bb, "x2", 0) or 0)
+                        by2 = int(getattr(bb, "y2", 0) or 0)
+                        plate_box = (by1, bx2, by2, bx1, "plate")
+                        if car_box_clipped(plate_box, processing_resolution):
+                            continue
+                        plate_area_history.append(max(1, (bx2 - bx1) * (by2 - by1)))
+                        verdict, ratio = car_box_direction(plate_area_history, growth_ratio, direction_invert)
+                        if verdict and verdict != size_direction:
+                            size_direction = verdict
+                            update_event(config, event_id, direction=verdict)
+                            logger.info(
+                                f"[{event_id}] frame {frame_count}: plate box "
+                                f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
+                                f"{' (inverted)' if direction_invert else ''}")
+                        break
                 results_process_start = time.time()
                 if alpr_results and camera_polygons:
                     # the plate box anchor: fast-alpr nests the box under
@@ -565,6 +618,11 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         if owns_capture and video_capture:
             video_capture.release()
 
+        if event_id.startswith("test-upload"):
+            try:
+                progress.unregister(event_id)
+            except Exception:
+                pass
         if finalize_event:
             plate_event_groups.pop(event_id, None)
             for store_key in [k for k in plate_identified_store if k.startswith(f"{event_id}|")]:
@@ -620,6 +678,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 "source_res": (width, height),
                 "resize_factor": resize_factor,
                 "frame_skip": frame_skip,
+                "direction": size_direction,
             })
             stats.update(alpr_timing_deltas(alpr_timing_start, snapshot_alpr(alpr)))
 
@@ -675,10 +734,13 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                         "continuous_motion_threshold": getattr(config, "continuous_motion_threshold", None),
                         "continuous_event_window_sec": getattr(config, "continuous_event_window_sec", None),
                         "continuous_retrigger_sec": getattr(config, "continuous_retrigger_sec", None),
+                        "continuous_vehicle_confidence": getattr(config, "continuous_vehicle_confidence", None),
+                        "continuous_direction_growth": getattr(config, "continuous_direction_growth", None),
                     },
                     extra={
                         "car_detections": stats.get("car_reads", []) if event_type == "debug" else [],
                         "raw_reads": stats.get("raw_reads", []) if event_type == "debug" else [],
+                        "direction": stats.get("direction"),
                     },
                 )
             except Exception as exc:

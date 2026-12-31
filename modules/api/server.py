@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from platebook.runtime import cancel
 from platebook.runtime import progress
 from modules.model_downloader import download_configured_models
 
-from modules.services.event_service import get_events, get_event_clip, delete_event
+from modules.services.event_service import get_events, get_event_clip, delete_event, create_event, update_event
 from modules.services.plate_event_service import (
     get_plate_events_by_event,
     get_plate_event_image,
@@ -47,7 +48,17 @@ PLATE_DETECTOR_MODELS = list(typing.get_args(PlateDetectorModel))
 OCR_MODELS = list(typing.get_args(OcrModel))
 VEHICLE_OBJECTS = ["car", "motorcycle", "bus", "truck", "van", "taxi", "bicycle", "license_plate"]
 VEHICLE_DETECTOR_MODELS = ["rf-detr-nano-384-coco", "rf-detr-small-512-coco", "rf-detr-medium-576-coco", "rf-detr-large-704-coco"]
-DEBUG_MODES = ["alpr", "car"]
+DEBUG_MODES = ["frigate", "continuous"]
+_LEGACY_DEBUG_MODES = {"alpr": "frigate", "car": "continuous"}
+
+
+def _debug_mode_kind(mode, default=None):
+    """Map current + legacy bench mode names to 'frigate' or 'continuous'."""
+    m = str(mode or "").strip().lower()
+    if not m:
+        return default
+    m = _LEGACY_DEBUG_MODES.get(m, m)
+    return m if m in DEBUG_MODES else None
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
@@ -234,6 +245,10 @@ def get_events_api():
         current_vehicle_model=getattr(config, "continuous_vehicle_model", None),
         current_frame_skip=getattr(config, "frame_skip", None),
         current_resize_factor=getattr(config, "detection_resize_factor", None),
+        current_timeout=getattr(config, "detection_timeout_in_sec", None),
+        current_vehicle_confidence=getattr(config, "continuous_vehicle_confidence", 0.5),
+        current_direction_growth=getattr(config, "continuous_direction_growth", 15),
+        current_detection_mode=getattr(config, "detection_mode", "continuous") or "continuous",
         guest_expiry_hours=getattr(config, "guest_plate_expiry_hours", 24) or 24,
         guest_expiry_action=getattr(config, "guest_plate_expiry_action", "disable") or "disable",
     )
@@ -258,6 +273,10 @@ def _debug_running_rows():
             eid = str(e.get("event_id") or "")
             if not eid.startswith("test-upload-") or e.get("event_processing") != 1:
                 continue
+            try:
+                msg = json.loads(e.get("message") or "{}") or {}
+            except (ValueError, TypeError):
+                msg = {}
             rows.append({
                 "event_id": eid,
                 "detected_at": e.get("created_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
@@ -267,6 +286,7 @@ def _debug_running_rows():
                 "headroom": None,
                 "ocr_model": None,
                 "plate_detector_model": None,
+                "settings": {"debug_mode": msg.get("debug_mode")},
                 "event_processing": 1,
             })
     except Exception as exc:
@@ -680,13 +700,24 @@ def upload_test_video_api():
         return jsonify({"error": "Unsupported video format. Use mp4, avi, mkv, mov or webm."}), 400
     suffix = os.path.splitext(file.filename)[1].lower()
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    event_id = None
+    event_created = False
     try:
         file.save(tmp.name)
         tmp.close()
-        debug_mode = (request.form.get("debug_mode") or "alpr").strip().lower()
-        if debug_mode not in DEBUG_MODES:
+        raw_mode = (request.form.get("debug_mode") or "").strip().lower()
+        default_mode = "frigate" if str(getattr(config, "detection_mode", "continuous") or "").strip().lower() == "frigate" else "continuous"
+        debug_mode = _debug_mode_kind(raw_mode, default=default_mode)
+        if not debug_mode:
             return jsonify({"error": "Unknown debug mode"}), 400
-        debug_ocr = debug_mode != "car"
+        # New bench modes run the requested pipeline only; the legacy OCR-overlay
+        # assessment override is not used for benchmark runs.
+        debug_ocr = False
+        requested_id = (request.form.get("event_id") or "").strip()
+        if re.fullmatch(r"test-upload-\d{14}", requested_id):
+            event_id = requested_id
+        else:
+            event_id = f"test-upload-{datetime.now().strftime('%Y%m%d%H%M%S')}"
 
         frame_skip = None
         if request.form.get("frame_skip"):
@@ -700,6 +731,19 @@ def upload_test_video_api():
                 resize_factor = min(max(float(request.form["resize_factor"]), 0.1), 1.0)
             except (TypeError, ValueError):
                 return jsonify({"error": "Invalid resize factor"}), 400
+        vehicle_confidence = None
+        if request.form.get("vehicle_confidence"):
+            try:
+                vehicle_confidence = min(max(float(request.form["vehicle_confidence"]), 0.05), 1.0)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Invalid vehicle confidence"}), 400
+        direction_growth = None
+        if request.form.get("direction_growth"):
+            try:
+                direction_growth = int(round(float(request.form["direction_growth"])))
+                direction_growth = min(max(direction_growth, 1), 100)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Invalid direction size change"}), 400
         fuzzy_match = request.form.get("fuzzy_match") or None
         timeout_sec = request.form.get("timeout_sec") or None
         detector_model = (request.form.get("detector_model") or "").strip() or None
@@ -712,18 +756,45 @@ def upload_test_video_api():
         if vehicle_model and vehicle_model not in VEHICLE_DETECTOR_MODELS:
             return jsonify({"error": "Unknown vehicle detector model"}), 400
 
+        # Create the bench event and expose progress right away so the run
+        # appears in Debug Runs (with its live progress) before processing ends.
+        message = json.dumps({
+            "type": "test", "camera": "test-upload", "id": event_id,
+            "debug_ocr": bool(debug_ocr), "debug_mode": debug_mode,
+        })
+        try:
+            create_event(config, event_id, 1, message)
+            update_event(config, event_id, event_processing=1)
+            event_created = True
+        except Exception as exc:
+            logger.warning(f"Could not create debug event row before run: {exc}")
+        progress.register(event_id, 0)
+
         result = process_uploaded_video(
-            config, tmp.name, debug_ocr=debug_ocr, debug_mode=debug_mode,
+            config, tmp.name, event_id=event_id, event_precreated=True,
+            debug_ocr=debug_ocr, debug_mode=debug_mode,
             frame_skip_override=frame_skip, resize_factor_override=resize_factor,
             fuzzy_override=fuzzy_match, timeout_override=timeout_sec,
             detector_model_override=detector_model, ocr_model_override=ocr_model,
             vehicle_model_override=vehicle_model,
+            vehicle_confidence_override=vehicle_confidence,
+            direction_growth_override=direction_growth,
         )
         return jsonify(result)
     except Exception as e:
         logger.error(f"Failed to process uploaded test video: {e}")
+        if event_created and event_id:
+            try:
+                update_event(config, event_id, event_processing=2, finished_at=datetime.now())
+            except Exception:
+                pass
         return jsonify({"error": f"Failed to process video: {e}"}), 500
     finally:
+        if event_id:
+            try:
+                progress.unregister(event_id)
+            except Exception:
+                pass
         if os.path.exists(tmp.name):
             os.unlink(tmp.name)
 
@@ -788,10 +859,11 @@ def rerun_test_video_api():
         return jsonify({"error": "Unknown plate detector model"}), 400
     if ocr_model and ocr_model not in OCR_MODELS:
         return jsonify({"error": "Unknown OCR model"}), 400
-    if debug_mode and debug_mode not in DEBUG_MODES:
+    debug_kind = _debug_mode_kind(debug_mode)
+    if debug_mode and not debug_kind:
         return jsonify({"error": "Unknown debug mode"}), 400
     vehicle_model_override = None
-    if debug_mode == "car":
+    if debug_kind == "continuous":
         vehicle_model_override = vehicle_model
         if vehicle_model_override and vehicle_model_override not in VEHICLE_DETECTOR_MODELS:
             return jsonify({"error": "Unknown vehicle detector model"}), 400
@@ -809,7 +881,19 @@ def rerun_test_video_api():
     if not source_clip:
         return jsonify({"error": "Original clip not found for this benchmark run"}), 404
 
-    debug_ocr = debug_mode != "car"
+    debug_ocr = debug_kind != "continuous"
+    vehicle_confidence = data.get("vehicle_confidence")
+    if vehicle_confidence is not None:
+        try:
+            vehicle_confidence = min(max(float(vehicle_confidence), 0.05), 1.0)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid vehicle confidence"}), 400
+    direction_growth = data.get("direction_growth")
+    if direction_growth is not None:
+        try:
+            direction_growth = min(max(int(round(float(direction_growth))), 1), 100)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid direction size change"}), 400
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
     try:
         shutil.copyfile(source_clip, tmp.name)
@@ -822,6 +906,8 @@ def rerun_test_video_api():
             debug_ocr=debug_ocr,
             debug_mode=debug_mode,
             vehicle_model_override=vehicle_model_override,
+            vehicle_confidence_override=vehicle_confidence,
+            direction_growth_override=direction_growth,
         )
         return jsonify(result)
     except Exception as e:

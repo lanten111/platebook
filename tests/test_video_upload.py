@@ -29,7 +29,7 @@ def _run(config, plates_rows=None, **kwargs):
     kwargs.setdefault("video_path", upload)
     saved = {}
 
-    def fake_process_stream(cfg, event_id, camera, camera_name, detected_at, start, mqtt_client, stats=None):
+    def fake_process_stream(cfg, event_id, camera, camera_name, detected_at, start, mqtt_client, stats=None, **kwargs):
         stats.update({
             "frames": 30,
             "prediction_frames": 3,
@@ -43,10 +43,12 @@ def _run(config, plates_rows=None, **kwargs):
             "source_res": (640, 360),
             "resize_factor": 0.5,
             "frame_skip": 10,
+            "direction": "entering",
         })
         saved["event_id"] = event_id
         saved["camera"] = camera
         saved["mqtt"] = mqtt_client
+        saved["kwargs"] = kwargs
 
     plate_rows = plates_rows if plates_rows is not None else []
     with patch("modules.benchmark.video.process_stream", side_effect=fake_process_stream), \
@@ -220,3 +222,45 @@ def test_debug_mode_is_passed_to_stream_and_stored():
 
     assert received["debug_mode"] == "car"
     assert '"debug_mode": "car"' in mock_create.call_args.args[3]
+
+
+def test_result_includes_direction():
+    config = _config()
+    result, saved, _ = _run(config)
+    assert result["direction"] == "entering"
+
+
+def test_continuous_bench_applies_vehicle_and_direction_overrides_and_restores():
+    config = _config()
+    config.continuous_vehicle_model = "rf-detr-nano-384-coco"
+    config.continuous_vehicle_confidence = 0.5
+    config.continuous_direction_growth = 15
+    result, saved, _ = _run(
+        config, debug_mode="continuous",
+        vehicle_model_override="rf-detr-small-512-coco",
+        vehicle_confidence_override=0.8,
+        direction_growth_override=25,
+    )
+    assert saved["kwargs"]["debug_mode"] == "continuous"
+    # restored after the run
+    assert config.continuous_vehicle_model == "rf-detr-nano-384-coco"
+    assert config.continuous_vehicle_confidence == 0.5
+    assert config.continuous_direction_growth == 15
+
+
+def test_frigate_bench_skips_vehicle_detector_overrides():
+    config = _config()
+    config.continuous_vehicle_model = "rf-detr-nano-384-coco"
+    config.continuous_vehicle_confidence = 0.5
+    config.continuous_direction_growth = 15
+    result, saved, _ = _run(
+        config, debug_mode="frigate",
+        vehicle_model_override="rf-detr-small-512-coco",
+        vehicle_confidence_override=0.8,
+        direction_growth_override=25,
+    )
+    assert saved["kwargs"]["debug_mode"] == "frigate"
+    # vehicle settings untouched for the Frigate bench
+    assert config.continuous_vehicle_model == "rf-detr-nano-384-coco"
+    assert config.continuous_vehicle_confidence == 0.5
+    assert config.continuous_direction_growth == 15

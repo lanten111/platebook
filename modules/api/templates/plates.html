@@ -21,6 +21,10 @@
             currentVehicleModel: {{ current_vehicle_model|default('')|tojson }},
             frameSkip: {{ current_frame_skip|default(None)|tojson }},
             resizeFactor: {{ current_resize_factor|default(None)|tojson }},
+            timeoutSec: {{ current_timeout|default(None)|tojson }},
+            vehicleConfidence: {{ current_vehicle_confidence|default(0.5)|tojson }},
+            directionGrowth: {{ current_direction_growth|default(15)|tojson }},
+            detectionMode: {{ current_detection_mode|default('continuous')|tojson }},
             guestExpiryHours: {{ guest_expiry_hours|default(24)|tojson }},
             guestExpiryAction: {{ guest_expiry_action|default('disable')|tojson }},
             setup: {{ setup|default({})|tojson }},
@@ -75,8 +79,8 @@
         <button class="nav-item" title="Settings" :class="$store.ui.tab === 'settings' ? 'active' : ''" @click="$store.ui.switchTab('settings')">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span>
         </button>
-        <button class="nav-item" title="Debugging" :class="$store.ui.tab === 'test' ? 'active' : ''" @click="$store.ui.switchTab('test')">
-            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="8" height="10" rx="4"/><path d="M12 4v4M5 10h3M16 10h3M5 15h3M16 15h3M8 6l2 2M16 6l-2 2"/></svg><span>Debugging</span>
+        <button class="nav-item" title="Benchmark" :class="$store.ui.tab === 'test' ? 'active' : ''" @click="$store.ui.switchTab('test')">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="8" height="10" rx="4"/><path d="M12 4v4M5 10h3M16 10h3M5 15h3M16 15h3M8 6l2 2M16 6l-2 2"/></svg><span>Benchmark</span>
         </button>
         <button class="nav-item" title="Logs" :class="$store.ui.tab === 'logs' ? 'active' : ''" @click="$store.ui.switchTab('logs')">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg><span>Logs</span>
@@ -361,7 +365,7 @@
                         </div>
                     </div>
                     <div class="debug-empty-actions">
-                        <button type="button" class="btn btn-add" @click="$store.ui.debugModalOpen = true">Run New Debug</button>
+                        <button type="button" class="btn btn-add" @click="$store.ui.debugModalOpen = true">Run</button>
                     </div>
                 </div>
             </div>
@@ -371,13 +375,14 @@
                         <div class="card panel">
                             <div class="card-header">
                                 <div class="left-head-title">
-                                    <h2 class="card-title">Debug Runs</h2>
+                                    <h2 class="card-title">Benchmark Runs</h2>
                                     <span class="muted small-note" x-text="'(' + $store.ui.debugRunsTotal + ')'"></span>
                                     <span class="row-spinner" x-show="$store.ui.debugRunsLoading" title="Loading runs"></span>
                                 </div>
-                                <button type="button" class="btn btn-add btn-sm" @click="$store.ui.debugModalOpen = true"
-                                        :disabled="$store.ui.processing"
-                                        x-text="$store.ui.processing ? 'Running…' : 'Run New Debug'"></button>
+                                <button type="button" class="btn btn-sm"
+                                        :class="$store.ui.processing ? 'btn-danger' : 'btn-add'"
+                                        @click="$store.ui.processing ? $store.ui.cancelTestVideo() : $store.ui.debugModalOpen = true"
+                                        x-text="$store.ui.processing ? 'Stop' : 'Run'"></button>
                             </div>
                             <div class="event-list">
                                 <template x-if="$store.ui.debugRunsLoading && !$store.ui.debugRuns.length">
@@ -390,9 +395,8 @@
                                             <span class="row-spinner" x-show="run.event_processing == 1 || run.status === 'running' || ($store.ui.processing && $store.ui.debugActiveRunId === run.event_id)" title="Processing"></span>
                                         </div>
                                         <div class="event-item-meta">
-                                            <span class="badge" :class="(run.settings && run.settings.debug_mode === 'car') ? 'badge-amber' : 'badge-green'"
-                                                  x-text="(run.settings && run.settings.debug_mode === 'car') ? 'Car' : 'ALPR'"></span>
-                                            <span class="badge badge-amber" x-show="run.event_processing == 1 || run.status === 'running' || ($store.ui.processing && $store.ui.debugActiveRunId === run.event_id)">Running</span>
+                                            <span class="badge" :class="$store.ui.debugModeKind(run.settings && run.settings.debug_mode) === 'continuous' ? 'badge-amber' : 'badge-green'"
+                                                  x-text="$store.ui.debugModeShortLabel(run.settings && run.settings.debug_mode)"></span>
                                             <span class="faint" x-text="(run.detected_at || '').split('.')[0]"></span>
                                         </div>
                                     </div>
@@ -422,14 +426,18 @@
                             <h2 class="card-title col-head-card-title">Benchmark</h2>
 </div>
                         <div class="head-pills">
-                            <span class="badge" :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
+                            <span class="progress-text" x-show="$store.ui.processing"
+                                  x-text="$store.ui.progressText || 'Starting…'"></span>
+                            <span class="badge" x-show="!$store.ui.processing"
+                                  :class="skcls(headroomVal) || (headroomVal ? (m.headroom >= 1.5 ? 'badge-green' : (m.headroom >= 1 ? 'badge-amber' : 'badge-red')) : 'badge')"
                                   x-text="skval(headroomVal)"></span>
-                            <span class="badge badge-green" :class="skcls(duration)" x-text="skval(duration)"></span>
+                            <span class="badge badge-green" x-show="!$store.ui.processing"
+                                  :class="skcls(duration)" x-text="skval(duration)"></span>
                         </div>
                     </div>
 
                     <template x-if="!$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.processing && !$store.ui.testResult">
-                        <div class="ed-empty">No debug run selected — choose one from Debug Runs or click Run New Debug.</div>
+                        <div class="ed-empty">No benchmark run selected — choose one from Benchmark Runs or click Run.</div>
                     </template>
 
                     <div class="ed-scroll" x-show="$store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing || $store.ui.testResult">
@@ -437,9 +445,10 @@
                             <h2 class="ed-sec-title">Run</h2>
                             <div class="ed-cols">
                                 <div class="ed-col">
-                                    <div class="ed-row"><span class="muted">Mode</span><b :class="skcls(cfg.debug_mode)" x-text="skval(cfg.debug_mode)"></b></div>
+                                    <div class="ed-row"><span class="muted">Mode</span><b :class="skcls(cfg.debug_mode)" x-text="skval(cfg.debug_mode ? $store.ui.debugModeLabel(cfg.debug_mode) : null)"></b></div>
                                     <div class="ed-row"><span class="muted">Started</span><b :class="skcls(r.detected_at)" x-text="skval(r.detected_at ? window.edShortTime(r.detected_at) : null)"></b></div>
                                     <div class="ed-row"><span class="muted">Frames</span><b :class="skcls(m.frames_total)" x-text="skval(m.frames_total)"></b></div>
+                                    <div class="ed-row"><span class="muted">Direction</span><b :class="skcls(r.direction)" x-text="skval(r.direction)"></b></div>
                                 </div>
                                 <div class="ed-col">
                                     <div class="ed-row"><span class="muted">Realtime budget</span><b :class="skcls(m.realtime_budget_ms)" x-text="skval(m.realtime_budget_ms != null ? m.realtime_budget_ms + ' ms/frame' : null)"></b></div>
@@ -474,7 +483,7 @@
                                     <div class="ed-row"><span class="muted">OCR</span><b class="mono" :class="skcls(mods.ocr_model)" x-text="skval(mods.ocr_model)"></b></div>
                                 </div>
                                 <div class="ed-col">
-                                    <div class="ed-row"><span class="muted">Vehicle detector</span><b class="mono" :class="skcls(mods.vehicle_model)" x-text="skval(mods.vehicle_model)"></b></div>
+                                    <div class="ed-row" x-show="$store.ui.debugModeKind(cfg.debug_mode) === 'continuous'"><span class="muted">Vehicle detector</span><b class="mono" :class="skcls(mods.vehicle_model)" x-text="skval(mods.vehicle_model)"></b></div>
                                 </div>
                             </div>
                             <div class="ed-group">Detection</div>
@@ -488,6 +497,16 @@
                                     <div class="ed-row"><span class="muted">Timeout</span><b :class="skcls(cfg.detection_timeout_in_sec)" x-text="skval(cfg.detection_timeout_in_sec)"></b></div>
                                     <div class="ed-row"><span class="muted">Mode</span><b :class="skcls(cfg.detection_mode)" x-text="skval(cfg.detection_mode)"></b></div>
                                     <div class="ed-row"><span class="muted">Event window</span><b :class="skcls(cfg.continuous_event_window_sec)" x-text="skval(cfg.continuous_event_window_sec)"></b></div>
+                                </div>
+                            </div>
+                            <div class="ed-group" x-show="$store.ui.debugModeKind(cfg.debug_mode) === 'continuous'">Continuous mode</div>
+                            <div class="ed-cols" x-show="$store.ui.debugModeKind(cfg.debug_mode) === 'continuous'">
+                                <div class="ed-col">
+                                    <div class="ed-row"><span class="muted">Vehicle confidence</span><b :class="skcls(cfg.continuous_vehicle_confidence)" x-text="skval(cfg.continuous_vehicle_confidence)"></b></div>
+                                    <div class="ed-row"><span class="muted">Motion threshold</span><b :class="skcls(cfg.continuous_motion_threshold)" x-text="skval(cfg.continuous_motion_threshold)"></b></div>
+                                </div>
+                                <div class="ed-col">
+                                    <div class="ed-row"><span class="muted">Direction size change (%)</span><b :class="skcls(cfg.continuous_direction_growth)" x-text="skval(cfg.continuous_direction_growth)"></b></div>
                                 </div>
                             </div>
                         </div>
@@ -518,26 +537,14 @@
                             <video :src="'/events/clip/' + $store.ui.testResult.event_id" controls></video>
                         </template>
                         <template x-if="!$store.ui.testResult && !$store.ui.debugLoading && !$store.ui.debugRunsLoading && !$store.ui.processing">
-                            <p class="media-placeholder">No debug run selected — choose one from Debug Runs or click Run New Debug.</p>
+                            <p class="media-placeholder">No benchmark run selected — choose one from Benchmark Runs or click Run.</p>
                         </template>
                         <template x-if="$store.ui.debugLoading || $store.ui.debugRunsLoading || (!$store.ui.testResult && $store.ui.processing)">
                             <div class="media-skel">
                                 <div class="ed-skel"></div>
-                                <span class="muted" x-text="$store.ui.debugLoading || $store.ui.debugRunsLoading ? 'Loading…' : 'Running…'"></span>
+                                <span class="muted">Loading…</span>
                             </div>
                         </template>
-                    </div>
-                    <div class="debug-run-status running" x-show="$store.ui.processing">
-                        <div class="debug-run-status-head">
-                            <span class="badge badge-amber">Running</span>
-                            <span class="muted" x-text="$store.ui.progressText || 'Processing debug run…'"></span>
-                            <button type="button" class="btn btn-danger btn-sm" @click="$store.ui.cancelTestVideo()">Stop</button>
-                        </div>
-                        <div class="loader-bar" x-show="$store.ui.progressPct !== null">
-                            <div class="loader-bar-fill" :style="'width:' + ($store.ui.progressPct || 0) + '%'"></div>
-                        </div>
-                        <pre id="testLogBox" class="logbox debug-log-tail"
-                             x-show="$store.ui.testLogs.length" x-text="$store.ui.testLogs.join('\n')"></pre>
                     </div>
                     <div class="replay-snapshot" x-show="$store.ui.testResult || $store.ui.debugLoading || $store.ui.debugRunsLoading || $store.ui.processing">
                         <div class="panel-header">
@@ -574,7 +581,7 @@
                 <div class="modal-overlay" @keydown.escape.window="$store.ui.debugModalOpen = false" @click.self="$store.ui.debugModalOpen = false">
                     <div class="modal debug-run-modal">
                         <div class="modal-title modal-title-row">
-                            <span>Run Debug</span>
+                            <span>Run Benchmark</span>
                             <button type="button" class="btn btn-ghost btn-sm" @click="$store.ui.debugModalOpen = false">Close</button>
                         </div>
                         <div class="debug-form-section">
@@ -583,13 +590,13 @@
                                    @change="$store.ui.debugFile = $event.target.files[0] || null">
                         </div>
                         <div class="debug-form-section">
-                            <div class="setup-section-label">2 · Mode</div>
+                            <div class="setup-section-label">2 · Bench mode</div>
                             <div class="setup-modes">
-                                <button type="button" class="setup-mode" :class="$store.ui.testUploadMode === 'alpr' ? 'active' : ''" @click="$store.ui.testUploadMode = 'alpr'">
-                                    <b>License plate recognition</b><small>Run plate detector + OCR on every prediction frame.</small>
+                                <button type="button" class="setup-mode" :class="$store.ui.testUploadMode === 'frigate' ? 'active' : ''" @click="$store.ui.testUploadMode = 'frigate'">
+                                    <b>Frigate mode</b><small>Benchmark plate detector + OCR only — no vehicle detector, no direction detection.</small>
                                 </button>
-                                <button type="button" class="setup-mode" :class="$store.ui.testUploadMode === 'car' ? 'active' : ''" @click="$store.ui.testUploadMode = 'car'">
-                                    <b>Car detection</b><small>Run only the vehicle detector to tune motion/threshold.</small>
+                                <button type="button" class="setup-mode" :class="$store.ui.testUploadMode === 'continuous' ? 'active' : ''" @click="$store.ui.testUploadMode = 'continuous'">
+                                    <b>Continuous mode</b><small>Benchmark plate detector + OCR + vehicle detector + direction detection.</small>
                                 </button>
                             </div>
                         </div>
@@ -600,15 +607,17 @@
                                 <div><label class="label">Resize Factor</label><input type="number" id="runResizeFactor" class="input" step="0.05" min="0.1" max="1" :placeholder="$store.ui.debugResizeFactor" @input="$store.ui.debugResizeFactorOverride = $event.target.value"></div>
                                 <div><label class="label">Detector</label><select id="runDetector" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.detectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentDetector"></option></template></select></div>
                                 <div><label class="label">OCR</label><select id="runOcr" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.ocrModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentOcr"></option></template></select></div>
-                                <div><label class="label">Vehicle Model</label><select id="runVehicle" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template></select></div>
-                                <div><label class="label">Timeout (sec)</label><input type="number" id="runTimeout" class="input" min="1" placeholder="current"></div>
+                                <div><label class="label">Timeout (sec)</label><input type="number" id="runTimeout" class="input" min="1" :placeholder="$store.ui.debugTimeout"></div>
+                                <div x-show="$store.ui.testUploadMode === 'continuous'"><label class="label">Vehicle Model</label><select id="runVehicle" class="input"><template x-for="m in (window.PLATEBOOK ? PLATEBOOK.vehicleDetectorModels : [])" :key="m"><option :value="m" x-text="m" :selected="m === PLATEBOOK.currentVehicleModel"></option></template></select></div>
+                                <div x-show="$store.ui.testUploadMode === 'continuous'"><label class="label">Vehicle Confidence</label><input type="number" id="runVehicleConfidence" class="input" step="0.05" min="0.05" max="1" :placeholder="$store.ui.debugVehicleConfidence"></div>
+                                <div x-show="$store.ui.testUploadMode === 'continuous'"><label class="label">Direction Size Change (%)</label><input type="number" id="runDirectionGrowth" class="input" step="5" min="5" max="100" :placeholder="$store.ui.debugDirectionGrowth"></div>
                             </div>
                         </div>
                         <div class="modal-actions" style="justify-content:flex-end;">
                             <button type="button" class="btn" @click="$store.ui.debugModalOpen = false">Cancel</button>
                             <button type="button" class="btn btn-add" @click="$store.ui.uploadTestVideo()" :disabled="$store.ui.processing">Run</button>
                         </div>
-                        <div class="help" style="margin-top:8px;">Results are saved as debug events with their own benchmark history. No MQTT messages are sent.</div>
+                        <div class="help" style="margin-top:8px;">Results are saved as benchmark runs with their own history. No MQTT messages are sent.</div>
                     </div>
                 </div>
             </template>

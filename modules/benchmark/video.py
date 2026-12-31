@@ -87,17 +87,30 @@ def _aggregate_reads(raw_reads, prediction_frames, frames_matched_registered):
     }
 
 
+def _mode_kind(mode):
+    m = str(mode or "").strip().lower()
+    if m in ("continuous", "car"):
+        return "continuous"
+    if m in ("frigate", "alpr"):
+        return "frigate"
+    return None
+
+
 def process_uploaded_video(config: Config, video_path: str, frame_skip_override=None,
                            resize_factor_override=None, debug_ocr=False,
                            detector_model_override=None, ocr_model_override=None,
                            debug_mode=None, vehicle_model_override=None,
-                           fuzzy_override=None, timeout_override=None):
+                           fuzzy_override=None, timeout_override=None,
+                           vehicle_confidence_override=None,
+                           direction_growth_override=None,
+                           event_id=None, event_precreated=False):
     """Run the real detection pipeline (stream_process.process_stream) on an
     uploaded video and return benchmark timings, OCR accuracy stats and the
     detected plates. No MQTT messages are sent, so test runs never trigger
     Home Assistant.
     """
-    event_id = f"test-upload-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    event_id = event_id or f"test-upload-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    mode_kind = _mode_kind(debug_mode)
 
     os.makedirs(config.clips_path, exist_ok=True)
     os.makedirs(config.snapshots_path, exist_ok=True)
@@ -107,11 +120,26 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
     saved_resize = config.detection_resize_factor
     saved_alpr = config.alpr
     saved_vehicle_model = getattr(config, "continuous_vehicle_model", None)
+    saved_vehicle_conf = getattr(config, "continuous_vehicle_confidence", None)
+    saved_direction_growth = getattr(config, "continuous_direction_growth", None)
     saved_fuzzy = getattr(config, "fuzzy_match", None)
     saved_timeout = getattr(config, "detection_timeout_in_sec", None)
+    # Frigate bench mode runs plate detection only — no vehicle detector config
+    # override or vehicle detector use.
+    allow_vehicle = mode_kind != "frigate"
     try:
-        if vehicle_model_override:
+        if allow_vehicle and vehicle_model_override:
             config.continuous_vehicle_model = vehicle_model_override
+        if allow_vehicle and vehicle_confidence_override is not None:
+            try:
+                config.continuous_vehicle_confidence = min(max(float(vehicle_confidence_override), 0.05), 1.0)
+            except (TypeError, ValueError):
+                pass
+        if allow_vehicle and direction_growth_override is not None:
+            try:
+                config.continuous_direction_growth = min(max(int(round(float(direction_growth_override))), 1), 100)
+            except (TypeError, ValueError):
+                pass
         if frame_skip_override:
             config.frame_skip = max(int(frame_skip_override), 1)
         if resize_factor_override:
@@ -150,7 +178,8 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
                                      or getattr(saved_fast_alpr, "plate_detector_model", None),
             "ocr_model": ocr_model_override
                          or getattr(saved_fast_alpr, "ocr_model", None),
-            "vehicle_model": vehicle_model_override or getattr(config, "continuous_vehicle_model", None),
+            "vehicle_model": (vehicle_model_override or getattr(config, "continuous_vehicle_model", None))
+                             if allow_vehicle else None,
         }
 
         camera = _prepare_test_source(config, video_path, event_id)
@@ -168,13 +197,14 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
                 logger.warning(f"[{event_id}] warmup predict failed: {e}")
             warmup_ms = round((time.perf_counter() - t0) * 1000, 1)
 
-        create_event(config, event_id, 1, json.dumps({
-            "type": "test", "camera": "test-upload", "id": event_id,
-            "debug_ocr": bool(debug_ocr), "debug_mode": debug_mode,
-        }))
-        # Mark the backing event as in progress from the start so a reload
-        # during a debug run can recover its state from the server.
-        update_event(config, event_id, event_processing=1)
+        if not event_precreated:
+            create_event(config, event_id, 1, json.dumps({
+                "type": "test", "camera": "test-upload", "id": event_id,
+                "debug_ocr": bool(debug_ocr), "debug_mode": debug_mode,
+            }))
+            # Mark the backing event as in progress from the start so a reload
+            # during a debug run can recover its state from the server.
+            update_event(config, event_id, event_processing=1)
 
         stats = {}
         wall_start = time.time()
@@ -199,6 +229,10 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         config.alpr = saved_alpr
         if saved_vehicle_model is not None:
             config.continuous_vehicle_model = saved_vehicle_model
+        if saved_vehicle_conf is not None:
+            config.continuous_vehicle_confidence = saved_vehicle_conf
+        if saved_direction_growth is not None:
+            config.continuous_direction_growth = saved_direction_growth
         if saved_fuzzy is not None:
             config.fuzzy_match = saved_fuzzy
         if saved_timeout is not None:
@@ -260,7 +294,8 @@ def process_uploaded_video(config: Config, video_path: str, frame_skip_override=
         "timings": timings,
         "assessment": assessment,
         "reads": reads_stats,
-        "debug_mode": debug_mode or "alpr",
+        "direction": stats.get("direction"),
+        "debug_mode": debug_mode or "frigate",
         "car_detections": car_detections,
         "vehicle_stats": vehicle_stats,
     }

@@ -771,7 +771,11 @@
                         set('runDetector', (cfg.fast_alpr || {}).plate_detector_model);
                         set('runOcr', (cfg.fast_alpr || {}).ocr_model);
                         set('runVehicle', cfg.continuous_vehicle_model);
-                        this.testUploadMode = 'car';
+                        set('runVehicleConfidence', cfg.continuous_vehicle_confidence);
+                        set('runDirectionGrowth', cfg.continuous_direction_growth);
+                        this.debugFrameSkipOverride = '';
+                        this.debugResizeFactorOverride = '';
+                        this.testUploadMode = cfg.detection_mode === 'frigate' ? 'frigate' : 'continuous';
                     } catch (e) { /* keep current values on transient errors */ }
                 },
                 prefetchConfig() {
@@ -947,6 +951,9 @@
                 debugResizeFactorOverride: '',
                 get debugFrameSkip() { return this.debugFrameSkipOverride || (window.PLATEBOOK?.frameSkip ?? '—'); },
                 get debugResizeFactor() { return this.debugResizeFactorOverride || (window.PLATEBOOK?.resizeFactor ?? '—'); },
+                get debugTimeout() { return window.PLATEBOOK?.timeoutSec ?? '—'; },
+                get debugVehicleConfidence() { return window.PLATEBOOK?.vehicleConfidence ?? '—'; },
+                get debugDirectionGrowth() { return window.PLATEBOOK?.directionGrowth ?? '—'; },
                 debugZoomSrc: null,
                 videoModalSrc: null,
                 debugRuns: [],
@@ -955,15 +962,40 @@
                 debugPageSize: 10,
                 debugSelectedId: null,
                 debugSelectedPlateId: null,
-                testUploadMode: 'car',
+                testUploadMode: window.PLATEBOOK?.detectionMode === 'frigate' ? 'frigate' : 'continuous',
                 processing: false,
-                testLogs: [],
+                _uploadInFlight: false,
+                _runningRowFetched: null,
                 progressPct: null,
                 progressText: null,
                 testLogTimer: null,
+                debugModeKind(mode) {
+                    const m = String(mode || '').trim().toLowerCase();
+                    if (m === 'continuous' || m === 'car') return 'continuous';
+                    if (m === 'frigate' || m === 'alpr') return 'frigate';
+                    return null;
+                },
+                debugModeLabel(mode) {
+                    const k = this.debugModeKind(mode);
+                    if (k === 'continuous') return 'Continuous mode';
+                    if (k === 'frigate') return 'Frigate mode';
+                    return mode || '—';
+                },
+                debugModeShortLabel(mode) {
+                    const k = this.debugModeKind(mode);
+                    if (k === 'continuous') return 'Continuous';
+                    if (k === 'frigate') return 'Frigate';
+                    return mode || 'Benchmark';
+                },
+                makeDebugEventId() {
+                    const d = new Date();
+                    const p = n => String(n).padStart(2, '0');
+                    return `test-upload-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+                },
                 syncDebugProgress(p) {
                     if (!p || !p.running) {
-                        if (this.processing) {
+                        this._runningRowFetched = null;
+                        if (this.processing && !this._uploadInFlight) {
                             this.processing = false;
                             this.stopTestLogs();
                             this.loadDebugRuns(1);
@@ -980,12 +1012,19 @@
                         });
                         this.debugRunsTotal += 1;
                     }
+                    if (p.event_id && !this._uploadInFlight && this._runningRowFetched !== p.event_id) {
+                        this._runningRowFetched = p.event_id;
+                        this.loadDebugRuns(1);
+                    }
                     if (p.total > 0) {
                         this.progressPct = Math.min(100, Math.round((p.frames || 0) / p.total * 100));
-                        this.progressText = `Processing — ${this.progressPct}% (${p.frames || 0}/${p.total} frames)`;
+                        this.progressText = `Running — ${this.progressPct}% (${p.frames || 0}/${p.total} frames)`;
                     } else if ((p.frames || 0) > 0) {
                         this.progressPct = null;
-                        this.progressText = `Processing — ${p.frames} frames`;
+                        this.progressText = `Running — ${p.frames} frames`;
+                    } else {
+                        this.progressPct = null;
+                        this.progressText = 'Starting…';
                     }
                 },
                 async refreshDebugRun() {
@@ -996,16 +1035,8 @@
                 },
                 startTestLogs() {
                     this.stopTestLogs();
-                    this.testLogs = [];
                     this.testLogTimer = setInterval(async () => {
                         try {
-                            const resp = await fetch('/logs?lines=40&hide_access=true');
-                            if (resp.ok) {
-                                const data = await resp.json();
-                                this.testLogs = data.lines || [];
-                                const el = document.getElementById('testLogBox');
-                                if (el) el.scrollTop = el.scrollHeight;
-                            }
                             const progressResp = await fetch('/test-video/progress', { cache: 'no-store' });
                             if (progressResp.ok) this.syncDebugProgress(await progressResp.json());
                         } catch (e) { /* keep polling on transient errors */ }
@@ -1094,7 +1125,9 @@
                             set('runDetector', md.plate_detector_model);
                             set('runOcr', md.ocr_model);
                             set('runVehicle', md.vehicle_model);
-                            this.testUploadMode = st.debug_mode || this.testUploadMode;
+                            set('runVehicleConfidence', st.continuous_vehicle_confidence);
+                            set('runDirectionGrowth', st.continuous_direction_growth);
+                            this.testUploadMode = this.debugModeKind(st.debug_mode) || this.testUploadMode;
                         }
                         this.testResult = {
                             event_id: id,
@@ -1104,7 +1137,8 @@
                             settings: metrics.settings || {},
                             assessment: metrics.assessment || {},
                             plates: plates || [],
-                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'car',
+                            direction: extra.direction || null,
+                            debug_mode: (metrics.settings && metrics.settings.debug_mode) || 'continuous',
                             reads: {
                                 prediction_frames: (metrics.timings || {}).frames_processed || 0,
                                 frames_with_read: (plates || []).length,
@@ -1139,23 +1173,53 @@
                     const input = document.getElementById('testVideoFile');
                     const file = (input && input.files && input.files[0]) || this.debugFile;
                     if (!file) { this.notify('Select a video file first', 'error'); return; }
+                    const readVal = id => (document.getElementById(id)?.value || '').trim();
+                    const isContinuous = this.testUploadMode === 'continuous';
+                    const overrides = {
+                        frameSkip: readVal('runFrameSkip'),
+                        resizeFactor: readVal('runResizeFactor'),
+                        timeout: readVal('runTimeout'),
+                        detector: readVal('runDetector'),
+                        ocr: readVal('runOcr'),
+                        vehicle: isContinuous ? readVal('runVehicle') : '',
+                        vehicleConfidence: isContinuous ? readVal('runVehicleConfidence') : '',
+                        directionGrowth: isContinuous ? readVal('runDirectionGrowth') : '',
+                    };
                     // keep the File in the store too — x-if tears down the
                     // modal's input as soon as it closes
                     this.debugModalOpen = false;
+                    const eventId = this.makeDebugEventId();
+                    const modeKind = this.debugModeKind(this.testUploadMode) || 'continuous';
                     this.testResult = null;
                     this.processing = true;
+                    this._uploadInFlight = true;
+                    this.debugSelectedId = eventId;
+                    this.debugSelectedPlateId = null;
+                    // Show the run immediately in Benchmark Runs while the upload
+                    // request runs; the server creates the matching DB row.
+                    this.debugRuns = [{
+                        event_id: eventId, status: 'running',
+                        settings: { debug_mode: modeKind },
+                        detected_at: new Date().toISOString().replace('T', ' ').slice(0, 23),
+                    }, ...this.debugRuns.filter(r => r.event_id !== eventId)];
+                    this.debugRunsTotal += 1;
                     this.startTestLogs();
+                    this.debugActiveRunId = eventId;
+                    this.progressPct = null;
+                    this.progressText = 'Starting…';
                     try {
                         const fd = new FormData();
                         fd.append('video', file);
-                        fd.append('debug_mode', this.testUploadMode);
-                        const val = id => (document.getElementById(id)?.value || '').trim();
-                        if (val('runFrameSkip')) fd.append('frame_skip', val('runFrameSkip'));
-                        if (val('runResizeFactor')) fd.append('resize_factor', val('runResizeFactor'));
-                        if (val('runTimeout')) fd.append('timeout_sec', val('runTimeout'));
-                        if (val('runDetector')) fd.append('detector_model', val('runDetector'));
-                        if (val('runOcr')) fd.append('ocr_model', val('runOcr'));
-                        if (val('runVehicle')) fd.append('vehicle_model', val('runVehicle'));
+                        fd.append('event_id', eventId);
+                        fd.append('debug_mode', modeKind);
+                        if (overrides.frameSkip) fd.append('frame_skip', overrides.frameSkip);
+                        if (overrides.resizeFactor) fd.append('resize_factor', overrides.resizeFactor);
+                        if (overrides.timeout) fd.append('timeout_sec', overrides.timeout);
+                        if (overrides.detector) fd.append('detector_model', overrides.detector);
+                        if (overrides.ocr) fd.append('ocr_model', overrides.ocr);
+                        if (overrides.vehicle) fd.append('vehicle_model', overrides.vehicle);
+                        if (overrides.vehicleConfidence) fd.append('vehicle_confidence', overrides.vehicleConfidence);
+                        if (overrides.directionGrowth) fd.append('direction_growth', overrides.directionGrowth);
                         const resp = await fetch('/test-video', { method: 'POST', body: fd });
                         const data = await resp.json().catch(() => ({}));
                         if (resp.ok) {
@@ -1166,6 +1230,7 @@
                                     data.models = metrics.models || {};
                                     data.settings = metrics.settings || {};
                                     data.timings = { ...(data.timings || {}), ...(metrics.timings || {}) };
+                                    if (data.direction == null && metrics.extra) data.direction = metrics.extra.direction ?? null;
                                     data.reads = { ...(data.reads || {}), ...{
                                         prediction_frames: (metrics.timings || {}).frames_processed || 0,
                                         frames_with_read: (data.plates || []).length,
@@ -1180,13 +1245,12 @@
                                 return !a || n(b) > n(a) ? b : a;
                             }, null);
                             this.debugSelectedPlateId = best ? best.plate_event_id : null;
-                            this.loadDebugRuns(1);
-                            if (data.debug_mode === 'car') {
-                                this.notify('Detected ' + ((data.car_detections || []).length) + ' vehicle detection(s)');
+                            const nPlates = (data.plates || []).length;
+                            const nVeh = (data.car_detections || []).length;
+                            if (this.debugModeKind(data.debug_mode) === 'continuous') {
+                                this.notify(`Benchmark finished — ${nPlates} plate(s), ${nVeh} vehicle detection(s)`);
                             } else {
-                                this.notify(data.plates && data.plates.length
-                                    ? 'Detected ' + data.plates.length + ' plate(s)!'
-                                    : 'Video processed — no plates detected');
+                                this.notify(nPlates ? `Benchmark finished — ${nPlates} plate(s)` : 'Benchmark finished — no plates detected');
                             }
                         } else {
                             this.notify(data.error || 'Failed to process video', 'error');
@@ -1195,8 +1259,10 @@
                         this.notify('Network error', 'error');
                     } finally {
                         this.processing = false;
+                        this._uploadInFlight = false;
                         this.debugFile = null;
                         this.stopTestLogs();
+                        this.loadDebugRuns(1);
                     }
                 },
                 async cancelTestVideo() {

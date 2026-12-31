@@ -340,12 +340,6 @@ body {
 /* ---------- Debug-specific ---------- */
 .main.main-test { height: calc(100vh - 74px); padding-bottom: 12px; overflow: hidden; display: flex; flex-direction: column; }
 .view-test { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.debug-run-status { padding: 10px 16px; border-bottom: 1px solid var(--border); background: #141414; }
-.debug-run-status.running { background: rgba(217, 119, 6, .08); }
-.debug-run-status-head { display: flex; align-items: center; gap: 10px; font-size: 12px; }
-.debug-run-status-head .muted { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.debug-run-status .loader-bar { margin-top: 8px; }
-.debug-log-tail { max-height: 120px; min-height: 0; margin-top: 8px; font-size: 11px; }
 .debug-run-modal { max-width: 680px; }
 .debug-form-section { margin-bottom: 16px; }
 .debug-form-section .setup-section-label { margin: 0 0 8px; }
@@ -552,8 +546,6 @@ textarea.input { resize: vertical; }
   border: 4px solid var(--border-2); border-top-color: var(--accent);
   border-radius: 50%; animation: spin 1s linear infinite;
 }
-.loader-bar { width: 240px; height: 8px; background: #1f3326; border-radius: 4px; overflow: hidden; }
-.loader-bar-fill { height: 100%; background: var(--accent-2); transition: width .4s ease; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Event Details (two fixed columns of rows, collapsing only when very narrow) */
@@ -669,3 +661,6 @@ textarea.input { resize: vertical; }
   .plate-row-lastseen { margin-left: 0; }
   .plate-row-side { width: 100%; justify-content: flex-end; }
 }
+
+/* Benchmark run progress shown in the header badge slot while processing */
+.head-pills .progress-text { font-size: 11px; color: var(--muted); white-space: nowrap; }
