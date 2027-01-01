@@ -422,6 +422,30 @@ class ContinuousWatcher:
                     f"{getattr(d, 'label', '?')} {float(getattr(d, 'confidence', 0) or 0):.2f}")
             return bool(boxes), boxes, raw_count, labels, raw_labels
 
+        def _full_frame_validation(frame):
+            """Second confirmation on the same 960px-wide frame the pipeline
+            will see. Crop-zoomed detections can be marginal false positives
+            (night reflections/foliage); reject triggers when the whole frame
+            detector finds no in-zone vehicle at all.
+
+            Returns None when the detector is unavailable (fail open) or the
+            list of kept detections.
+            """
+            fh, fw = frame.shape[:2]
+            vframe = frame
+            vw, vh = fw, fh
+            if fw > 960:
+                scale = 960 / float(fw)
+                vw, vh = 960, max(1, int(fh * scale))
+                vframe = cv2.resize(frame, (vw, vh), interpolation=cv2.INTER_AREA)
+            detections = self.vehicle_gate.detect(vframe)
+            if getattr(self.vehicle_gate, "_failed", False):
+                return None
+            if polygons:
+                detections = filter_vehicle_detections(
+                    detections or [], polygons, vw, vh, camera)
+            return list(detections or [])
+
         session = None
         while not self._stop.is_set():
             ret, frame = capture.read()
@@ -547,6 +571,13 @@ class ContinuousWatcher:
                 logger.info(f"[{camera.name}] re-trigger blocked for {retrigger}s after the last identification")
                 continue
 
+            validation = _full_frame_validation(frame)
+            if validation is not None and not validation:
+                logger.info(
+                    f"[{camera.name}] vehicle confirmation rejected — full-frame "
+                    f"check found no vehicle (crop {crop_dims[0]})")
+                continue
+
             event_id = f"{camera.name}-{int(time.time() * 1000)}"
             create_event(self.config, event_id, 1, json.dumps({
                 "type": "continuous", "camera": camera.name, "trigger": trigger,
@@ -562,10 +593,9 @@ class ContinuousWatcher:
             self.sessions[camera.name] = session
 
             gate.start_episode()
-            car_detections = self.vehicle_gate.detect(frame)
-            if polygons:
-                height, width = frame.shape[:2]
-                car_detections = filter_vehicle_detections(car_detections, polygons, width, height, camera)
+            # the validation frame's boxes are in downscaled coordinates; the
+            # pipeline car gate will seed the overlay track on the next frame
+            car_detections = None
             prime_frames = list(preroll)
             preroll.clear()
             if prime_frames:

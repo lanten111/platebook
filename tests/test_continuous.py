@@ -678,3 +678,43 @@ def test_finalized_session_is_replaced_by_a_fresh_event():
     assert calls[0].startswith("c1-")
     assert watcher.sessions == {}
     assert watcher._retrigger_until["c1"] > 0
+
+
+def test_watcher_rejects_crop_false_positive_on_full_frame_validation():
+    """A marginal crop detection (night reflection/foliage) with no vehicle
+    in the same 960px frame the pipeline sees must not create an event."""
+    from types import SimpleNamespace as _NS
+    config = _config()
+    capture = FakeCapture()
+    box = _NS(label="car", confidence=0.62,
+              bounding_box=_NS(x1=0.85, y1=0.15, x2=0.94, y2=0.32))
+    calls = {"detect": 0, "events": []}
+
+    def fake_detect(frame):
+        calls["detect"] += 1
+        # two crop hits confirm the candidate; validation (3rd call) sees none
+        return [box] if calls["detect"] <= 2 else []
+
+    def fake_read():
+        capture.reads += 1
+        if capture.reads >= 8:
+            watcher._stop.set()
+        return True, np.zeros((240, 320, 3), dtype=np.uint8)
+    capture.read = fake_read
+
+    with patch("modules.continuous.watcher.initialize_video", return_value=(capture, 320, 240, (320, 240))), \
+         patch("modules.continuous.watcher.MotionGate", FakeGate), \
+         patch("modules.continuous.watcher.VehicleGate") as vehicle_cls, \
+         patch("modules.continuous.watcher.process_stream") as process_stream, \
+         patch("modules.continuous.watcher.create_event", side_effect=lambda *a, **k: calls["events"].append(a)), \
+         patch("modules.continuous.watcher.update_event"), \
+         patch("modules.continuous.watcher.claim_event"):
+        vehicle_cls.return_value.detect.side_effect = fake_detect
+        vehicle_cls.return_value._failed = False
+        watcher = ContinuousWatcher(config)
+        watcher.detect_interval = 0.0
+        watcher._watch_camera(config.cameras[0])
+
+    process_stream.assert_not_called()
+    assert calls["events"] == []
+    assert calls["detect"] >= 3
