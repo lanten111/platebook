@@ -2,7 +2,7 @@ import logging
 import os
 import threading
 
-from platebook.video.helpers import delete_old_entries, clean_media_files
+from platebook.video.helpers import delete_old_entries, clean_media_files, newest_ids
 from platebook.logger import setup_logger
 from platebook.migrations.runner import run_migrations
 from platebook.queries.queries import select_from_table
@@ -25,13 +25,21 @@ def add_scheduler(config):
     from platebook.metrics.store import prune_metrics
 
     def run_cleanup():
-        prune_metrics(config, getattr(config, "days_to_keep_media", 7))
+        try:
+            keep_min = max(0, int(float(getattr(config, "keep_min_events", 0) or 0)))
+        except (TypeError, ValueError):
+            keep_min = 0
+        events = select_from_table(config, table=config.events_table_name, return_list=True) or []
+        protected_event_ids = newest_ids(events, "event_id", keep_min)
+        prune_metrics(
+            config, getattr(config, "days_to_keep_media", 7),
+            keep_event_ids=protected_event_ids,
+        )
         finish_stale_events(config)
         try:
             expire_guest_plates(config)
         except Exception as e:
             logger.error(f"Failed to expire guest plates: {e}")
-        events = select_from_table(config, table=config.events_table_name, return_list=True)
         if events:
             delete_old_entries(
                 config,
@@ -40,8 +48,15 @@ def add_scheduler(config):
                 "mp4",
                 "event_id",
                 config.events_table_name,
+                protected_ids=protected_event_ids,
             )
-        plate_events = select_from_table(config, table=config.plate_events_table_name, return_list=True)
+        plate_events = select_from_table(config, table=config.plate_events_table_name, return_list=True) or []
+        protected_plate_ids = {
+            str(pe.get("plate_event_id"))
+            for pe in plate_events
+            if pe.get("plate_event_id") is not None
+            and str(pe.get("event_id")) in protected_event_ids
+        }
         if plate_events:
             delete_old_entries(
                 config,
@@ -50,6 +65,7 @@ def add_scheduler(config):
                 "jpg",
                 "plate_event_id",
                 config.plate_events_table_name,
+                protected_ids=protected_plate_ids,
             )
         # sweep ALL media (raw clips, converted/pre-overlay clips, annotated
         # replays, overlay tracks, original uploads, snapshots) for aged and
@@ -58,10 +74,12 @@ def add_scheduler(config):
         clean_media_files(
             config, events, "event_id",
             [config.clips_path, overlays_dir, getattr(config, "test_stream_dir", "")],
+            protected_ids=protected_event_ids,
         )
         clean_media_files(
             config, plate_events, "plate_event_id",
             [config.snapshots_path],
+            protected_ids=protected_plate_ids,
         )
 
     def schedule_next():

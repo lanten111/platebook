@@ -94,3 +94,18 @@ def test_get_metrics_for_events_includes_detected_at(tmp_path):
                        {"headroom": 1.2}, {"status": "warn", "rows": []})
     data = get_metrics_for_events(cfg, ["e1"])
     assert data["e1"]["detected_at"] == "2026-01-02 03:04:05.000000"
+
+
+def test_prune_metrics_respects_keep_event_ids(tmp_path):
+    from modules.configuration.settings import Config
+    from platebook.metrics.store import init_metrics_db, save_event_metrics, prune_metrics, list_metrics
+    cfg = Config(config_dir=str(tmp_path))
+    init_metrics_db(cfg)
+    save_event_metrics(cfg, "keep-event", "continuous", "cam", "2020-01-01 00:00:00.000000",
+                       {"headroom": 1.0}, {"status": "ok", "rows": []})
+    save_event_metrics(cfg, "old-event", "continuous", "cam", "2020-01-02 00:00:00.000000",
+                       {"headroom": 1.0}, {"status": "ok", "rows": []})
+    prune_metrics(cfg, 7, keep_event_ids={"keep-event"})
+    ids = {row["event_id"] for row in list_metrics(cfg, None, 10, 0)}
+    assert "keep-event" in ids
+    assert "old-event" not in ids

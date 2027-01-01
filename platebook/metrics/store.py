@@ -178,8 +178,12 @@ def count_metrics(config, event_type=None):
         return 0
 
 
-def prune_metrics(config, days):
-    """Drop rows older than `days` (same retention as media)."""
+def prune_metrics(config, days, keep_event_ids=None):
+    """Drop rows older than `days` (same retention as media).
+
+    ``keep_event_ids`` are additionally retained regardless of age (the
+    newest-events retention floor).
+    """
     try:
         days = int(float(days))
     except (TypeError, ValueError):
@@ -187,9 +191,18 @@ def prune_metrics(config, days):
     if days <= 0:
         return
     cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S.%f")
+    keep = [str(eid) for eid in (keep_event_ids or []) if eid]
     try:
         with sqlite3.connect(_db_path(config)) as conn:
-            conn.execute("DELETE FROM event_metrics WHERE detected_at < ?", (cutoff,))
+            if keep:
+                placeholders = ",".join("?" for _ in keep)
+                conn.execute(
+                    f"DELETE FROM event_metrics WHERE detected_at < ? "
+                    f"AND event_id NOT IN ({placeholders})",
+                    [cutoff] + keep,
+                )
+            else:
+                conn.execute("DELETE FROM event_metrics WHERE detected_at < ?", (cutoff,))
     except Exception as exc:
         logger.warning(f"Could not prune metrics: {exc}")
 

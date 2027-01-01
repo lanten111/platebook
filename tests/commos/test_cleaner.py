@@ -84,3 +84,24 @@ def test_clean_old_media_without_fractional_seconds(mock_listdir, mock_is_file, 
 
     assert mock_delete.call_count == 1
     assert mock_delete.call_args_list[0][1]["params"] == (1,)
+
+
+@patch("platebook.video.helpers.delete_from_table")
+@patch("os.remove")
+@patch("os.path.isfile")
+@patch("os.listdir")
+def test_clean_old_media_keeps_protected_newest_events(mock_listdir, mock_is_file, mock_remove, mock_delete):
+    mock_is_file.return_value = True
+    mock_listdir.return_value = []
+    config = type("Config", (), {"days_to_keep_media": 1, "keep_min_events": 1})()
+    items = [
+        type("Item", (), {"event_id": "old-keep", "created_at": "2020-01-02 00:00:00.000000"}),
+        type("Item", (), {"event_id": "old-drop", "created_at": "2020-01-01 00:00:00.000000"}),
+    ]
+    from platebook.video.helpers import newest_ids
+    protected = newest_ids(items, "event_id", 1)
+    assert protected == {"old-keep"}
+    delete_old_entries(config, items, "/media", "mp4", "event_id", "events", protected_ids=protected)
+    # only the older unprotected row is deleted
+    assert mock_delete.call_count == 1
+    assert mock_delete.call_args.kwargs["params"] == ("old-drop",)

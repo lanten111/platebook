@@ -63,6 +63,7 @@ class Config:
     mqtt_destination_auth_enabled: bool = False
     notification_zones: List[str] = field(default_factory=list)
     days_to_keep_media: Optional[int] = 7
+    keep_min_events: Optional[int] = 50
     binary_sensor_reset_in_sec: Optional[int] = 30
     cameras: List[Camera] = field(default_factory=list)
     objects: List[str] = field(default_factory=list)
@@ -137,6 +138,7 @@ DEFAULT_CONFIG = {
         "clips_path": "clips",
         "test_stream_dir": "test_stream",
         "days_to_keep_media": 7,
+        "keep_min_events": 50,
         "binary_sensor_reset_in_sec": 30,
         "schedular_interval_in_minutes": 60,
         "logger_level": "INFO",
@@ -194,6 +196,7 @@ def _normalize_config(config):
     pr.mqtt_auth_enabled = _as_bool(getattr(pr, "mqtt_auth_enabled", False), False)
     pr.frigate_auth_enabled = _as_bool(getattr(pr, "frigate_auth_enabled", False), False)
     pr.days_to_keep_media = _as_int(getattr(pr, "days_to_keep_media", 7), 7, 0)
+    pr.keep_min_events = _as_int(getattr(pr, "keep_min_events", 50), 50, 0)
     pr.binary_sensor_reset_in_sec = _as_int(
         getattr(pr, "binary_sensor_reset_in_sec", 30), 30, 0)
     pr.schedular_interval_in_minutes = _as_int(
@@ -474,6 +477,7 @@ def get_yaml_config() -> dict[Any, Any] | Config:
         mqtt_destination_auth_enabled=_as_bool(
             pr.get("mqtt_destination_auth_enabled"), False),
         days_to_keep_media=pr.get("days_to_keep_media", 7),
+        keep_min_events=pr.get("keep_min_events", 50),
         binary_sensor_reset_in_sec=pr.get("binary_sensor_reset_in_sec", 30),
         cameras=cameras,
         objects=pr.get("objects", []),
@@ -523,6 +527,7 @@ def config_to_dict(config: Config) -> dict:
             "mqtt_destination_auth_enabled": config.mqtt_destination_auth_enabled,
             "notification_zones": config.notification_zones,
             "days_to_keep_media": config.days_to_keep_media,
+            "keep_min_events": config.keep_min_events,
             "binary_sensor_reset_in_sec": config.binary_sensor_reset_in_sec,
             "detection_timeout_in_sec": config.detection_timeout_in_sec,
             "schedular_interval_in_minutes": config.schedular_interval_in_minutes,
@@ -579,7 +584,7 @@ SCALAR_FIELDS = {
     "log_file_path", "snapshots_path", "clips_path", "test_stream_dir",
     "log_max_mb", "log_backups", "manufacturer",
     "frigate_mqtt_topic", "discovery_topic", "days_to_keep_media",
-    "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
+    "keep_min_events", "binary_sensor_reset_in_sec", "detection_timeout_in_sec",
     "schedular_interval_in_minutes", "detection_resize_factor",
     "detection_mode", "continuous_motion_threshold",
     "continuous_event_window_sec", "continuous_vehicle_model",

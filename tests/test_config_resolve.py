@@ -148,3 +148,12 @@ def test_apply_config_updates_normalizes_and_preserves_legacy_keys(tmp_path, mon
     assert cfg.mqtt_auth_enabled is False
     assert cfg.frame_skip == 1
     assert cfg.days_to_keep_media == 7
+
+
+def test_keep_min_events_round_trip(tmp_path, monkeypatch):
+    from modules.configuration.settings import apply_config_updates, Config
+    cfg, _ = _load_with_plate_config(tmp_path, monkeypatch, "  keep_min_events: \"75\"\n")
+    assert cfg.keep_min_events == 75
+    apply_config_updates(cfg, {"plate_recogniser": {"keep_min_events": "-3"}})
+    assert cfg.keep_min_events == 0
+    assert Config().keep_min_events == 50

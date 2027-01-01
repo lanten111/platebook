@@ -67,24 +67,51 @@ def _retention_days(config, default=7):
     return days if days > 0 else 0
 
 
-def delete_old_entries(config, items, items_dir, item_extension, id_column_name, table_name):
+def _item_value(item, key, default=None):
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
+def newest_ids(items, id_column, count):
+    """Ids of the newest ``count`` items by created_at (for retention floors)."""
+    try:
+        count = int(count or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count <= 0:
+        return set()
+    def _key(item):
+        stamp = parse_timestamp(_item_value(item, "created_at"))
+        return stamp or datetime.datetime.min
+    ordered = sorted(items or [], key=_key, reverse=True)
+    return {
+        str(_item_value(item, id_column))
+        for item in ordered[:count]
+        if _item_value(item, id_column) is not None
+    }
+
+
+def delete_old_entries(config, items, items_dir, item_extension, id_column_name, table_name,
+                       protected_ids=None):
     days_to_keep = _retention_days(config)
     if days_to_keep <= 0:
         return
     cutoff = datetime.datetime.now() - datetime.timedelta(days=days_to_keep)
+    protected_ids = {str(x) for x in (protected_ids or set())}
 
     existing_ids = set()
     for item in items:
-        item_id = getattr(item, id_column_name, None)
+        item_id = _item_value(item, id_column_name)
         if item_id is None:
             continue
         existing_ids.add(str(item_id))
 
-        created_at = parse_timestamp(getattr(item, "created_at", None))
+        created_at = parse_timestamp(_item_value(item, "created_at"))
         if created_at is None:
             continue
 
-        if created_at < cutoff:
+        if created_at < cutoff and str(item_id) not in protected_ids:
             file_path = os.path.join(items_dir, f"{item_id}.{item_extension}")
             if os.path.isfile(file_path):
                 try:
@@ -150,28 +177,29 @@ def _media_id(filename):
         stem = base
 
 
-def clean_media_files(config, items, id_column_name, directories):
+def clean_media_files(config, items, id_column_name, directories, protected_ids=None):
     """Remove every media file for aged or orphaned events.
 
     ``items`` are the live rows (each with id_column_name and created_at);
     ``directories`` are all folders holding related media. A file is removed
     when its id is older than ``days_to_keep_media`` or is not present in the
-    live set at all.
+    live set at all. IDs in ``protected_ids`` are kept even when aged.
     """
     days_to_keep = _retention_days(config)
     if days_to_keep <= 0:
         return 0
     cutoff = datetime.datetime.now() - datetime.timedelta(days=days_to_keep)
+    protected_ids = {str(x) for x in (protected_ids or set())}
     live_ids = set()
     aged_ids = set()
     for item in items:
-        item_id = getattr(item, id_column_name, None)
+        item_id = _item_value(item, id_column_name)
         if item_id is None:
             continue
         item_id = str(item_id)
         live_ids.add(item_id)
-        created_at = parse_timestamp(getattr(item, "created_at", None))
-        if created_at and created_at < cutoff:
+        created_at = parse_timestamp(_item_value(item, "created_at"))
+        if created_at and created_at < cutoff and item_id not in protected_ids:
             aged_ids.add(item_id)
 
     removed = 0
