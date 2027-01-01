@@ -35,6 +35,12 @@ class MotionGate:
         self._recent_magnitude = deque(maxlen=3)
 
     def observe(self, frame):
+        # During an active episode the pipeline only needs the hard session
+        # window; motion observation resumes when the watcher takes the stream
+        # back. Skipping the per-frame resize/diff here removes a full-res
+        # image pass from every inference loop iteration.
+        if not self._armed and getattr(self, "_episode_started", None) is not None:
+            return self.motion_detected
         # Motion only needs a coarse 160x90 view. Resize BEFORE converting to
         # gray: a full 2560x1440 BGR->gray conversion every frame was a large
         # share of the watcher/inference-loop CPU for zero added motion detail.

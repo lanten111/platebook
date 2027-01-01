@@ -107,6 +107,9 @@
                                 : a === b;
                             if (!same) return true;
                         }
+                        // detector/OCR model changes only take effect when the
+                        // ALPR instance is rebuilt at startup
+                        if (JSON.stringify(out.fast_alpr || {}) !== JSON.stringify(saved.fast_alpr || {})) return true;
                         // camera edits need a restart too — except the enabled
                         // toggle, which the watcher applies live
                         const cams = out.cameras || [], savedCams = saved.cameras || [];

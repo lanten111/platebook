@@ -580,7 +580,7 @@ class ContinuousWatcher:
                     finalize_event=False, replay_track=session["replay_track"],
                     car_track=session["car_track"], car_detections=car_detections,
                     stats=session["stats"], vehicle_gate=self.vehicle_gate,
-                    prime_frames=prime_frames,
+                    prime_frames=prime_frames, async_car_gate=True,
                 )
                 stats = session["stats"]
                 if stats.get("identified"):

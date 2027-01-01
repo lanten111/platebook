@@ -8,6 +8,7 @@ from collections import deque
 from datetime import datetime
 
 import cv2
+import numpy as np
 
 from platebook.video.helpers import (
     frame_dimensions,
@@ -179,7 +180,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                    capture=None, episode_controller=None, initial_frame=None,
                    finalize_event=True, replay_track=None, car_track=None,
                    car_detections=None, debug_mode=None, vehicle_gate=None, entered_zones=None,
-                   prime_frames=None):
+                   prime_frames=None, async_car_gate=False):
     """Run one plate-detection episode.
 
     ``capture`` reuses a caller-owned VideoCapture (continuous mode); otherwise
@@ -229,6 +230,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     width = height = 0
     processing_resolution = None
     rec_res = None
+    rec_scratch = None
     rec_path = os.path.join(config.clips_path, f"{event_id}.mp4")
     recorder = None
     recording = False
@@ -285,7 +287,9 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
     collect_reads = isinstance(stats, dict)
     stats = stats if collect_reads else {}
     raw_reads = []  # per-read tracking for the benchmark (only when stats requested)
-    t_read = t_resize = t_predict = t_record_resize = 0.0
+    t_read = t_resize = t_predict = t_record_resize = t_car_gate = 0.0
+    car_pending = None
+    async_vehicle_gate = bool(async_car_gate and car_gate is not None and not event_id.startswith("test-"))
     resized_frames = 0
     t_first_read = None  # wall time of the first decoded frame
     t_first_record = None  # wall time when the clip recorder started writing
@@ -325,6 +329,93 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         rec_res = _rec_resolution()
         recorder = cv2.VideoWriter(rec_path, cv2.VideoWriter_fourcc(*"mp4v"), app_fps, rec_res)
         recording = recorder.isOpened()
+
+    def _prepare_vehicle_frame(source):
+        """Downscale the car-detector input to ~960px (the COCO model resizes
+        to its own 384-512 input anyway) and detach it from the pipeline frame
+        when it will be processed on a background thread."""
+        vehicle_res = processing_resolution
+        vehicle_frame = source
+        if processing_resolution and processing_resolution[0] > 960:
+            scale_v = 960 / processing_resolution[0]
+            vehicle_res = (960, max(1, int(processing_resolution[1] * scale_v)))
+            if (source.shape[1], source.shape[0]) != vehicle_res:
+                vehicle_frame = cv2.resize(source, vehicle_res, interpolation=cv2.INTER_AREA)
+        if async_vehicle_gate and vehicle_frame is source:
+            vehicle_frame = source.copy()
+        return vehicle_frame, vehicle_res
+
+    def _apply_vehicle_result(detected, vehicle_res, launch_frame, priming_frame,
+                              update_miss=True):
+        """Apply one vehicle-detector result (sync or completed background)."""
+        nonlocal current_car_boxes, car_miss_streak, size_direction
+        boxes = _car_boxes(detected, vehicle_res, processing_resolution)
+        current_car_boxes = boxes
+        car_overlay_track[launch_frame] = boxes
+        if boxes:
+            # Direction from the box-size trend — works with no zones and no
+            # plate reads. Only full-car ticks feed the trend; a clipped box at
+            # the frame edge would fake entering/exiting as it slides in.
+            if not car_box_clipped(boxes[0], processing_resolution):
+                top, right, bottom, left, _ = boxes[0]
+                car_area_history.append(max(1, (right - left) * (bottom - top)))
+                verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
+                if verdict and verdict != size_direction:
+                    size_direction = verdict
+                    update_event(config, event_id, direction=verdict)
+                    logger.info(
+                        f"[{event_id}] frame {launch_frame}: car box "
+                        f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
+                        f"{' (inverted)' if direction_invert else ''}")
+        if update_miss and episode_controller is not None:
+            # Primed approach frames predate the trigger: empty detections there
+            # must not count toward the miss streak that ends the episode.
+            if priming_frame or boxes:
+                car_miss_streak = 0
+            else:
+                car_miss_streak += 1
+                if car_miss_streak >= CAR_MISS_LIMIT:
+                    logger.info(
+                        f"[{event_id}] vehicle no longer detected for "
+                        f"{CAR_MISS_LIMIT} passes — ending episode early "
+                        f"(window cap not reached)")
+                    return True
+        if collect_reads:
+            stats.setdefault("car_reads", []).extend([
+                {
+                    "frame": launch_frame,
+                    "label": getattr(d, "label", "vehicle"),
+                    "confidence": round(float(getattr(d, "confidence", 0) or 0), 3),
+                    "box": [
+                        getattr(getattr(d, "bounding_box", None), "x1", 0),
+                        getattr(getattr(d, "bounding_box", None), "y1", 0),
+                        getattr(getattr(d, "bounding_box", None), "x2", 0),
+                        getattr(getattr(d, "bounding_box", None), "y2", 0),
+                    ],
+                }
+                for d in (detected or [])
+            ])
+        return False
+
+    def _drain_vehicle_result():
+        """Wait for and apply a background vehicle-gate pass."""
+        nonlocal car_pending, t_car_gate
+        if car_pending is None:
+            return False
+        pending = car_pending
+        thread = pending["thread"]
+        thread.join(timeout=10)
+        if thread.is_alive():
+            return False
+        car_pending = None
+        holder = pending["result"]
+        t_car_gate += holder.get("elapsed", 0.0)
+        if holder.get("error") is not None:
+            logger.warning(f"[{event_id}] vehicle detection failed: {holder['error']}")
+        return _apply_vehicle_result(
+            holder.get("detected") or [], pending["vehicle_res"],
+            pending["frame"], pending["priming"],
+            update_miss=pending.get("update_miss", True))
     try:
         event = get_event(config, event_id)
         vehicle_in_detection_zone = event.vehicle_in_detection_zone
@@ -352,6 +443,11 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 last_event_check = time.time()
                 event = get_event(config, event_id)
                 vehicle_in_detection_zone = event.vehicle_in_detection_zone
+
+            # collect a completed background vehicle-gate pass so the loop
+            # never blocks on the slow COCO model
+            if car_pending is not None and _drain_vehicle_result():
+                break
 
             priming = False
             if prime_frames:
@@ -400,84 +496,39 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
             if car_gate is not None and frame_count > 1 and frame_count % car_interval == 0:
                 if detect_frame is None:
                     detect_frame = _detection_frame(frame)
-                # COCO vehicle models resize to their own ~384-512 input anyway;
-                # handing them a full 1440p frame just wastes CPU on downscale.
-                vehicle_frame = detect_frame
-                vehicle_res = processing_resolution
-                if processing_resolution and processing_resolution[0] > 960:
-                    scale_v = 960 / processing_resolution[0]
-                    vehicle_res = (960, max(1, int(processing_resolution[1] * scale_v)))
-                    if (detect_frame.shape[1], detect_frame.shape[0]) != vehicle_res:
-                        vehicle_frame = cv2.resize(
-                            detect_frame, vehicle_res, interpolation=cv2.INTER_AREA)
-                detected = car_gate.detect(vehicle_frame)
-                current_car_boxes = _car_boxes(detected, vehicle_res, processing_resolution)
-                car_overlay_track[frame_count] = current_car_boxes
-                if current_car_boxes:
-                    # Direction from the box-size trend — works with no zones
-                    # and no plate reads, in BOTH continuous and Frigate mode. Five detection ticks (~2.5s) give
-                    # enough data to trust the trend; the mean of the oldest
-                    # two vs newest two areas rides out single-tick jitter.
-                    # Unlike the zone crossings (where which came first
-                    # mattered), this keeps updating as the car comes closer
-                    # or recedes — a plate sent later carries the latest
-                    # confident direction.
-                    # A car cut off by the frame edge changes its visible box
-                    # size as it slides in/out, which would fake an entering or
-                    # exiting verdict. Only full-car ticks feed the trend.
-                    if not car_box_clipped(current_car_boxes[0], processing_resolution):
-                        top, right, bottom, left, _ = current_car_boxes[0]
-                        car_area_history.append(max(1, (right - left) * (bottom - top)))
-                        verdict, ratio = car_box_direction(car_area_history, growth_ratio, direction_invert)
-                        if verdict and verdict != size_direction:
-                            size_direction = verdict
-                            # Store the verdict on the event itself — independent
-                            # of whether a plate has been read yet (5 ticks can
-                            # resolve before the first readable plate).
-                            update_event(config, event_id, direction=verdict)
-                            logger.info(
-                                f"[{event_id}] frame {frame_count}: car box "
-                                f"{ratio:.0%} over {CAR_BOX_TREND_TICKS} ticks — direction: {size_direction}"
-                                f"{' (inverted)' if direction_invert else ''}")
-                if episode_controller is not None:
-                    # continuous episodes: the car-overlay loop doubles as
-                    # presence detection — when the model stops seeing the
-                    # vehicle, the episode ends early (the Event Window is
-                    # the maximum, not the target). A passing car that leaves
-                    # the frame shouldn't cost the full window of ALPR.
-                    # Primed frames are PRE-trigger approach footage: the car
-                    # being far away or absent there is expected, so misses on
-                    # those frames must never start the miss streak — they
-                    # would otherwise end the episode during or right after
-                    # priming, before the live loop ever saw the car.
-                    if priming or current_car_boxes:
-                        car_miss_streak = 0
-                    else:
-                        car_miss_streak += 1
-                        if car_miss_streak >= CAR_MISS_LIMIT:
-                            logger.info(
-                                f"[{event_id}] vehicle no longer detected for "
-                                f"{CAR_MISS_LIMIT} passes — ending episode early "
-                                f"(window cap not reached)")
-                            break
-                if collect_reads:
-                    stats.setdefault("car_reads", []).extend([
-                        {
-                            "frame": frame_count,
-                            "label": getattr(d, "label", "vehicle"),
-                            "confidence": round(float(getattr(d, "confidence", 0) or 0), 3),
-                            "box": [
-                                getattr(getattr(d, "bounding_box", None), "x1", 0),
-                                getattr(getattr(d, "bounding_box", None), "y1", 0),
-                                getattr(getattr(d, "bounding_box", None), "x2", 0),
-                                getattr(getattr(d, "bounding_box", None), "y2", 0),
-                            ],
+                if async_vehicle_gate:
+                    # Run the vehicle detector off the inference loop; the next
+                    # loop iteration collects the result and updates direction,
+                    # overlay boxes and the car-miss streak in launch order.
+                    if car_pending is None:
+                        vehicle_frame, vehicle_res = _prepare_vehicle_frame(detect_frame)
+                        holder = {}
+                        def _run_vehicle_detect(vf=vehicle_frame, out=holder):
+                            t0 = time.perf_counter()
+                            try:
+                                out["detected"] = car_gate.detect(vf)
+                            except Exception as exc:
+                                out["error"] = exc
+                            out["elapsed"] = time.perf_counter() - t0
+                        thread = threading.Thread(
+                            target=_run_vehicle_detect, daemon=True,
+                            name=f"vehicle-gate-{event_id}")
+                        thread.start()
+                        car_pending = {
+                            "thread": thread, "result": holder, "frame": frame_count,
+                            "vehicle_res": vehicle_res, "priming": priming,
+                            "update_miss": True,
                         }
-                        for d in detected
-                    ])
-                if bench_kind == "continuous" and current_car_boxes:
-                    snapshot = os.path.join(config.snapshots_path, f"{event_id}-car-{frame_count}.jpg")
-                    cv2.imwrite(snapshot, detect_frame)
+                else:
+                    vehicle_frame, vehicle_res = _prepare_vehicle_frame(detect_frame)
+                    car_detect_started = time.perf_counter()
+                    detected = car_gate.detect(vehicle_frame)
+                    t_car_gate += time.perf_counter() - car_detect_started
+                    if _apply_vehicle_result(detected, vehicle_res, frame_count, priming):
+                        break
+                    if bench_kind == "continuous" and current_car_boxes:
+                        snapshot = os.path.join(config.snapshots_path, f"{event_id}-car-{frame_count}.jpg")
+                        cv2.imwrite(snapshot, detect_frame)
 
             rec_go = (
                 frame_count > rec_skip
@@ -498,9 +549,12 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 source = detect_frame if detect_frame is not None else frame
                 source_res = processing_resolution if detect_frame is not None else (width, height)
                 if source_res != rec_res:
+                    if rec_scratch is None or rec_scratch.shape[:2] != (rec_res[1], rec_res[0]):
+                        rec_scratch = np.empty((rec_res[1], rec_res[0], 3), dtype=np.uint8)
                     t0 = time.perf_counter()
-                    rec_frame = cv2.resize(source, rec_res, interpolation=cv2.INTER_AREA)
+                    cv2.resize(source, rec_res, dst=rec_scratch, interpolation=cv2.INTER_AREA)
                     t_record_resize += time.perf_counter() - t0
+                    rec_frame = rec_scratch
                 else:
                     rec_frame = source
                 recorder.write(rec_frame)
@@ -623,6 +677,15 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
         logger.error(f"Something went wrong processing stream: {e}")
         raise RuntimeError(e)
     finally:
+        if car_pending is not None:
+            pending = car_pending
+            car_pending = pending if pending.get("update_miss") else None
+            # final pending pass: apply direction/overlay but do not extend the
+            # miss streak after the loop has already stopped
+            pending["update_miss"] = False
+            if car_pending is not None:
+                _drain_vehicle_result()
+            car_pending = None
         if recorder is not None:
             recorder.release()
         if owns_capture and video_capture:
@@ -667,6 +730,7 @@ def _process_stream(config: Config, event_id,  current_camera, camera_name, dete
                 "resized_frames": resized_frames,
                 "t_record_resize": t_record_resize,
                 "t_predict": t_predict,
+                "t_car_gate": t_car_gate,
                 "raw_reads": raw_reads,
                 "plate_found": plate_found,
                 "overlay_track": overlay_track,

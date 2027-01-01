@@ -823,3 +823,74 @@ def test_direction_updates_continuously_as_car_approaches_then_recedes():
     verdicts = [str(c.args[0]) for c in logger.info.call_args_list if "direction:" in str(c.args[0])]
     assert verdicts and "direction: entering" in verdicts[0], verdicts
     assert any("direction: exiting" in t for t in verdicts[1:]), verdicts
+
+
+def test_async_car_gate_does_not_block_inference_loop():
+    """Live continuous mode runs the slow vehicle detector off the main loop;
+    results still land on the launch frame and update car_track/overlay."""
+    import time as _time
+    from types import SimpleNamespace as _NS
+    from modules.detection.pipeline import process_stream
+
+    class Cap:
+        def __init__(self): self.i = 0
+        def read(self):
+            self.i += 1
+            return (True, np.zeros((40, 40, 3), dtype=np.uint8)) if self.i <= 30 else (False, None)
+        def get(self, prop): return 15.0
+        def set(self, prop, v): pass
+        def release(self): pass
+
+    class Ctl:
+        def __init__(self): self.n = 0
+        def observe(self, f): self.n += 1
+        def should_continue(self): return self.n < 20
+
+    class SlowGate:
+        def __init__(self): self.calls = 0
+        def detect(self, frame):
+            self.calls += 1
+            _time.sleep(0.08)
+            return [_NS(label="car", confidence=0.9,
+                        bounding_box=_NS(x1=1, y1=2, x2=30, y2=30))]
+
+    config = Mock()
+    config.clips_path = tempfile.mkdtemp()
+    config.snapshots_path = tempfile.mkdtemp()
+    config.frame_skip = 1
+    config.detection_timeout_in_sec = 100
+    config.detection_resize_factor = 1.0
+    config.fuzzy_match = 0.9
+    config.executor = Mock()
+    config.alpr = Mock()
+    config.alpr.predict.return_value = []
+    camera = Mock()
+    camera.rtsp_url = None
+    camera.video_file_name = "clip.mp4"
+    camera.polygons = []
+    ev = Mock()
+    ev.vehicle_in_detection_zone = 1
+    car_track = {}
+    stats = {}
+    gate = SlowGate()
+
+    with patch("modules.detection.pipeline.initialize_video", side_effect=AssertionError("must reuse capture")), \
+         patch("modules.detection.pipeline.get_event", return_value=ev), \
+         patch("modules.detection.pipeline._load_plate_event_groups"), \
+         patch("modules.detection.pipeline.get_plates", return_value=[]), \
+         patch("modules.detection.pipeline.process_results", return_value=False), \
+         patch("modules.detection.pipeline.update_event"), \
+         patch("modules.detection.pipeline.plate_event_groups", {}):
+        t0 = _time.perf_counter()
+        process_stream(config, "continuous-async", camera, "test", Mock(), 0.0, None,
+                       capture=Cap(), episode_controller=Ctl(),
+                       car_track=car_track, stats=stats,
+                       async_car_gate=True, vehicle_gate=gate)
+        elapsed = _time.perf_counter() - t0
+
+    # 20 processed frames would take 20*0.08s=1.6s if the gate blocked each
+    # frame; async overlaps it with the fast loop.
+    assert elapsed < 1.2
+    assert gate.calls >= 1
+    assert car_track  # result applied to a real launch frame
+    assert stats.get("t_car_gate", 0) > 0
