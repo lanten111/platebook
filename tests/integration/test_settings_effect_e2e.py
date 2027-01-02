@@ -109,7 +109,7 @@ BASE_SETTINGS = {
 BASE_CAMERA = {
     "name": "gate",
     "rtsp_url": "rtsp://go2rtc:8554/plate_test",
-    "video_file_name": "",
+    "video_file_name": None,
     "enabled": True,
     "zones": [],
     "polygons": [],

@@ -1,7 +1,7 @@
 import os
 
 # clean semver, carried to main on merge (no beta/reset)
-__version__ = "1.17.4"
+__version__ = "1.17.5"
 
 # Deployed images get IMAGE_TAG baked in by the CI workflows, so the version
 # the app reports is identical to its Docker image tag. Local/dev runs fall
