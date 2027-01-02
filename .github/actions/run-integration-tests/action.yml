@@ -43,6 +43,12 @@ runs:
             -v "$RUNTIME/config-$mode:/config" \
             --entrypoint python "$PLATEBOOK_IMAGE" \
             tests/integration/seed_plate.py
+          # Hand the seeded /config files back to the runner user so tests can
+          # inspect/mutate the SQLite DBs and media for retention checks.
+          docker run --rm \
+            -v "$RUNTIME/config-$mode:/config" \
+            --entrypoint sh "$PLATEBOOK_IMAGE" -c \
+            "chown -R $(id -u):$(id -g) /config"
         done
 
     - name: Cache integration model downloads

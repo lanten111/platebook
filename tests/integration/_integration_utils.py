@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 
 BASE_URL = (os.getenv("PLATEBOOK_LIVE_URL") or "").strip().rstrip("/")
 MQTT_HOST = (os.getenv("PLATEBOOK_TEST_MQTT_HOST") or "127.0.0.1").strip()
@@ -89,7 +90,12 @@ def parse_timestamp(value):
             return datetime.strptime(text, fmt)
         except ValueError:
             pass
-    return datetime.fromisoformat(text)
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        pass
+    parsed = parsedate_to_datetime(str(value or "").strip())
+    return parsed.replace(tzinfo=None)
 
 
 def ensure_registered_plate(number=TEST_PLATE, **fields):
