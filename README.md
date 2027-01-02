@@ -1,8 +1,10 @@
 # PlateBook
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.17.2**
+Version: **1.17.3**
 
 ## Why I built it
 
@@ -349,7 +351,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.17.2
+    image: ghcr.io/lanten111/platebook:1.17.3
     container_name: platebook
     ports:
       - "5556:5556"
@@ -432,3 +434,7 @@ docker compose up -d
 The app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. Use **Download models now** in Settings to refresh them manually.
 
 CUDA/GPU support is currently disabled; inference runs on CPU.
+
+## License
+
+[MIT](LICENSE)
