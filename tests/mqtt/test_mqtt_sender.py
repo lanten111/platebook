@@ -221,3 +221,33 @@ def test_get_publisher_connection_uses_frigate_or_custom_settings():
     assert conn["port"] == 1884
     assert conn["auth_enabled"] is False
     assert conn["username"] == "du"
+
+
+def test_send_mqtt_message_publishes_public_image_path_url():
+    class Cfg:
+        pass
+
+    cfg = Cfg()
+    cfg.manufacturer = "PlateBook"
+    cfg.discovery_topic = "homeassistant"
+    cfg.binary_sensor_reset_in_sec = 0
+    cfg.mqtt_use_frigate = True
+    cfg.server_host = "platebook.lan"
+    cfg.server_port = 5556
+    cfg.executor = Mock()
+    cfg.executor.submit = lambda fn, *a, **k: fn(*a, **k)
+    client = Mock()
+    matched = {"number": "TEST123", "plate_id": "p1", "enabled": 1,
+               "vehicle_owner": "O", "vehicle_brand": "B", "vehicle_model": "M"}
+    with patch("builtins.open", Mock(return_value=Mock(
+            __enter__=Mock(return_value=Mock(read=Mock(return_value=b"img"))),
+            __exit__=Mock(return_value=False)))):
+        sender.send_mqtt_message(
+            cfg, "evt1", client, camera_name="test", matched_plate=matched,
+            detected_plate="TEST123", fuzzy_score=1.0, identified=True,
+            image_path="/config/snapshots/test-1-TEST123.jpg",
+        )
+    state_call = [c for c in client.publish.call_args_list
+                  if c.args[0] == "homeassistant/sensor/vehicle_data/image_path/state"]
+    assert state_call
+    assert state_call[0].args[1] == "http://platebook.lan:5556/plate-events/snapshot/test-1-TEST123"

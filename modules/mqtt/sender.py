@@ -1,7 +1,9 @@
 import json
+import os
 import threading
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 from platebook.logger import setup_logger
 from platebook.timing_logger import append_timings
@@ -18,6 +20,28 @@ def _as_bool(value, default=True):
     return bool(value)
 
 
+def public_snapshot_url(config, image_path):
+    """Externally usable URL for a saved plate snapshot (or None)."""
+    if not image_path:
+        return None
+    text = str(image_path)
+    if text.startswith(("http://", "https://")):
+        return text
+    stem = os.path.splitext(os.path.basename(text))[0]
+    host_raw = getattr(config, "server_host", None)
+    host = str(host_raw).strip() if isinstance(host_raw, (str, int)) else "localhost"
+    if not host:
+        host = "localhost"
+    port_raw = getattr(config, "server_port", None)
+    try:
+        port = int(port_raw)
+    except (TypeError, ValueError):
+        port = 5556
+    if not 0 < port <= 65535:
+        port = 5556
+    return f"http://{host}:{port}/plate-events/snapshot/{quote(stem, safe='')}"
+
+
 def build_vehicle_data(
     frigate_event_id,
     matched_plate=None,
@@ -32,6 +56,7 @@ def build_vehicle_data(
     identified_at=None,
     camera_name=None,
     message_sent_time=None,
+    image_url=None,
 ):
     """Build the detection payload shared by MQTT and webhook destinations."""
     return {
@@ -51,7 +76,7 @@ def build_vehicle_data(
         "identified_at": identified_at if identified_at is not None else None,
         "detected_at": detected_at if detected_at is not None else None,
         "message_sent_time": str(message_sent_time if message_sent_time is not None else datetime.now()),
-        "image_path": image_path if image_path is not None else None,
+        "image_path": image_url if image_url is not None else (image_path if image_path is not None else None),
     }
 
 
@@ -195,6 +220,21 @@ def send_mqtt_message(
                         "device_class": "camera",
                     }
                 config.executor.submit(publish_message, config, discovery_topic, state_topic, payload, img_bytes, client)
+                snapshot_url = public_snapshot_url(config, value)
+                if snapshot_url:
+                    url_discovery = f"{base_topic}/sensor/vehicle_data/image_path/config"
+                    url_state = f"{base_topic}/sensor/vehicle_data/image_path/state"
+                    url_payload = {
+                        "name": "Image Path",
+                        "state_topic": url_state,
+                        "unit_of_measurement": None,
+                        "value_template": "{{ value }}",
+                        "unique_id": "vehicle_sensor_image_path",
+                        "device": device_config,
+                    }
+                    config.executor.submit(
+                        publish_message, config, url_discovery, url_state,
+                        url_payload, snapshot_url, client)
         else:
             if value is not None:
                 discovery_topic = f"{base_topic}/sensor/vehicle_data/{key}/config"

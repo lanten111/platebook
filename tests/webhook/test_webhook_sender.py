@@ -88,3 +88,22 @@ def test_send_webhook_message_handles_network_error(mock_post):
     assert sender.send_webhook_message(
         _config(), "evt1", matched_plate=_matched(), detected_plate="ABC123",
     ) is False
+
+
+@patch("modules.webhook.sender.requests.post")
+def test_send_webhook_message_uses_external_snapshot_url(mock_post):
+    mock_post.return_value = Mock(status_code=200, text="ok")
+    config = type("C", (), {
+        "webhook_url": "https://hooks.example.test/plate",
+        "server_host": "platebook.lan",
+        "server_port": 5556,
+    })()
+    result = sender.send_webhook_message(
+        config, "evt1",
+        matched_plate=_matched(),
+        detected_plate="ABC123",
+        image_path="/config/snapshots/driveway-1-ABC123.jpg",
+    )
+    assert result is True
+    payload = mock_post.call_args.kwargs["json"]
+    assert payload["image_path"] == "http://platebook.lan:5556/plate-events/snapshot/driveway-1-ABC123"

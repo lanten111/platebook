@@ -3,7 +3,7 @@ import time
 
 import requests
 
-from modules.mqtt.sender import build_vehicle_data
+from modules.mqtt.sender import build_vehicle_data, public_snapshot_url
 from platebook.logger import setup_logger
 from platebook.timing_logger import append_timings
 
@@ -47,7 +47,8 @@ def send_webhook_message(
         identified=identified,
         confidence=confidence,
         entered_zones=entered_zones,
-        image_path=image_path,
+        image_path=None,
+        image_url=public_snapshot_url(config, image_path),
         detected_at=detected_at,
         identified_at=identified_at,
         camera_name=camera_name,

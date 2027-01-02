@@ -2,7 +2,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.17.1**
+Version: **1.17.2**
 
 ## Why I built it
 
@@ -200,7 +200,7 @@ Guest plates are temporary registrations for visitors:
 Results are published as Home Assistant discovery entities under `discovery_topic` (default `homeassistant`):
 
 - **Binary sensor** — `Detected`; auto-resets to off after `binary_sensor_reset_in_sec`.
-- **Sensors** — one per field: detected plate, registered plate, confidence, fuzzy score, camera name, zone/direction metadata, owner, brand, model and timestamps.
+- **Sensors** — one per field: detected plate, registered plate, confidence, fuzzy score, camera name, zone/direction metadata, owner, brand, model, timestamps and a usable `image_path` snapshot URL.
 - **Camera** — a snapshot entity (`snapshot`) fed from the saved plate image.
 
 Only results for **enabled registered plates** are published. Test/debug runs never publish, even though they use the real pipeline.
@@ -349,7 +349,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.17.1
+    image: ghcr.io/lanten111/platebook:1.17.2
     container_name: platebook
     ports:
       - "5556:5556"
