@@ -1,0 +1,66 @@
+plate_recogniser:
+  fuzzy_match: 0.9
+  frigate_host: frigate
+  frigate_port: 5000
+  mqtt_server: mosquitto
+  mqtt_port: 1883
+  mqtt_username: ''
+  mqtt_password: ''
+  mqtt_auth_enabled: false
+  server_host: 127.0.0.1
+  server_port: 5556
+  db_path: platebook.db
+  log_file_path: plate_recogniser.log
+  log_max_mb: 10
+  log_backups: 3
+  snapshots_path: snapshots
+  clips_path: clips
+  test_stream_dir: test_stream
+  detection_mode: frigate
+  manufacturer: PlateBook
+  frigate_mqtt_topic: frigate
+  discovery_topic: homeassistant
+  destination_type: mqtt
+  webhook_url: ''
+  mqtt_use_frigate: true
+  mqtt_destination_server: localhost
+  mqtt_destination_port: 1883
+  mqtt_destination_username: ''
+  mqtt_destination_password: ''
+  mqtt_destination_auth_enabled: false
+  notification_zones: []
+  days_to_keep_media: 7
+  keep_min_events: 50
+  binary_sensor_reset_in_sec: 5
+  schedular_interval_in_minutes: 60
+  detection_resize_factor: 1.0
+  frame_skip: 5
+  detection_timeout_in_sec: 60
+  continuous_motion_threshold: 20
+  continuous_event_window_sec: 10
+  continuous_vehicle_model: rf-detr-nano-384-coco
+  continuous_retrigger_sec: 60
+  continuous_vehicle_confidence: 0.5
+  continuous_direction_growth: 15.0
+  events_table_name: events
+  plate_events_table_name: plate_events
+  plates_table_name: plates
+  guest_plate_expiry_hours: 24
+  guest_plate_expiry_action: disable
+  logger_level: INFO
+  objects:
+  - car
+  - motorcycle
+  - bus
+  - truck
+  fast_alpr:
+    plate_detector_model: yolo-v9-t-640-license-plate-end2end
+    ocr_model: cct-s-v2-global-model
+  cameras:
+  - name: gate
+    rtsp_url: rtsp://go2rtc:8554/plate_test
+    video_file_name: ''
+    enabled: true
+    zones: []
+    polygons: []
+    direction_invert: false

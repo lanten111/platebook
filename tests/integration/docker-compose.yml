@@ -1,0 +1,50 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: platebook-it-mosquitto
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+
+  mosquitto-auth:
+    image: eclipse-mosquitto:2
+    container_name: platebook-it-mosquitto-auth
+    ports:
+      - "127.0.0.1:1885:1885"
+    volumes:
+      - ./mosquitto-auth.conf:/mosquitto/config/mosquitto.conf:ro
+      - ${PLATEBOOK_IT_AUTH_DIR:-./.runtime/mosquitto-auth}:/mosquitto/auth:ro
+
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    container_name: platebook-it-go2rtc
+    ports:
+      - "127.0.0.1:1984:1984"
+      - "127.0.0.1:8554:8554"
+    volumes:
+      - ./go2rtc.yaml:/config/go2rtc.yaml:ro
+      - ${PLATEBOOK_IT_MEDIA:-./.runtime/media}:/media:ro
+
+  platebook:
+    image: ${PLATEBOOK_IMAGE:-platebook:ci}
+    container_name: platebook-it-platebook
+    environment:
+      LOCAL: "false"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:5555:5555"
+      - "127.0.0.1:5556:5556"
+    volumes:
+      - ${PLATEBOOK_CONFIG_DIR:-./.runtime/config-continuous}:/config
+      - ${PLATEBOOK_MODEL_CACHE:-./.runtime/models}:/root/.cache
+    depends_on:
+      - mosquitto
+      - go2rtc
+
+  webhook:
+    image: ${PLATEBOOK_IMAGE:-platebook:ci}
+    container_name: platebook-it-webhook
+    entrypoint: ["python", "/usr/src/app/tests/integration/webhook_sink.py"]
+    ports:
+      - "127.0.0.1:8099:8099"

@@ -1,0 +1,153 @@
+name: PlateBook Docker integration tests
+description: Launch a built PlateBook image with go2rtc, Mosquitto, auth broker and webhook/mock Frigate, then run the real integration tests.
+
+inputs:
+  image:
+    description: PlateBook image reference to launch (already available locally or pullable).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare integration test environment
+      shell: bash
+      env:
+        PLATEBOOK_IMAGE: ${{ inputs.image }}
+      run: |
+        RUNTIME="$RUNNER_TEMP/platebook-it"
+        mkdir -p "$RUNTIME/media" "$RUNTIME/models" \
+          "$RUNTIME/config-continuous" "$RUNTIME/config-frigate" \
+          "$RUNTIME/mosquitto-auth"
+        cp tests/integration/configs/continuous.yml "$RUNTIME/config-continuous/config.yml"
+        cp tests/integration/configs/frigate.yml "$RUNTIME/config-frigate/config.yml"
+        docker run --rm \
+          -v "$RUNTIME/mosquitto-auth:/auth" \
+          --entrypoint sh eclipse-mosquitto:2 -c \
+          "mosquitto_passwd -b -c /auth/passwd platebook secret && chmod 644 /auth/passwd"
+        docker run --rm \
+          -v "$RUNTIME/media:/out" \
+          --entrypoint python "$PLATEBOOK_IMAGE" \
+          tests/integration/make_test_video.py \
+          tests/integration/fixtures/sample_plate.png /out/plate_test.mp4
+        {
+          echo "PLATEBOOK_IMAGE=$PLATEBOOK_IMAGE"
+          echo "PLATEBOOK_IT_MEDIA=$RUNTIME/media"
+          echo "PLATEBOOK_IT_AUTH_DIR=$RUNTIME/mosquitto-auth"
+          echo "PLATEBOOK_MODEL_CACHE=$RUNTIME/models"
+          echo "PLATEBOOK_CONFIG_CONTINUOUS=$RUNTIME/config-continuous"
+          echo "PLATEBOOK_CONFIG_FRIGATE=$RUNTIME/config-frigate"
+          echo "PLATEBOOK_COMPOSE_FILE=$GITHUB_WORKSPACE/tests/integration/docker-compose.yml"
+        } >> "$GITHUB_ENV"
+        for mode in continuous frigate; do
+          docker run --rm \
+            -v "$RUNTIME/config-$mode:/config" \
+            --entrypoint python "$PLATEBOOK_IMAGE" \
+            tests/integration/seed_plate.py
+        done
+
+    - name: Cache integration model downloads
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/platebook-it/models
+        key: platebook-models-${{ hashFiles('modules/model_downloader.py', 'requirements.txt', 'tests/integration/configs/*.yml') }}
+        restore-keys: |
+          platebook-models-
+
+    - name: Start integration support services (go2rtc + Mosquitto + webhook)
+      shell: bash
+      run: |
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" up -d mosquitto mosquitto-auth go2rtc webhook
+        for i in $(seq 1 30); do
+          if (echo > /dev/tcp/127.0.0.1/1883) >/dev/null 2>&1 && \
+             (echo > /dev/tcp/127.0.0.1/1885) >/dev/null 2>&1 && \
+             curl -fsS http://127.0.0.1:1984/ >/dev/null 2>&1 && \
+             curl -fsS http://127.0.0.1:8099/health >/dev/null 2>&1; then
+            echo "integration support services ready"
+            exit 0
+          fi
+          sleep 1
+        done
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" logs --no-color || true
+        exit 1
+
+    - name: Start PlateBook container (continuous mode)
+      shell: bash
+      run: |
+        export PLATEBOOK_CONFIG_DIR="$PLATEBOOK_CONFIG_CONTINUOUS"
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" up -d platebook
+        for i in $(seq 1 120); do
+          if curl -fsS http://127.0.0.1:5556/status >/dev/null 2>&1; then
+            echo "PlateBook continuous integration container ready"
+            exit 0
+          fi
+          sleep 1
+        done
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" logs --no-color platebook || true
+        exit 1
+
+    - name: Run continuous-mode Docker integration tests
+      shell: bash
+      env:
+        PLATEBOOK_LIVE_URL: http://127.0.0.1:5556
+        PLATEBOOK_LIVE_WRITE: "1"
+        PLATEBOOK_TEST_MQTT_HOST: 127.0.0.1
+        PLATEBOOK_TEST_MQTT_PORT: "1883"
+        PLATEBOOK_TEST_WEBHOOK_URL: http://127.0.0.1:8099
+        PLATEBOOK_IT_CONFIG_DIR: ${{ runner.temp }}/platebook-it/config-continuous
+      run: |
+        python -m pytest tests/integration/test_continuous_e2e.py -m integration -p no:warnings -v
+        python -m pytest tests/integration/test_live_api.py -m integration -p no:warnings -v
+        python -m pytest tests/integration/test_settings_effect_e2e.py -m integration -p no:warnings -v
+
+    - name: Start PlateBook container (Frigate mode)
+      shell: bash
+      run: |
+        export PLATEBOOK_CONFIG_DIR="$PLATEBOOK_CONFIG_FRIGATE"
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" rm -sf platebook
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" up -d platebook
+        for i in $(seq 1 120); do
+          if curl -fsS http://127.0.0.1:5556/status >/dev/null 2>&1; then
+            echo "PlateBook Frigate integration container ready"
+            exit 0
+          fi
+          sleep 1
+        done
+        docker compose -f "$PLATEBOOK_COMPOSE_FILE" logs --no-color platebook || true
+        exit 1
+
+    - name: Run Frigate-mode Docker integration tests
+      shell: bash
+      env:
+        PLATEBOOK_LIVE_URL: http://127.0.0.1:5556
+        PLATEBOOK_LIVE_WRITE: "1"
+        PLATEBOOK_TEST_MQTT_HOST: 127.0.0.1
+        PLATEBOOK_TEST_MQTT_PORT: "1883"
+        PLATEBOOK_TEST_WEBHOOK_URL: http://127.0.0.1:8099
+      run: |
+        python -m pytest tests/integration/test_frigate_e2e.py -m integration -p no:warnings -v
+        python -m pytest tests/integration/test_frigate_settings_effect_e2e.py -m integration -p no:warnings -v
+
+    - name: Show integration container logs on failure
+      if: failure()
+      shell: bash
+      run: |
+        export PLATEBOOK_IT_MEDIA="${PLATEBOOK_IT_MEDIA:-$RUNNER_TEMP/platebook-it/media}"
+        export PLATEBOOK_MODEL_CACHE="${PLATEBOOK_MODEL_CACHE:-$RUNNER_TEMP/platebook-it/models}"
+        export PLATEBOOK_CONFIG_DIR="${PLATEBOOK_CONFIG_FRIGATE:-$RUNNER_TEMP/platebook-it/config-frigate}"
+        export PLATEBOOK_IT_AUTH_DIR="${PLATEBOOK_IT_AUTH_DIR:-$RUNNER_TEMP/platebook-it/mosquitto-auth}"
+        mkdir -p "$PLATEBOOK_IT_MEDIA" "$PLATEBOOK_MODEL_CACHE" "$PLATEBOOK_CONFIG_DIR" "$PLATEBOOK_IT_AUTH_DIR"
+        if [ -f "$PLATEBOOK_COMPOSE_FILE" ]; then
+          docker compose -f "$PLATEBOOK_COMPOSE_FILE" logs --no-color || true
+        fi
+
+    - name: Stop integration stack
+      if: always()
+      shell: bash
+      run: |
+        export PLATEBOOK_IT_MEDIA="${PLATEBOOK_IT_MEDIA:-$RUNNER_TEMP/platebook-it/media}"
+        export PLATEBOOK_MODEL_CACHE="${PLATEBOOK_MODEL_CACHE:-$RUNNER_TEMP/platebook-it/models}"
+        export PLATEBOOK_CONFIG_DIR="${PLATEBOOK_CONFIG_CONTINUOUS:-$RUNNER_TEMP/platebook-it/config-continuous}"
+        export PLATEBOOK_IT_AUTH_DIR="${PLATEBOOK_IT_AUTH_DIR:-$RUNNER_TEMP/platebook-it/mosquitto-auth}"
+        mkdir -p "$PLATEBOOK_IT_MEDIA" "$PLATEBOOK_MODEL_CACHE" "$PLATEBOOK_CONFIG_DIR" "$PLATEBOOK_IT_AUTH_DIR"
+        docker compose -f "${PLATEBOOK_COMPOSE_FILE:-$GITHUB_WORKSPACE/tests/integration/docker-compose.yml}" \
+          down -v --remove-orphans || true

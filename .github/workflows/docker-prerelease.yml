@@ -56,3 +56,21 @@ jobs:
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}-${{ steps.branch.outputs.branch }}
             ${{ steps.image.outputs.name }}:prerelease
+
+      - name: Pull built pre-release image
+        run: docker pull "${{ steps.image.outputs.name }}:prerelease"
+
+      - name: Set up Python for integration tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install integration test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest "paho-mqtt~=2.1.0" PyYAML
+
+      - name: Run Docker integration tests
+        uses: ./.github/actions/run-integration-tests
+        with:
+          image: ${{ steps.image.outputs.name }}:prerelease

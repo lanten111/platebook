@@ -6,6 +6,7 @@ on:
       - main
       - "release/**"
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -46,3 +47,8 @@ jobs:
           push: false
           load: true
           tags: platebook:${{ steps.version.outputs.version }}-ci
+
+      - name: Run Docker integration tests
+        uses: ./.github/actions/run-integration-tests
+        with:
+          image: platebook:${{ steps.version.outputs.version }}-ci

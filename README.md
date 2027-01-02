@@ -4,7 +4,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.17.3**
+Version: **1.17.4**
 
 ## Why I built it
 
@@ -351,7 +351,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.17.3
+    image: ghcr.io/lanten111/platebook:1.17.4
     container_name: platebook
     ports:
       - "5556:5556"
@@ -434,6 +434,47 @@ docker compose up -d
 The app downloads the configured plate detector, OCR and vehicle detector models at startup, so detection never waits on a download. Use **Download models now** in Settings to refresh them manually.
 
 CUDA/GPU support is currently disabled; inference runs on CPU.
+
+## Testing
+
+```bash
+# offline unit tests (Docker integration tests skip without PLATEBOOK_LIVE_URL)
+pytest
+```
+
+The GitHub **Docker build and tests** workflow also launches the freshly built
+image and runs real end-to-end integration tests:
+
+- **go2rtc** relays a generated moving-car clip (`5AU5341`) over RTSP.
+- **Mosquitto** is the MQTT broker used for Frigate events and Home Assistant results.
+- **Continuous mode**: PlateBook watches the go2rtc RTSP stream, detects the
+  vehicle/plate, stores the event, snapshot and clip, and publishes the MQTT result.
+- **Frigate mode**: a Frigate `events/new` MQTT message is published to the broker;
+  PlateBook consumes it, processes the RTSP stream and publishes the matched plate.
+- **Settings effects**: settings are changed through `PUT /config`, the app is
+  restarted like the Settings page does, and the observable effect is checked:
+  event window cut, frame skip / resize factor / detection timeout, motion
+  threshold, object filtering, camera disabled / polygon zones, retrigger block,
+  MQTT topic/port/auth/discovery/manufacturer/reset, webhook destination and
+  notification zones, guest-plate expiry, retention floor/age cleanup, logger
+  level, server host/port, Frigate clip host/port/auth, camera settings, model
+  selection and secret masking. Events' metrics snapshots are checked for the
+  settings and timing values that produced them.
+- **API tests** exercise the HTTP pages/endpoints against the running container,
+  including a temporary registered-plate create/edit/guest/delete round-trip.
+
+The integration tests can be run locally against any running instance/stack:
+
+```bash
+# read-only API checks (also enable writes for plate CRUD round-trip)
+PLATEBOOK_LIVE_URL=http://127.0.0.1:5556 PLATEBOOK_LIVE_WRITE=1 \
+  pytest tests/integration/test_live_api.py -m integration
+
+# end-to-end tests need go2rtc/Mosquitto and the test configs
+PLATEBOOK_LIVE_URL=http://127.0.0.1:5556 PLATEBOOK_TEST_MQTT_HOST=127.0.0.1 \
+PLATEBOOK_TEST_MQTT_PORT=1883 \
+  pytest tests/integration/test_continuous_e2e.py tests/integration/test_frigate_e2e.py -m integration
+```
 
 ## License
 
