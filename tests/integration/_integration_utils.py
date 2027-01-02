@@ -341,6 +341,7 @@ class MqttClient:
         self.password = password
         self._lock = threading.Lock()
         self.messages = []
+        self._mark_index = 0
         self._connected = threading.Event()
         self._subscribed = threading.Event()
         self._client_id = client_id or f"platebook-it-{os.getpid()}-{int(time.time() * 1000)}"
@@ -389,13 +390,22 @@ class MqttClient:
             info.wait_for_publish()
         return info
 
+    def mark(self):
+        """Ignore messages already received (e.g. retained topics from earlier tests)."""
+        with self._lock:
+            self._mark_index = len(self.messages)
+
     def messages_for(self, topic):
         with self._lock:
-            return [payload for t, payload, _, _ in self.messages if t == topic]
+            return [payload for t, payload, _, _ in self.messages[self._mark_index:] if t == topic]
 
     def message_entries_for(self, topic):
         with self._lock:
-            return [(payload, ts) for t, payload, _, ts in self.messages if t == topic]
+            return [
+                (payload, ts)
+                for t, payload, _, ts in self.messages[self._mark_index:]
+                if t == topic
+            ]
 
     def wait_for_message(self, topic, predicate=None, timeout=30):
         payload, _ = self.wait_for_message_with_time(topic, predicate=predicate, timeout=timeout)
@@ -457,7 +467,9 @@ def assert_mqtt_detection_published(mqtt, plate_event, plate_number=TEST_PLATE,
     )
 
     image_path = mqtt.wait_for_message(
-        _mqtt_state_topic(base_topic, "sensor", "image_path"), timeout=30
+        _mqtt_state_topic(base_topic, "sensor", "image_path"),
+        lambda payload: payload.decode("utf-8", "replace").strip() == plate_event["snapshot"],
+        timeout=30,
     ).decode("utf-8", "replace").strip()
     assert image_path == plate_event["snapshot"], (image_path, plate_event["snapshot"])
     status, headers, body = request("GET", image_path)

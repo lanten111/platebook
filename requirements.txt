@@ -10,3 +10,4 @@ flask-cors
 tzdata
 imageio-ffmpeg
 pytest
+pytest-cov

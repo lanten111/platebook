@@ -25,10 +25,52 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run tests
+      - name: Restore coverage baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/coverage/baseline.json
+          key: platebook-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            platebook-coverage-
+
+      - name: Run tests with coverage
         env:
           SKIP_CONFIG: "true"
-        run: pytest
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/coverage"
+          pytest --ignore=tests/integration \
+            --cov=modules --cov=platebook --cov-branch \
+            --cov-report=term-missing \
+            --cov-report=json:"$RUNNER_TEMP/coverage/coverage.json" \
+            | tee "$RUNNER_TEMP/coverage/unit-coverage.txt"
+
+      - name: Publish coverage summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/coverage/unit-coverage.txt" ]; then
+            {
+              echo "## Unit test coverage"
+              echo '```'
+              cat "$RUNNER_TEMP/coverage/unit-coverage.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check coverage did not drop
+        shell: bash
+        run: |
+          python3 .github/scripts/coverage_gate.py \
+            "$RUNNER_TEMP/coverage/coverage.json" \
+            "$RUNNER_TEMP/coverage/baseline.json"
+
+      - name: Save coverage baseline
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/coverage/baseline.json
+          key: platebook-coverage-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Read project version
         id: version

@@ -4,7 +4,7 @@
 
 PlateBook is a license plate recognition system that processes RTSP streams (or Frigate events) with [Fast-ALPR](https://pypi.org/project/fast-alpr/), stores detections in SQLite, and publishes results over MQTT for Home Assistant.
 
-Version: **1.17.6**
+Version: **1.17.7**
 
 ## Why I built it
 
@@ -351,7 +351,7 @@ Create `docker-compose.yml` (location is up to you) with the content below:
 ```yaml
 services:
   platebook:
-    image: ghcr.io/lanten111/platebook:1.17.6
+    image: ghcr.io/lanten111/platebook:1.17.7
     container_name: platebook
     ports:
       - "5556:5556"
@@ -440,10 +440,19 @@ CUDA/GPU support is currently disabled; inference runs on CPU.
 ```bash
 # offline unit tests (Docker integration tests skip without PLATEBOOK_LIVE_URL)
 pytest
+
+# unit test coverage report for modules/ + platebook/
+pytest --ignore=tests/integration --cov=modules --cov=platebook --cov-branch --cov-report=term-missing
 ```
 
-The GitHub **Docker build and tests** workflow also launches the freshly built
-image and runs real end-to-end integration tests:
+Each CI workflow publishes the unit-test coverage table in the GitHub Actions
+job summary and fails when total coverage drops below the previous recorded run.
+
+The GitHub **Docker build and tests** workflow (pull requests, `main`/`release/**`
+pushes and manual dispatch) also launches the freshly built image and runs real
+end-to-end integration tests. Feature-branch pushes run unit tests + the
+coverage gate (and build the pre-release image); integration can be run on demand
+via the pre-release workflow's `run_integration` manual dispatch input.
 
 - **go2rtc** relays a generated moving-car clip (`5AU5341`) over RTSP.
 - **Mosquitto** is the MQTT broker used for Frigate events and Home Assistant results.

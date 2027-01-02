@@ -45,6 +45,7 @@ def test_frigate_mqtt_event_is_processed_and_published():
                 "armed" in str(data.get("status") or "").lower()
 
         wait_for("Frigate MQTT receiver armed", armed, timeout=120, interval=1.0)
+        mqtt.mark()
 
         event_id = "frigate-it-" + uuid.uuid4().hex[:10]
         after = {

@@ -149,6 +149,7 @@ def test_frigate_mqtt_topic_auth_discovery_manufacturer_reset():
         assert pr["mqtt_server"] == "mosquitto-auth"
         assert pr["mqtt_port"] == 1885
 
+        mqtt.mark()
         event_id = "frigate-settings-" + uuid.uuid4().hex[:10]
         mqtt.publish("frigate_it_events/events", json.dumps(_frigate_event(event_id)), qos=1)
         row, plate_event = wait_for_identified_event(
@@ -209,6 +210,7 @@ def test_frigate_objects_filter_and_notification_zones():
     mqtt = MqttClient(topic="frigate_zone_results/#").start()
     pub = MqttClient(host="127.0.0.1", port=1883).start()
     try:
+        mqtt.mark()
         blocked_id = "frigate-zone-blocked-" + uuid.uuid4().hex[:10]
         pub.publish(
             "frigate_it_events/events",
@@ -225,6 +227,7 @@ def test_frigate_objects_filter_and_notification_zones():
         ), "zone_filtered Frigate event must not publish MQTT"
         wait_for_event_finished(blocked_id, timeout=90)
 
+        mqtt.mark()
         allowed_id = "frigate-zone-allowed-" + uuid.uuid4().hex[:10]
         pub.publish(
             "frigate_it_events/events",
